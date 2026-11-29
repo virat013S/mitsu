@@ -39,6 +39,14 @@ jobs:
           sudo apt-get install -y \
             python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
             libwebkit2gtk-4.1-0 libportaudio2 ffmpeg
+          # PyInstaller needs gi, but adding all of dist-packages puts
+          # Debian's old typing_extensions.py ahead of the setup-python one.
+          # Copy only the GTK bindings into an isolated import directory.
+          mkdir -p /tmp/mitsu-gi
+          cp -a /usr/lib/python3/dist-packages/gi /tmp/mitsu-gi/
+          if [ -d /usr/lib/python3/dist-packages/cairo ]; then
+            cp -a /usr/lib/python3/dist-packages/cairo /tmp/mitsu-gi/
+          fi
 
       - name: Install dependencies
         run: |
@@ -48,7 +56,7 @@ jobs:
 
       - name: Build portable app
         env:
-          PYTHONPATH: ${{ runner.os == 'Linux' && '/usr/lib/python3/dist-packages' || '' }}
+          PYTHONPATH: ${{ runner.os == 'Linux' && '/tmp/mitsu-gi' || '' }}
         run: python packaging/build.py
 
       - name: Upload artifact

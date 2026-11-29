@@ -15,6 +15,7 @@ first-run voice setup feel broken.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import platform
@@ -24,7 +25,6 @@ import sys
 import tarfile
 import tempfile
 import time
-import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -64,6 +64,18 @@ def executable() -> Path:
     return DIST / "mitsu" / "mitsu"
 
 
+def _http_get(port: int, path: str, timeout: float = 2.0) -> tuple[int, bytes]:
+    # http.client connects directly, so a CI proxy environment cannot turn a
+    # loopback check into a proxy request.
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
 def smoke_server(exe: Path, env: dict[str, str]) -> None:
     """Start the packaged server and prove the API and UI are reachable."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -72,34 +84,32 @@ def smoke_server(exe: Path, env: dict[str, str]) -> None:
     proc = subprocess.Popen(
         [str(exe), "--port", str(port), "--no-tray", "serve"],
         env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
     )
+    healthy = False
     try:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 raise RuntimeError(f"server exited early (code {proc.returncode})")
             try:
-                with urllib.request.urlopen(
-                    f"http://127.0.0.1:{port}/api/health", timeout=1
-                ) as resp:
-                    if resp.status == 200:
-                        payload = json.loads(resp.read().decode("utf-8"))
-                        if payload.get("ok"):
-                            break
+                status, body = _http_get(port, "/api/health", timeout=1)
+                if status == 200:
+                    payload = json.loads(body.decode("utf-8"))
+                    if payload.get("ok"):
+                        break
             except Exception:
                 pass
             time.sleep(0.25)
         else:
             raise RuntimeError("server did not become healthy within 60s")
 
-        with urllib.request.urlopen(
-            f"http://127.0.0.1:{port}/ui/app.js", timeout=5
-        ) as resp:
-            body = resp.read()
-            if resp.status != 200 or len(body) < 1000:
-                raise RuntimeError("packaged UI did not serve app.js")
+        status, body = _http_get(port, "/ui/app.js", timeout=5)
+        if status != 200 or len(body) < 1000:
+            raise RuntimeError("packaged UI did not serve app.js")
+        healthy = True
         print("server smoke: health and UI ok", flush=True)
     finally:
         if proc.poll() is None:
@@ -109,6 +119,13 @@ def smoke_server(exe: Path, env: dict[str, str]) -> None:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+        if not healthy:
+            try:
+                output = proc.communicate(timeout=5)[0]
+            except Exception:
+                output = ""
+            if output:
+                print("server output:\n" + output[-4000:], flush=True)
 
 
 def smoke() -> None:
