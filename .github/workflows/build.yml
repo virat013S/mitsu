@@ -28,6 +28,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
+        if: runner.os != 'Linux'
         with:
           python-version: "3.12"
           cache: pip
@@ -37,26 +38,24 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
+            python3-venv python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
             libwebkit2gtk-4.1-0 libportaudio2 ffmpeg
-          # PyInstaller needs gi, but adding all of dist-packages puts
-          # Debian's old typing_extensions.py ahead of the setup-python one.
-          # Copy only the GTK bindings into an isolated import directory.
-          mkdir -p /tmp/mitsu-gi
-          cp -a /usr/lib/python3/dist-packages/gi /tmp/mitsu-gi/
-          if [ -d /usr/lib/python3/dist-packages/cairo ]; then
-            cp -a /usr/lib/python3/dist-packages/cairo /tmp/mitsu-gi/
-          fi
+          # Use the distribution Python so its GTK bindings and metadata are
+          # visible. The venv keeps a modern typing_extensions in front of the
+          # old copy that ships in Debian's dist-packages.
+          /usr/bin/python3 -m venv --system-site-packages /tmp/mitsu-venv
+          echo "/tmp/mitsu-venv/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
+          # --force-reinstall keeps this copy in the venv even when the
+          # distribution already has an older typing_extensions.
+          python -m pip install --upgrade --force-reinstall "typing_extensions>=4.12"
           python -m pip install -e ".[voice,native,tray]"
           python -m pip install "pyinstaller>=6.10,<7"
 
       - name: Build portable app
-        env:
-          PYTHONPATH: ${{ runner.os == 'Linux' && '/tmp/mitsu-gi' || '' }}
         run: python packaging/build.py
 
       - name: Upload artifact

@@ -95,7 +95,7 @@ def smoke_server(exe: Path, env: dict[str, str]) -> None:
             if proc.poll() is not None:
                 raise RuntimeError(f"server exited early (code {proc.returncode})")
             try:
-                status, body = _http_get(port, "/api/health", timeout=1)
+                status, body = _http_get(port, "/api/health", timeout=10)
                 if status == 200:
                     payload = json.loads(body.decode("utf-8"))
                     if payload.get("ok"):

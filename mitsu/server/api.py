@@ -93,18 +93,25 @@ class ProviderIn(BaseModel):
 
 @app.get("/api/health")
 async def health():
+    """Fast readiness probe. The external checks are best-effort and bounded:
+    a slow network must never make the local UI look dead."""
+    async def _online() -> bool:
+        import httpx as _hx
+        async with _hx.AsyncClient(timeout=1.5) as _c:
+            _r = await _c.get("https://1.1.1.1")
+            return _r.status_code < 500
+
     online, ollama_ok = False, False
     try:
-        import httpx as _hx
-        async with _hx.AsyncClient(timeout=5) as _c:
-            _r = await _c.get("https://1.1.1.1")
-            online = _r.status_code < 500
+        online = await asyncio.wait_for(_online(), timeout=1.0)
     except Exception:
         online = False
     try:
-        ollama_ok = await get_provider("ollama").health()
+        ollama_ok = await asyncio.wait_for(
+            get_provider("ollama").health(), timeout=1.0
+        )
     except Exception:
-        pass
+        ollama_ok = False
     return {"ok": True, "mode": "ONLINE" if online else "OFFLINE — LOCAL MODE",
             "online": online, "ollama": ollama_ok,
             "onboarding": not _profile.completed_onboarding}
