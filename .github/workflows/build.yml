@@ -62,7 +62,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mitsu-${{ matrix.name }}
-          path: dist/mitsu-*
+          path: |
+            dist/mitsu-*.tar.gz
+            dist/mitsu-*.zip
           if-no-files-found: error
           retention-days: 7
 
