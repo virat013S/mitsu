@@ -540,13 +540,15 @@ $('in').addEventListener('keydown', e => {
 function sendChat(t) {
   lastInteract = Date.now();
   $('in').value = '';
+  lastEmotion = null;
   autoresize();
   streamEl = null; streamBody = null;
   stopVoice(); addMsg('You', t); setState('working', 'THINKING');
   try {
     ws.send(JSON.stringify({
       type: 'chat', text: t, provider: $('provider').value,
-      model: $('model').value, auto_route: $('auto').checked, speak: $('speak').checked
+      model: $('model').value, auto_route: $('auto').checked, speak: $('speak').checked,
+      emotion: lastEmotion
     }));
   } catch (e) {
     addMsg('MITSU', 'Send failed (disconnected) — reconnecting, try again.');
@@ -664,7 +666,8 @@ $('convo').onclick = () => {
 // server mic + denoise + whisper. chain=true when continuing a conversation.
 let listening = false; // one server capture at a time — never overlap
 let always = false;    // Always-on: mic stays open, talk anytime
-let lastHeard = { text: '', at: 0 };  // dedupe whisper repeats
+let lastHeard = { text: '', at: 0 };
+let lastEmotion = null;  // dedupe whisper repeats
 let lastSpoken = { text: '', at: 0 };  // self-echo guard
 let listenAbort = null;
 // ---- super user (pass-phase here, digest only server-side) ----
@@ -729,6 +732,7 @@ async function serverListen(chain) {
       if (always) setTimeout(() => { if (always && state === 'idle') serverListen(true); }, 250);
     } else if (heard) {
       lastHeard = { text: heard, at: Date.now() };
+      lastEmotion = r.emotion || null;
       lastInteract = Date.now();
       act.textContent = 'Heard you.';
       $('in').value = heard; autoresize(); $('form').requestSubmit();

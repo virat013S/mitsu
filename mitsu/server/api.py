@@ -62,6 +62,7 @@ class ChatIn(BaseModel):
     model: str | None = None
     auto_route: bool = True
     speak: bool = True
+    emotion: str | None = None
 
 
 class ProfileIn(BaseModel):
@@ -315,7 +316,7 @@ async def su_exec(body: dict):
 
 @app.post("/api/chat")
 async def chat(c: ChatIn):
-    r = await reply(c.text, _profile, _mem, c.provider, c.model, c.auto_route)
+    r = await reply(c.text, _profile, _mem, c.provider, c.model, c.auto_route, emotion=c.emotion)
     out = {"text": r.text, "provider": r.provider, "model": r.model, "route": r.route_reason}
     if c.speak:
         out["speak"] = BrowserTTS().directive(
@@ -360,7 +361,8 @@ async def ws_chat(ws: WebSocket):
                 try:
                     async for ev in reply_stream(msg.get("text", ""), _profile, _mem,
                                                  msg.get("provider"), msg.get("model"),
-                                                 msg.get("auto_route", True)):
+                                                 msg.get("auto_route", True),
+                                                 msg.get("emotion")):
                         if ev.get("type") == "message":
                             final = ev
                         await ws.send_text(json.dumps(ev))
@@ -941,7 +943,7 @@ async def stt_record(l: ListenIn):
         from fastapi import HTTPException
         raise HTTPException(status_code=503, detail=str(e))
     if l.send_chat and res["text"]:
-        r = await reply(res["text"], _profile, _mem)
+        r = await reply(res["text"], _profile, _mem, emotion=res.get("emotion"))
         return {**res, "reply": r.text, "provider": r.provider, "model": r.model}
     return res
 

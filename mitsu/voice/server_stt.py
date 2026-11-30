@@ -147,8 +147,52 @@ def transcribe_file(path: str, language: str = "en") -> dict:
                 "snr_after": c["snr_after"], "speech_sec": 0.0}
     segs, info = _model().transcribe(c["audio"], language=language, beam_size=1)
     text = "".join(s.text for s in segs).strip()
+    emo = detect_emotion(path)
     return {"text": text, "language": info.language, "snr_before": c["snr_before"],
-            "snr_after": c["snr_after"], "speech_sec": c["speech_sec"]}
+            "snr_after": c["snr_after"], "speech_sec": c["speech_sec"],
+            "emotion": emo}
+
+
+def detect_emotion(path: str) -> str:
+    """Crude audio-tone classifier (energy + pitch). Returns one of:
+    angry, sad, happy, calm, neutral. Best-effort, no model."""
+    try:
+        audio = decode(path)
+    except Exception:
+        return "neutral"
+    if len(audio) < 1600:
+        return "neutral"
+    a = audio.astype("float32")
+    rms = float(np.sqrt(np.mean(a * a) + 1e-12))
+    # zero-crossing rate ~ noisiness
+    zcr = float(np.mean(np.abs(np.diff(np.sign(a))) > 0))
+    # rough pitch via autocorrelation on a window
+    win = a[:min(len(a), 16000)]
+    if len(win) < 256:
+        return "neutral"
+    ac = np.correlate(win - win.mean(), win - win.mean(), mode="full")
+    ac = ac[len(ac)//2:]
+    # search 80..400 Hz
+    sr = 16000
+    lo, hi = int(sr/400), int(sr/80)
+    if hi >= len(ac):
+        hi = len(ac)-1
+    seg = ac[lo:hi]
+    if seg.size == 0:
+        pitch = 0.0
+    else:
+        pitch = float(lo + int(np.argmax(seg)))
+    pitch_hz = sr / pitch if pitch > 0 else 0.0
+    # thresholds (tuned for speech)
+    if rms < 0.02:
+        return "sad"
+    if rms > 0.12 and zcr > 0.12:
+        return "angry"
+    if pitch_hz > 220 and rms > 0.05:
+        return "happy"
+    if rms < 0.06:
+        return "sad"
+    return "calm"
 
 
 def _have_sd() -> bool:

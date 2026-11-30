@@ -42,7 +42,7 @@ class ChatReply:
 
 async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
                 provider_name: str | None = None, model: str | None = None,
-                auto_route: bool = True) -> ChatReply:
+                auto_route: bool = True, emotion: str | None = None) -> ChatReply:
     if auto_route and (not provider_name or provider_name == "auto"):
         r = route(user_text)
         provider_name = profile.default_provider
@@ -142,12 +142,14 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
     if _angry or _sad:
         _talk = "quiet"
     sys = system_prompt(profile.personality, profile.display_name, _talk)
-    if _angry:
+    if emotion in ("angry",) or _angry:
         sys += " The user sounds frustrated or angry: be calm, validating, and supportive. Do not argue."
-    elif _sad:
+    elif emotion in ("sad",) or _sad:
         sys += " The user sounds sad or tired: be warm, gentle, and encouraging. Do not argue."
-    elif _happy:
+    elif emotion in ("happy",) or _happy:
         sys += " The user sounds happy: be warm and upbeat."
+    elif emotion:
+        sys += f" Detected vocal tone: {emotion}."
     if _angry:
         sys += " The user sounds frustrated or angry: be calm, validating, and supportive. Do not argue."
     elif _sad:
@@ -216,7 +218,7 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
 
 async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
                        provider_name: str | None = None, model: str | None = None,
-                       auto_route: bool = True):
+                       auto_route: bool = True, emotion: str | None = None):
     """Yield delta events for local Ollama, then one final message event.
 
     Special commands and vision use the normal reply path; everything else
