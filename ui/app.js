@@ -540,6 +540,7 @@ $('in').addEventListener('keydown', e => {
 function sendChat(t) {
   lastInteract = Date.now();
   $('in').value = '';
+  const emo = lastEmotion;
   lastEmotion = null;
   autoresize();
   streamEl = null; streamBody = null;
@@ -548,7 +549,7 @@ function sendChat(t) {
     ws.send(JSON.stringify({
       type: 'chat', text: t, provider: $('provider').value,
       model: $('model').value, auto_route: $('auto').checked, speak: $('speak').checked,
-      emotion: lastEmotion
+      emotion: emo
     }));
   } catch (e) {
     addMsg('MITSU', 'Send failed (disconnected) — reconnecting, try again.');
@@ -667,7 +668,7 @@ $('convo').onclick = () => {
 let listening = false; // one server capture at a time — never overlap
 let always = false;    // Always-on: mic stays open, talk anytime
 let lastHeard = { text: '', at: 0 };
-let lastEmotion = null;  // dedupe whisper repeats
+let lastEmotion = null;  // tone from the last voice capture, cleared after send
 let lastSpoken = { text: '', at: 0 };  // self-echo guard
 let listenAbort = null;
 // ---- super user (pass-phase here, digest only server-side) ----

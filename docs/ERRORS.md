@@ -61,6 +61,18 @@ here with the fix.
 | The screen request says the model cannot read images | The current model is text-only | Pull a vision-capable model (`ollama pull <vision-model>`), or switch to a provider with image support |
 | A task stays in `running` after the app restarts | The old process owned the task | Restart the task from the Activity panel. Task state is not resumed across process restarts |
 
+## Voice commands, tone, and the window
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Saying "open Firefox" gets a normal chat reply instead of launching it | The launch handler lived only in the non-streaming reply path, but the window talks over the WebSocket streaming path | Both paths now run the same command handler. The reply says `Opening ...` and the app is launched. A single word, a quoted name, or a path counts; "run the tests" stays a chat turn |
+| Mitsu never notices that the voice sounds angry or sad | Tone was inferred from the words alone | The recorder now estimates energy and pitch on the captured audio and tags the turn angry, sad, happy, calm, or neutral. This is a lightweight heuristic, not a trained emotion model |
+| The tone is detected but the reply ignores it | The window cleared the tone value before building the message | The tone is copied into the payload first and cleared after sending |
+| Closing the window makes Mitsu disappear on Linux | Close hid the window, but the native Linux window has no tray icon to bring it back | Close now minimizes into the dock or taskbar on Linux and macOS. Windows still hides to its tray icon |
+| Mitsu argues or lectures when the request is blunt | The base persona allowed pushback, so the tone was treated as an invitation to debate | The persona now forbids arguing, moralizing, and jealousy, and answers the request. An upset tone gets a calm, short reply |
+| The provider and model buttons seem dead | Those controls live in the drawer behind the `☰` button, and a custom list needs a click on a row | Click `☰`, then Provider or Model, then a row. This was checked in both Chromium and WebKitGTK, the engine the native window uses |
+| The controls snap open with no motion | The drawer and lists had no transition | The drawer slides in, the scrim fades, the lists pop, buttons press, and `☰` rotates 90°. All of it is disabled under reduced-motion |
+
 ## Install, updates, and packaging
 
 | Symptom | Cause | Fix |

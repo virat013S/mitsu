@@ -153,9 +153,26 @@ def transcribe_file(path: str, language: str = "en") -> dict:
             "emotion": emo}
 
 
+def _pitch_hz(frame: "np.ndarray", sr: int = 16000) -> float:
+    """FFT autocorrelation on one frame. 0.0 when the frame is unvoiced."""
+    w = frame - frame.mean()
+    n = len(w)
+    if n < 256 or float(np.dot(w, w)) < 1e-9:
+        return 0.0
+    spec = np.fft.rfft(w, n=2 * n)
+    ac = np.fft.irfft(spec * np.conj(spec))[:n]
+    lo, hi = int(sr / 400), int(sr / 80)   # 80..400 Hz
+    hi = min(hi, n - 1)
+    seg = ac[lo:hi]
+    if seg.size == 0 or ac[0] <= 0:
+        return 0.0
+    lag = lo + int(np.argmax(seg))
+    return sr / lag if lag > 0 else 0.0
+
+
 def detect_emotion(path: str) -> str:
-    """Crude audio-tone classifier (energy + pitch). Returns one of:
-    angry, sad, happy, calm, neutral. Best-effort, no model."""
+    """Lightweight tone estimate from energy and pitch. Returns one of:
+    angry, sad, happy, calm, neutral. Best-effort; not a trained model."""
     try:
         audio = decode(path)
     except Exception:
@@ -164,33 +181,25 @@ def detect_emotion(path: str) -> str:
         return "neutral"
     a = audio.astype("float32")
     rms = float(np.sqrt(np.mean(a * a) + 1e-12))
-    # zero-crossing rate ~ noisiness
     zcr = float(np.mean(np.abs(np.diff(np.sign(a))) > 0))
-    # rough pitch via autocorrelation on a window
-    win = a[:min(len(a), 16000)]
-    if len(win) < 256:
-        return "neutral"
-    ac = np.correlate(win - win.mean(), win - win.mean(), mode="full")
-    ac = ac[len(ac)//2:]
-    # search 80..400 Hz
+    # pitch across the first two seconds, 64 ms frames every 32 ms
     sr = 16000
-    lo, hi = int(sr/400), int(sr/80)
-    if hi >= len(ac):
-        hi = len(ac)-1
-    seg = ac[lo:hi]
-    if seg.size == 0:
-        pitch = 0.0
-    else:
-        pitch = float(lo + int(np.argmax(seg)))
-    pitch_hz = sr / pitch if pitch > 0 else 0.0
-    # thresholds (tuned for speech)
+    end = min(len(a), sr * 2)
+    pitches = []
+    for i in range(0, max(1, end - 1024), 512):
+        hz = _pitch_hz(a[i:i + 1024], sr)
+        if 80.0 <= hz <= 400.0:
+            pitches.append(hz)
+    pitch = float(np.median(pitches)) if pitches else 0.0
+    spread = float(np.std(pitches)) if len(pitches) > 1 else 0.0
+    # thresholds tuned for close-mic speech
     if rms < 0.02:
         return "sad"
-    if rms > 0.12 and zcr > 0.12:
+    if rms > 0.10 and (zcr > 0.10 or spread > 40.0):
         return "angry"
-    if pitch_hz > 220 and rms > 0.05:
+    if pitch > 210.0 and rms > 0.04:
         return "happy"
-    if rms < 0.06:
+    if rms < 0.05 and spread < 20.0:
         return "sad"
     return "calm"
 

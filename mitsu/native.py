@@ -120,11 +120,19 @@ def open_window() -> None:
     _win = win
 
     def _to_tray():
-        """Close button → hide to tray, keep serving. Truthy cancels the close."""
+        """Close keeps Mitsu alive. Windows has a tray icon to restore from;
+        Linux/macOS have none here, so minimize into the dock/taskbar instead
+        of hiding a window the user can never get back. Truthy cancels close."""
         try:
-            win.hide()
+            if _sys.platform == "win32":
+                win.hide()
+            else:
+                win.minimize()
         except Exception:
-            pass
+            try:
+                win.hide()
+            except Exception:
+                pass
         return True
 
     try:

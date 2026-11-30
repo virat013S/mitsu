@@ -11,6 +11,26 @@ from ..providers.registry import get_provider
 from .router import route
 
 
+def _launch_target(user_text: str) -> str | None:
+    """Conservative "open X" parser. A single word, a quoted name, or a path
+    counts; "run the tests" stays a normal chat turn."""
+    import re
+    m = re.match(r"^(?:please\s+)?(?:open|launch|start|run)\s+(.+)$",
+                 user_text.strip(), re.I)
+    if not m or len(user_text.strip().split()) > 6:
+        return None
+    raw = m.group(1).strip()
+    quoted = raw[:1] in "\"'"
+    target = raw.strip("\"'").strip()
+    if not target or target.lower() in {"the", "a", "an", "it", "this", "that",
+                                        "my", "me", "up", "over"}:
+        return None
+    is_path = target.startswith(("/", "~", "./", "../"))
+    if " " in target and not (quoted or is_path):
+        return None
+    return target
+
+
 async def _fallback_chat(messages, failed: str, route_reason: str):
     """Last resort when the chosen brain is unusable (locked/auth/dead):
     hand the turn to a brain that does answer, and say who took over."""
@@ -104,10 +124,8 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
                          provider=provider_name, model=model, route_reason="memory store")
 
     # Voice commands: "open/launch/start/run X" → launch an app or file.
-    import re as _re
-    _m = _re.match(r"^(?:please\s+)?(?:open|launch|start|run)\s+(.+)$", user_text.strip(), _re.I)
-    if _m and len(user_text.strip().split()) <= 6:
-        _target = _m.group(1).strip().strip("\"'")
+    _target = _launch_target(user_text)
+    if _target:
         try:
             from ..desktop.control import _launch
             _launch(_target)
@@ -226,10 +244,13 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
     """
     low = user_text.strip().lower()
     from ..desktop import see as _see
+    _is_voice_cmd = _launch_target(user_text) is not None
     if (low.startswith("remember ") and len(user_text.strip()) > 9) \
             or (low.startswith("forget ") and len(user_text.strip()) > 7) \
+            or _is_voice_cmd \
             or _see.is_visual_question(user_text):
-        r = await reply(user_text, profile, mem, provider_name, model, auto_route)
+        r = await reply(user_text, profile, mem, provider_name, model, auto_route,
+                        emotion=emotion)
         yield {"type": "message", "text": r.text, "provider": r.provider,
                "model": r.model, "route": r.route_reason}
         return
