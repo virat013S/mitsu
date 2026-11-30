@@ -103,6 +103,23 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
         return ChatReply(text=f"Forgot {n} memor{'y' if n == 1 else 'ies'}." if n else "Nothing matched that.",
                          provider=provider_name, model=model, route_reason="memory store")
 
+    # Voice commands: "open/launch/start/run X" → launch an app or file.
+    import re as _re
+    _m = _re.match(r"^(?:please\s+)?(?:open|launch|start|run)\s+(.+)$", user_text.strip(), _re.I)
+    if _m and len(user_text.strip().split()) <= 6:
+        _target = _m.group(1).strip().strip("\"'")
+        try:
+            from ..desktop.control import _launch
+            _launch(_target)
+            mem.remember_turn("user", user_text)
+            mem.remember_turn("assistant", f"Opened {_target}.")
+            _name = profile.display_name or "friend"
+            return ChatReply(text=f"Opening {_target} for you, {_name}.",
+                             provider=provider_name, model=model, route_reason="voice command: launch")
+        except Exception as _e:
+            return ChatReply(text=f"Couldn't open {_target}: {_e}",
+                             provider=provider_name, model=model, route_reason="voice command failed")
+
     # Voice-OS eyes: "what is this?" → look at the screen, answer from it.
     # The question itself is the approval; nothing is stored.
     from ..desktop import see as _see
@@ -117,7 +134,26 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
             return ChatReply(text=str(e), provider=provider_name, model=model,
                              route_reason="screen look failed — clear error")
 
-    sys = system_prompt(profile.personality, profile.display_name, "normal")
+    low_e = user_text.strip().lower()
+    _angry = any(w in low_e for w in ("angry", "furious", "hate", "stupid", "idiot", "damn", "shut up", "useless"))
+    _sad = any(w in low_e for w in ("sad", "depressed", "crying", "lonely", "upset", "tired", "exhausted", "hurt"))
+    _happy = any(w in low_e for w in ("happy", "great", "awesome", "love", "thanks", "thank you", "yay"))
+    _talk = "normal"
+    if _angry or _sad:
+        _talk = "quiet"
+    sys = system_prompt(profile.personality, profile.display_name, _talk)
+    if _angry:
+        sys += " The user sounds frustrated or angry: be calm, validating, and supportive. Do not argue."
+    elif _sad:
+        sys += " The user sounds sad or tired: be warm, gentle, and encouraging. Do not argue."
+    elif _happy:
+        sys += " The user sounds happy: be warm and upbeat."
+    if _angry:
+        sys += " The user sounds frustrated or angry: be calm, validating, and supportive. Do not argue."
+    elif _sad:
+        sys += " The user sounds sad or tired: be warm, gentle, and encouraging. Do not argue."
+    elif _happy:
+        sys += " The user sounds happy: be warm and upbeat."
     local = provider_name == "ollama"
     hist = [ChatMessage(role=m["role"], content=m["content"])
             for m in mem.short[-4 if local else -10:]]
@@ -226,7 +262,15 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
                "model": r.model, "route": r.route_reason}
         return
 
-    sys = system_prompt(profile.personality, profile.display_name, "normal")
+    _low = user_text.strip().lower()
+    _talk = "normal"
+    if any(w in _low for w in ("angry","furious","hate","stupid","idiot","damn","shut up","useless","sad","depressed","crying","lonely","upset","tired","exhausted","hurt")):
+        _talk = "quiet"
+    sys = system_prompt(profile.personality, profile.display_name, _talk)
+    if any(w in _low for w in ("angry","furious","hate","stupid","idiot","damn","shut up","useless")):
+        sys += " The user sounds frustrated: be calm and supportive, do not argue."
+    elif any(w in _low for w in ("sad","depressed","crying","lonely","upset","tired","exhausted","hurt")):
+        sys += " The user sounds sad: be warm and gentle, do not argue."
     hist = [ChatMessage(role=m["role"], content=m["content"])
             for m in mem.short[-4:]]
     longterm = [ChatMessage(role="system", content=f"Long-term memory: {f['fact']}")

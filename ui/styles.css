@@ -302,7 +302,8 @@ body.show-sidebar .scrim,body.show-activity .scrim{display:block}
   .composer{padding:8px 16px 12px}
 }
 @media (min-width:901px){
-  #sidebar-toggle{display:none}
+  #sidebar-toggle{display:none;transition:transform .3s ease}
+body.show-sidebar #sidebar-toggle{transform:rotate(90deg)}
   #sidebar-close{display:none}
 }
 @media (max-width:640px){
@@ -336,6 +337,29 @@ body.paper .send{color:#fff}
 body.paper .dd-list div:hover{color:#fff}
 body.paper #boot{background:var(--bg)}
 body.paper .pet{background:rgba(255,255,255,.9)}
+
+
+/* ---------- animations ---------- */
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes slideInLeft{from{transform:translateX(-100%);opacity:0}to{transform:translateX(0);opacity:1}}
+@keyframes slideInRight{from{transform:translateX(100%);opacity:0}to{transform:translateX(0);opacity:1}}
+@keyframes popIn{from{opacity:0;transform:scale(.96) translateY(-4px)}to{opacity:1;transform:scale(1) translateY(0)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+.modal{animation:fadeIn .18s ease}
+.card.big{animation:popIn .22s ease}
+.dd-list{transition:opacity .12s ease,transform .12s ease;transform-origin:top}
+.dd-list:not(.hidden){animation:popIn .14s ease}
+button,.dd-btn,.tool,.send{transition:background .15s ease,border-color .15s ease,color .15s ease,transform .1s ease}
+button:active,.dd-btn:active,.tool:active,.send:active{transform:scale(.97)}
+.scrim{transition:opacity .18s ease}
+body.show-sidebar .rail.left,body.show-activity .rail.right{animation:slideInLeft .22s ease}
+body.show-activity .rail.right{animation:slideInRight .22s ease}
+.pet{transition:transform .2s ease,box-shadow .2s ease}
+.pet:hover{transform:translateY(-2px)}
+.topbar .brand{transition:color .2s ease}
+.msg{animation:fadeIn .2s ease}
+.composer{transition:box-shadow .2s ease}
 
 @media (prefers-reduced-motion:reduce){
   *{scroll-behavior:auto!important;transition:none!important;animation:none!important}
