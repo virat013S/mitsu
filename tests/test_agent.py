@@ -1,0 +1,252 @@
+"""Real desktop actions: disk search, app launching, approvals, memory.
+
+These are the failures that made Mitsu answer "auto-ok" to a file search and
+pretend an app had opened: chat had no action layer, and the launcher passed
+a spoken name straight to gtk-launch. The tests below pin the behaviour that
+matters: the agent runs before the model, reports real paths, and never
+executes a risky action without a one-shot approval.
+"""
+import asyncio
+
+import pytest
+
+from mitsu.brain import agent
+from mitsu.brain.memory.extract import contains_secret
+from mitsu.brain.memory.store import MemoryStore
+from mitsu.core.profile import UserProfile
+from mitsu.permissions import policy
+
+
+def _profile(workspace) -> UserProfile:
+    return UserProfile(display_name="Test", default_provider="ollama",
+                       default_model="test-model", workspace_dir=str(workspace))
+
+
+@pytest.fixture(autouse=True)
+def _quiet(monkeypatch):
+    monkeypatch.setattr(MemoryStore, "save", lambda self: None)
+    monkeypatch.setattr(UserProfile, "save", lambda self: None)
+    policy.reset_kill()
+    yield
+    policy.reset_kill()
+
+
+def test_auto_memory_extracts_and_skips_secrets(monkeypatch):
+    mem = MemoryStore()
+    added = mem.auto_remember("my name is Virat and I work on Mitsu")
+    assert "User's name is Virat" in added
+    assert any("Mitsu" in fact for fact in added)
+    assert mem.auto_remember("my password is hunter2") == []
+    assert mem.auto_remember("what is my name?") == []
+    assert mem.auto_remember("remind me to call mom") == []
+    assert contains_secret("api key sk-abcdefghijklmnopqrstuvwxyz")
+
+
+def test_auto_memory_dedupes_and_replaces_slots(monkeypatch):
+    mem = MemoryStore()
+    mem.auto_remember("my name is Ann")
+    mem.auto_remember("my name is Ann")
+    names = [f["fact"] for f in mem.long_term if f.get("slot") == "name"]
+    assert names == ["User's name is Ann"]
+    mem.auto_remember("my name is Bea")
+    names = [f["fact"] for f in mem.long_term if f.get("slot") == "name"]
+    assert names == ["User's name is Bea"]
+
+
+def test_find_searches_disk_and_reports_real_path(monkeypatch, tmp_path):
+    wanted = tmp_path / "hee-hee_hanush.txt"
+    wanted.write_text("hello")
+    monkeypatch.setattr(agent, "_find_files", lambda query, profile, **kw: [wanted])
+
+    reply = asyncio.run(agent.handle(
+        "find hee-hee_hanush in my disk", _profile(tmp_path), MemoryStore()))
+
+    assert reply is not None
+    assert reply.route == "agent: file search"
+    assert str(wanted) in reply.text
+    assert any("Searching your disk" in line for line in reply.activity)
+
+
+def test_find_does_not_capture_chat_questions(monkeypatch, tmp_path):
+    profile = _profile(tmp_path)
+    reply = asyncio.run(agent._find_action(
+        "find the bug in this code", profile, MemoryStore(), None, []))
+    assert reply is None
+
+
+def test_empty_find_asks_for_a_name():
+    reply = asyncio.run(agent.handle("findddd", _profile("/tmp"), MemoryStore()))
+    assert reply is not None
+    assert "what should i look for" in reply.text.lower()
+
+
+def test_open_resolves_and_calls_launcher(monkeypatch, tmp_path):
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "mitsu.desktop.control._launch",
+        lambda target: calls.append(target) or {"ok": True, "resolved": "Calculator"})
+
+    reply = asyncio.run(agent.handle("open calculator", _profile(tmp_path),
+                                     MemoryStore()))
+    assert reply is not None and "opening" in reply.text.lower()
+    assert calls == ["calculator"]
+
+
+def test_open_test_file_is_not_rejected_as_tests(monkeypatch, tmp_path):
+    wanted = tmp_path / "test.txt"
+    wanted.write_text("x")
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "mitsu.desktop.control._launch",
+        lambda target: calls.append(target) or {"ok": True, "resolved": str(wanted)})
+
+    reply = asyncio.run(agent.handle("open test.txt", _profile(tmp_path),
+                                     MemoryStore()))
+    assert reply is not None
+    assert calls and calls[0].endswith("test.txt")
+
+
+def test_write_requires_approval_then_writes(monkeypatch, tmp_path):
+    profile = _profile(tmp_path)
+    propose = agent._write_action("write hello to notes.txt", profile, MemoryStore())
+    assert propose is not None and propose.approval
+    pid = propose.approval["id"]
+    assert not (tmp_path / "notes.txt").exists()
+
+    # A blank token denies and does not create the file.
+    denied = asyncio.run(agent.execute_pending(pid, "", profile))
+    assert "won't" in denied["text"].lower()
+    assert not (tmp_path / "notes.txt").exists()
+
+
+def test_write_approval_token_is_one_shot(monkeypatch, tmp_path):
+    profile = _profile(tmp_path)
+    propose = agent._write_action("write hello to notes.txt", profile, MemoryStore())
+    pid = propose.approval["id"]
+
+    # An invalid token must not consume the pending action.
+    bad = asyncio.run(agent.execute_pending(pid, "not-a-token", profile))
+    assert "fresh approval" in bad["text"].lower()
+
+    token = "test-token"
+    policy.grant(token)
+    ok = asyncio.run(agent.execute_pending(pid, token, profile))
+    assert ok["ok"] is True
+    assert (tmp_path / "notes.txt").read_text() == "hello"
+    assert not policy.is_granted(token)
+
+
+def test_run_waits_for_approval_and_blocks_destructive(monkeypatch, tmp_path):
+    profile = _profile(tmp_path)
+    blocked = agent._run_action("run rm -rf /", profile)
+    assert blocked is not None
+    assert "blocklist" in blocked.text.lower()
+
+    propose = agent._run_action("run echo hello", profile)
+    assert propose is not None and propose.approval
+    token = "run-token"
+    policy.grant(token)
+    result = asyncio.run(agent.execute_pending(propose.approval["id"], token, profile))
+    assert result["ok"] is True
+    assert "hello" in result["text"]
+
+
+def test_walk_find_fallback_finds_nested_name(tmp_path):
+    wanted = tmp_path / "a" / "b" / "hee-hee_hanush.txt"
+    wanted.parent.mkdir(parents=True)
+    wanted.write_text("x")
+    found = agent._walk_find("hee-hee_hanush", [str(tmp_path)], [],
+                             20, 5)
+    assert wanted in found
+
+
+def test_secret_files_are_not_read(tmp_path):
+    secret = tmp_path / ".env"
+    secret.write_text("API_KEY=do-not-read")
+    reply = asyncio.run(agent.handle(f"read {secret}", _profile(tmp_path),
+                                     MemoryStore()))
+    assert reply is not None
+    assert reply.route == "agent: read denied"
+    assert "do-not-read" not in reply.text
+
+
+def test_app_resolver_prefers_exact_and_alias(monkeypatch, tmp_path):
+    from mitsu.desktop import apps
+
+    monkeypatch.setenv("MITSU_APP_DIRS", str(tmp_path))
+    (tmp_path / "settings.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Settings\nExec=/bin/true\n")
+    (tmp_path / "accessibility.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Accessibility\nExec=/bin/true\n")
+    (tmp_path / "chromium.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Chromium\nExec=/bin/true\n")
+    apps.refresh()
+    try:
+        entry, note, _ = apps.resolve("settings")
+        assert entry is not None and entry.name == "Settings" and not note
+        entry, note, _ = apps.resolve("the settings")
+        assert entry is not None and entry.name == "Settings"
+        entry, note, _ = apps.resolve("chrome")
+        assert entry is not None and entry.name == "Chromium"
+        assert "closest browser" in note
+    finally:
+        apps.refresh()
+
+
+def test_chat_agent_reply_does_not_call_model(monkeypatch):
+    import mitsu.brain.chat as chat
+
+    async def fake_handle(text, profile, mem, provider=None, model=None, **kw):
+        return agent.AgentReply("Found it.", "agent: file search")
+
+    def no_provider(name):
+        raise AssertionError("the model must not run for a disk action")
+
+    monkeypatch.setattr(chat.agent_layer, "handle", fake_handle)
+    monkeypatch.setattr(chat, "get_provider", no_provider)
+
+    reply = asyncio.run(chat.reply("find notes.txt in my disk",
+                                   _profile("/tmp"), MemoryStore()))
+    assert reply.text == "Found it."
+    assert reply.route_reason == "agent: file search"
+
+
+def test_chat_stream_emits_agent_message(monkeypatch):
+    import mitsu.brain.chat as chat
+
+    async def fake_handle(text, profile, mem, provider=None, model=None, **kw):
+        return agent.AgentReply("Found it.", "agent: file search",
+                                activity=["Searching your disk…"])
+
+    def no_provider(name):
+        raise AssertionError("the model must not run for a disk action")
+
+    monkeypatch.setattr(chat.agent_layer, "handle", fake_handle)
+    monkeypatch.setattr(chat, "get_provider", no_provider)
+
+    async def run():
+        return [event async for event in chat.reply_stream(
+            "find notes.txt in my disk", _profile("/tmp"), MemoryStore())]
+
+    events = asyncio.run(run())
+    assert events[0]["type"] == "activity"
+    assert events[-1]["type"] == "message"
+    assert events[-1]["text"] == "Found it."
+
+
+def test_name_is_saved_from_conversation(monkeypatch):
+    import mitsu.brain.chat as chat
+    from mitsu.providers.base import ChatResult
+
+    class P:
+        async def chat(self, messages, model, **kw):
+            return ChatResult(text="Nice to meet you.", model=model, provider="ollama")
+
+    monkeypatch.setattr(chat, "get_provider", lambda name: P())
+    profile = _profile("/tmp")
+    mem = MemoryStore()
+    reply = asyncio.run(chat.reply("my name is Virat", profile, mem,
+                                   auto_route=False))
+    assert reply.text == "Nice to meet you."
+    assert profile.display_name == "Virat"
+    assert any("Virat" in fact["fact"] for fact in mem.long_term)

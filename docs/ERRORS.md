@@ -61,6 +61,28 @@ here with the fix.
 | The screen request says the model cannot read images | The current model is text-only | Pull a vision-capable model (`ollama pull <vision-model>`), or switch to a provider with image support |
 | A task stays in `running` after the app restarts | The old process owned the task | Restart the task from the Activity panel. Task state is not resumed across process restarts |
 
+## Agent actions, disk search, and memory
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| A disk request is answered with `auto-ok` or another placeholder | The chat path had no tools, so the model invented a reply | Actions now run before the model. Placeholder replies are retried once, then replaced with an honest error instead of being shown |
+| "find ... in my disk" returns no paths even though the file exists | Nothing searched the disk; the model only guessed | Search runs `fd` first, then `find`, then a Python walk on Windows. It covers home and the workspace, skips caches and secrets, and reports the real paths |
+| Mitsu says it found nothing without looking | The model answered the turn as chat | The deterministic `find` handler runs first, and a real no-match is reported as a no-match, not a guess |
+| Disk search freezes the window | The walk ran on the event loop | Search runs in a worker thread with a timeout, and the UI shows a `Searching ...` activity while it runs |
+| Search misses hidden files and ignored folders | `fd` honored `.gitignore` and skipped hidden paths | Search passes `--no-ignore --no-ignore-vcs` and goes 12 levels deep |
+| `open firefox` says it opened, but no window appears | The old launcher passed the raw name to `gtk-launch` and reported success without checking | Names are resolved from `.desktop` entries and aliases first, then launched. A failed launch returns the real reason and is never reported as success |
+| `open settings` opens the wrong app | The fuzzy match picked the first substring it saw | Alias-first resolution. `settings` is KDE System Settings; `chrome` falls back to Chromium with a note |
+| `open test.txt` is rejected as a test command | The command matcher matched `test` inside the filename | The file-exists and extension check runs before the command patterns |
+| "open it" opens an old file | The last-path slot survived unrelated turns | The slot is cleared when a new turn does not refer to a file |
+| Mitsu forgets a fact unless you say "remember" | Memory ran only on an explicit keyword | First-person facts are extracted from normal turns, filtered for secrets, commands, and questions, deduped, and slot-replaced |
+| A password or API key is stored as a memory | The extractor had no secret filter | Secrets, tokens, keys, and passwords are rejected before storage |
+| A shell command runs without asking | The agent executed the handler directly | Shell commands, file writes, and screenshots return an approval request. The token is one-shot and revoked after use |
+| The approval card does nothing | The window only handled normal replies, not the new approval event | `tool.approve` over the WebSocket and `/api/tool/approve` over REST. The modal sends Allow or Cancel and the turn continues with the result |
+| Windows crashes at startup with `os.uname` | The app resolver used a Unix-only call | Platform checks use `os.name` and `sys.platform`; Windows uses `os.startfile`, macOS uses `open -a` |
+| Windows disk search finds nothing | Only `fd` and `find` were tried | A Python `os.walk` fallback runs on Windows with the same skip list |
+| The boot screen's Set up button does nothing | The setup dialog has `z-index: 80`, the splash has `z-index: 100`, so it opened behind the splash | Set up now unlocks audio, dismisses the splash, continues boot, and opens the dialog above it |
+| Mitsu claims it opened an app when it did not | The model was allowed to narrate actions | The action layer runs first and reports only what the launcher returned. The persona forbids claiming an action that was not taken |
+
 ## Voice commands, tone, and the window
 
 | Symptom | Cause | Fix |

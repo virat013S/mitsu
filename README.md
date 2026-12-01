@@ -9,9 +9,9 @@ model by default, or a hosted provider if you add a key. Nothing requires an
 account to get started.
 
 It is closer to a desktop sidekick than a chat page: it can remember small
-things, look at your screen when you ask, run tasks, and work in a project
-folder. The JARVIS comparison is fair, but this is a normal app you install and
-run, not a character.
+things, find files, open real apps, look at your screen when you ask, run tasks,
+and work in a project folder. The JARVIS comparison is fair, but this is a
+normal app you install and run, not a character.
 
 ## What it does
 
@@ -24,13 +24,52 @@ run, not a character.
   answer.
 - Talks to OpenAI, OpenRouter, Gemini, Anthropic, OpenCode Zen/Go, Pollinations,
   and any OpenAI-compatible endpoint. Keys live in the OS keychain.
+- Finds files on disk and opens apps, folders, files, and websites for real.
+  It reports the path or app it used, and says so when nothing matched.
+- Remembers first-person facts from normal conversation (name, work, location,
+  preferences) without waiting for "remember". Passwords, keys, and recovery
+  codes are never stored.
 - Can look at the screen when you ask a visual question. The request is the
   permission; frames are not kept.
 - Has short-term and long-term memory, tasks, research, file tools, and a small
   project builder.
+- Asks once before a shell command, file write, or screenshot. The approval is
+  a one-shot token; there is no silent execution.
 - Has a separate superuser console for commands that need it. It is locked
   until you set a pass phrase, every run is logged, and a destructive-command
   blocklist applies.
+
+## Desktop actions
+
+You talk to it normally. These are real actions, not suggestions:
+
+```text
+find hee-hee_hanush in my disk
+open brave
+open ~/Documents/resume.pdf
+read ~/notes.md
+list my Downloads
+what's on my screen?
+run echo hello
+write hello to notes.txt
+```
+
+- **Disk search** compares the name you give against files and folders under
+  your home and workspace. It uses `fd` when available, then Unix `find`, then
+  a Python walk on Windows. Results are real paths with size and date. A miss
+  is reported as a miss.
+- **App launching** reads the installed `.desktop` entries instead of passing a
+  spoken phrase to `gtk-launch`. "chrome" resolves to Chromium when Chrome is
+  not installed, "terminal" resolves to the terminal you have, and the reply
+  names what opened. Windows and macOS fall back to their native launchers.
+- **Risky actions** (shell command, file write, screenshot) put a card in the
+  window first. Allow once runs that one action; Cancel discards it. The
+  approval token is revoked after use.
+- **Sensitive files** such as `.env`, `.ssh`, keychains, and password stores
+  are skipped by search and refused by read, even if asked directly.
+- If a small local model returns a placeholder such as `auto-ok`, Mitsu retries
+  once with a direct instruction and otherwise says it did not get an answer.
+  It does not show the placeholder as if it were a reply.
 
 ## Requirements
 

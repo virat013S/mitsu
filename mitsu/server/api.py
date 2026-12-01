@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -10,6 +11,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from ..brain import agent as agent_layer
 from ..brain.chat import reply, reply_stream
 from ..core.paths import APP_HOST, APP_PORT
 from ..brain.memory.store import MemoryStore
@@ -318,6 +320,10 @@ async def su_exec(body: dict):
 async def chat(c: ChatIn):
     r = await reply(c.text, _profile, _mem, c.provider, c.model, c.auto_route, emotion=c.emotion)
     out = {"text": r.text, "provider": r.provider, "model": r.model, "route": r.route_reason}
+    if r.approval:
+        out["approval"] = r.approval
+    if r.image:
+        out["image"] = r.image
     if c.speak:
         out["speak"] = BrowserTTS().directive(
             r.text, VoiceSpec(_profile.voice, _profile.language, _profile.speech_rate)).get("text")
@@ -331,6 +337,7 @@ async def ws_chat(ws: WebSocket):
     global _sudo_password_provider
     loop = asyncio.get_running_loop()
     pending: dict[str, asyncio.Future] = {}
+    approval_speak: dict[str, bool] = {}
 
     async def ui_password(prompt: str) -> str:
         fut = loop.create_future()
@@ -355,6 +362,35 @@ async def ws_chat(ws: WebSocket):
                 if fut and not fut.done():
                     fut.set_result(msg.get("password", ""))
                 continue
+            if msg.get("type") == "tool.approve":
+                pid = str(msg.get("id", ""))
+                token = ""
+                if msg.get("approve"):
+                    token = uuid.uuid4().hex
+                    policy.grant(token)
+                    policy.log("ui", f"approved agent action {pid}", policy.CONFIRM)
+                await ws.send_text(json.dumps({"type": "activity",
+                                               "text": "Working on it…"}))
+                try:
+                    result = await agent_layer.execute_pending(
+                        pid, token, _profile, password_provider=ui_password)
+                except Exception as e:
+                    result = {"ok": False, "text": f"That didn't work: {e}",
+                              "route": "agent: approval failed"}
+                out = {"type": "message", "text": result.get("text", ""),
+                       "provider": "mitsu", "model": "agent",
+                       "route": result.get("route", "agent")}
+                if result.get("image"):
+                    out["image"] = result["image"]
+                await ws.send_text(json.dumps(out))
+                if approval_speak.pop(pid, True) and out["text"]:
+                    await ws.send_text(json.dumps({"type": "speak",
+                                                   "text": out["text"],
+                                                   "voice": _profile.voice,
+                                                   "rate": _profile.speech_rate,
+                                                   "lang": _profile.language}))
+                await ws.send_text(json.dumps({"type": "idle"}))
+                continue
             if msg.get("type") == "chat":
                 await ws.send_text(json.dumps({"type": "activity", "text": "Thinking…"}))
                 final = None
@@ -365,6 +401,9 @@ async def ws_chat(ws: WebSocket):
                                                  msg.get("emotion")):
                         if ev.get("type") == "message":
                             final = ev
+                            approval = ev.get("approval")
+                            if approval and approval.get("id"):
+                                approval_speak[str(approval["id"])] = msg.get("speak", True)
                         await ws.send_text(json.dumps(ev))
                 except Exception as e:
                     final = {"text": f"The local model stopped mid-reply ({e}). Try again.",
@@ -415,11 +454,26 @@ class ApproveIn(BaseModel):
 
 @app.post("/api/approve")
 async def approve(a: ApproveIn):
-    import uuid
     token = uuid.uuid4().hex
     policy.grant(token)
     policy.log("ui", f"approved: {a.action}", policy.classify(a.action))
     return {"token": token}
+
+
+class ToolApproveIn(BaseModel):
+    id: str
+    token: str = ""
+
+
+@app.post("/api/tool/approve")
+async def tool_approve(a: ToolApproveIn):
+    """HTTP approval path for clients that do not hold the chat socket.
+
+    The client first gets a one-shot token from /api/approve, then posts it
+    here with the pending action id. A blank token denies the action.
+    """
+    result = await agent_layer.execute_pending(a.id, a.token, _profile)
+    return result
 
 
 @app.get("/api/workspace/tree")

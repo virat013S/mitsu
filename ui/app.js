@@ -194,14 +194,30 @@ function addMsg(who, text, sub = '') {
   d.append(w, b); log.appendChild(d); log.scrollTop = log.scrollHeight;
   return d;
 }
+let bootResolve = null;
+let bootDone = false;
+function finishBoot() {
+  // Both Start and Set up dismiss the splash. The setup dialog used to open
+  // behind #boot (z-index 80 vs 100), so the button looked dead.
+  if (bootDone) return;
+  bootDone = true;
+  $('boot').classList.add('hidden');
+  document.body.classList.remove('booting');
+  const done = bootResolve;
+  bootResolve = null;
+  if (done) done();
+}
 async function boot() {
   const bl = $('bootlog'), lines = ['starting up', 'core ready', 'memory ready', 'providers ready'];
   for (const l of lines) { bl.textContent += l + '\n'; await new Promise(r => setTimeout(r, 180)); }
   $('bootbtn').classList.remove('hidden');
   $('setupbtn').classList.remove('hidden');
-  await new Promise(res => $('bootbtn').onclick = () => { ensureAC(); res(); });
-  $('boot').classList.add('hidden');
-  document.body.classList.remove('booting');
+  $('bootbtn').onclick = () => { ensureAC(); finishBoot(); };
+  await new Promise(res => {
+    bootResolve = res;
+    if (bootDone) res();  // Set up was clicked between paint and this line
+  });
+  finishBoot();
   const h = await (await fetch('/api/health')).json();
   $('mode').textContent = h.mode;
   $('net').textContent = h.ollama ? 'local' : (h.online ? 'online' : 'offline');
@@ -480,6 +496,8 @@ function connect() {
       } else {
         addMsg('MITSU', m.text, `${m.provider}/${m.model}`);
       }
+      if (m.image) addImg('MITSU ▣', m.image);
+      if (m.approval) askAgentApproval(m.approval);
       meta.textContent = `model ${m.model} · ${m.route || ''}`;
     }
     if (m.type === 'speak') {
@@ -583,6 +601,16 @@ async function slash(t) {
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: arg }) })).json();
         say(`Pulling ${arg} (task ${r.task_id}).`);
       } else say('Usage: /pull <model>');
+      break;
+    case 'memory':
+      loadMem();
+      for (const det of document.querySelectorAll('details.card')) {
+        if (det.querySelector('summary')?.textContent.trim() === 'Memory') {
+          det.open = true;
+          det.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          break;
+        }
+      }
       break;
     case 'shot': $('shot').click(); break;
     case 'what': sendChat('What is on my screen? ' + arg); break;
@@ -855,6 +883,26 @@ async function refreshTasks() {
     });
   } catch (e) {}
 }
+// server-initiated approval for a real agent action (command, write, shot)
+function askAgentApproval(a) {
+  $('ap-why').textContent =
+    `Mitsu wants permission: ${a.summary || a.action || 'run an action'}. Approve once, or deny.`;
+  $('approval').classList.remove('hidden');
+  $('ap-ok').onclick = () => {
+    $('approval').classList.add('hidden');
+    if (!ws || ws.readyState !== 1) {
+      addMsg('MITSU', 'Disconnected — the approval was not sent.');
+      return;
+    }
+    ws.send(JSON.stringify({ type: 'tool.approve', id: a.id, approve: true }));
+  };
+  $('ap-no').onclick = () => {
+    $('approval').classList.add('hidden');
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: 'tool.approve', id: a.id, approve: false }));
+    }
+  };
+}
 // generic approval: returns a one-shot token, or null on deny
 function requestApproval(action) {
   return new Promise(res => {
@@ -1054,6 +1102,8 @@ async function loadSetup() {
   return items;
 }
 $('setupbtn').onclick = async () => {
+  ensureAC();
+  finishBoot();
   $('setup').classList.remove('hidden');
   try {
     const os = await (await fetch('/api/setup/os')).json();

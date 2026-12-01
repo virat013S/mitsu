@@ -125,17 +125,16 @@ def _screenshot() -> dict:
 
 
 def _launch(target: str) -> dict:
-    if shutil.which("niri"):
-        subprocess.Popen(["niri", "msg", "action", "spawn", "--", target])
-        return {"ok": True, "via": "niri spawn"}
-    if SYS == "darwin":
-        subprocess.Popen(["open", target])
-    elif SYS == "windows":
-        subprocess.Popen(["cmd", "/c", "start", "", target], shell=False)
-    else:
-        opener = shutil.which("gtk-launch") or "xdg-open"
-        subprocess.Popen([opener, target])
-    return {"ok": True, "via": "os launcher"}
+    """Resolve a spoken app name, file, folder or URL and actually start it.
+
+    The old version handed the raw phrase to ``niri spawn``/``gtk-launch`` and
+    returned ``ok`` without checking. Multi-word names failed and "chrome"
+    silently did nothing. ``apps.launch`` reads the installed .desktop
+    entries, reports what it really opened, and returns a clear error when
+    nothing matched.
+    """
+    from . import apps
+    return apps.launch(target)
 
 
 def _automation_stub(action: str, target: str, **kw) -> dict:

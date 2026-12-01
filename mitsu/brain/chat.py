@@ -1,14 +1,70 @@
 """Chat orchestration: profile + personality + memory + router + provider."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
+from . import agent as agent_layer
+from .memory.extract import contains_secret
 from .memory.store import MemoryStore
 from .personality import system_prompt
 from ..core.profile import UserProfile
 from ..providers.base import ChatMessage
 from ..providers.registry import get_provider
 from .router import route
+
+# Weak local models sometimes emit these instead of an answer. They are
+# placeholders, not replies; retry once with a direct instruction.
+_PLACEHOLDERS = {"auto-ok", "auto ok", "auto_ok"}
+
+
+def _degenerate(text: str) -> bool:
+    return (text or "").strip().lower().strip(".! ") in _PLACEHOLDERS
+
+
+def _memory_block(mem: MemoryStore, limit: int) -> str:
+    facts = [item.get("fact", "").strip() for item in mem.long_term
+             if item.get("fact")]
+    if not facts:
+        return ""
+    facts = facts[-limit:]
+    return ("What you know about the user. Use it naturally; do not recite it:\n"
+            + "\n".join(f"- {fact}" for fact in facts))
+
+
+def _update_name(profile: UserProfile, facts: list[str]) -> None:
+    for fact in facts:
+        match = re.match(r"^User's name is (.+)$", fact)
+        if not match:
+            continue
+        name = match.group(1).strip()
+        if name and profile.display_name != name:
+            profile.display_name = name
+            try:
+                profile.save()
+            except OSError:
+                pass
+        break
+
+
+async def _direct_retry(provider, model: str, sys: str, user_text: str,
+                        local_kw: dict) -> str | None:
+    """One clean retry when the model answers with a placeholder."""
+    try:
+        messages = [
+            ChatMessage(role="system", content=(
+                sys + " Answer the user's message directly in one or two sentences. "
+                "Do not reply with 'auto-ok' or any placeholder."
+            )),
+            ChatMessage(role="user", content=user_text),
+        ]
+        result = await provider.chat(messages, model, **local_kw)
+        text = (result.text or "").strip()
+        if text and not _degenerate(text):
+            return text
+    except Exception:
+        pass
+    return None
 
 
 def _launch_target(user_text: str) -> str | None:
@@ -58,6 +114,18 @@ class ChatReply:
     provider: str
     model: str
     route_reason: str
+    approval: dict | None = None
+    image: str | None = None
+
+
+def _message_event(r: ChatReply) -> dict:
+    event = {"type": "message", "text": r.text, "provider": r.provider,
+             "model": r.model, "route": r.route_reason}
+    if r.approval:
+        event["approval"] = r.approval
+    if r.image:
+        event["image"] = r.image
+    return event
 
 
 async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
@@ -105,17 +173,34 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
 
     low = user_text.strip().lower()
     if low.startswith("remember ") and len(user_text.strip()) > 9:
-        fact = user_text.strip()[9:].strip()
-        mem.remember_long(fact)
+        added = mem.auto_remember(user_text)
+        if not added:
+            inner = user_text.strip()[9:].strip()
+            if contains_secret(inner):
+                mem.remember_turn("user", user_text)
+                mem.remember_turn("assistant", "Refused to store a secret.")
+                return ChatReply(
+                    text="I won't store passwords, API keys, or recovery codes.",
+                    provider=provider_name, model=model,
+                    route_reason="memory store: secret refused")
+            if len(inner) >= 3 and mem.remember_fact(inner):
+                added = [inner]
+        _update_name(profile, added)
         mem.remember_turn("user", user_text)
-        mem.remember_turn("assistant", "Remembered.")
+        mem.remember_turn("assistant", "Remembered." if added else "Nothing durable to remember.")
+        if not added:
+            return ChatReply(
+                text="There wasn't a durable fact in that. Tell me something like "
+                     "“my name is …”, “I use …”, or “I'm working on …”.",
+                provider=provider_name, model=model, route_reason="memory store: empty")
         name = profile.display_name or "friend"
         return ChatReply(text=f"Got it, {name} — I'll remember that.",
                          provider=provider_name, model=model, route_reason="memory store")
     if low.startswith("forget ") and len(user_text.strip()) > 7:
         target = user_text.strip()[7:].strip().lower()
         before = len(mem.long_term)
-        mem.long_term = [f for f in mem.long_term if target not in f["fact"].lower()]
+        mem.long_term = [f for f in mem.long_term
+                         if target not in f.get("fact", "").lower()]
         mem.save()
         n = before - len(mem.long_term)
         mem.remember_turn("user", user_text)
@@ -123,20 +208,18 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
         return ChatReply(text=f"Forgot {n} memor{'y' if n == 1 else 'ies'}." if n else "Nothing matched that.",
                          provider=provider_name, model=model, route_reason="memory store")
 
-    # Voice commands: "open/launch/start/run X" → launch an app or file.
-    _target = _launch_target(user_text)
-    if _target:
-        try:
-            from ..desktop.control import _launch
-            _launch(_target)
-            mem.remember_turn("user", user_text)
-            mem.remember_turn("assistant", f"Opened {_target}.")
-            _name = profile.display_name or "friend"
-            return ChatReply(text=f"Opening {_target} for you, {_name}.",
-                             provider=provider_name, model=model, route_reason="voice command: launch")
-        except Exception as _e:
-            return ChatReply(text=f"Couldn't open {_target}: {_e}",
-                             provider=provider_name, model=model, route_reason="voice command failed")
+    # Automatic memory, then real desktop work. Both happen before the
+    # model so "find X in my disk" cannot turn into a vague chat reply.
+    added = mem.auto_remember(user_text)
+    _update_name(profile, added)
+    agent_reply = await agent_layer.handle(user_text, profile, mem,
+                                           provider_name, model)
+    if agent_reply is not None:
+        mem.remember_turn("user", user_text)
+        mem.remember_turn("assistant", agent_reply.text)
+        return ChatReply(text=agent_reply.text, provider=agent_reply.provider,
+                         model=agent_reply.model, route_reason=agent_reply.route,
+                         approval=agent_reply.approval, image=agent_reply.image)
 
     # Voice-OS eyes: "what is this?" → look at the screen, answer from it.
     # The question itself is the approval; nothing is stored.
@@ -177,8 +260,8 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
     local = provider_name == "ollama"
     hist = [ChatMessage(role=m["role"], content=m["content"])
             for m in mem.short[-4 if local else -10:]]
-    longterm = [ChatMessage(role="system", content=f"Long-term memory: {f['fact']}")
-                for f in mem.long_term[-2 if local else -5:]]
+    memory_text = _memory_block(mem, 8 if local else 20)
+    longterm = [ChatMessage(role="system", content=memory_text)] if memory_text else []
     messages = [ChatMessage(role="system", content=sys), *longterm,
                 *hist, ChatMessage(role="user", content=user_text)]
     slim = [ChatMessage(role="system", content=sys),
@@ -211,19 +294,31 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
                 res = await provider.chat(slim, model, **local_kw)
             except Exception:
                 res = None
-        text = res.text.strip() if res is not None else ""
+        raw_text = res.text.strip() if res is not None else ""
+        text = raw_text
+        if _degenerate(text):
+            retry = await _direct_retry(provider, model, sys, user_text, local_kw)
+            if retry:
+                text = retry
+            else:
+                text = ""
         if not text:
             alt = await _fallback_chat(slim, provider_name, route_reason)
-            if alt is not None:
+            if alt is not None and not _degenerate(alt.text):
                 return ChatReply(text=alt.text, provider=alt.provider,
                                  model=alt.model, route_reason=alt.route_reason)
-            text = (f"{provider_name}/{model} returned an empty reply. "
-                    "Try a shorter prompt or a larger model.")
+            if raw_text:
+                text = (f"{provider_name}/{model} replied with a placeholder "
+                        f"({raw_text!r}) instead of an answer. Try rephrasing, "
+                        "or pick a different model.")
+            else:
+                text = (f"{provider_name}/{model} returned an empty reply. "
+                        "Try a shorter prompt or a larger model.")
     except Exception as e:
         # never leave the user unanswered: if the chosen brain is dead
         # (locked/auth/conn error), hand the turn to a working one
         res = await _fallback_chat(slim or messages, provider_name, route_reason)
-        if res is not None:
+        if res is not None and not _degenerate(res.text):
             return ChatReply(text=res.text, provider=res.provider,
                              model=res.model, route_reason=res.route_reason)
         text = (f"Hmm — {provider_name}/{model} isn't reachable ({e}). "
@@ -251,8 +346,7 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
             or _see.is_visual_question(user_text):
         r = await reply(user_text, profile, mem, provider_name, model, auto_route,
                         emotion=emotion)
-        yield {"type": "message", "text": r.text, "provider": r.provider,
-               "model": r.model, "route": r.route_reason}
+        yield _message_event(r)
         return
 
     if auto_route and (not provider_name or provider_name == "auto"):
@@ -279,10 +373,31 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
                 model = d["model"]
         route_reason += f" (auto default → {provider_name}/{model})"
 
+    # Real work before the model. This is the path the desktop uses, so a
+    # disk search or an "open ..." cannot be swallowed by the local model.
+    added = mem.auto_remember(user_text)
+    _update_name(profile, added)
+    agent_reply = await agent_layer.handle(user_text, profile, mem,
+                                           provider_name, model)
+    if agent_reply is not None:
+        for line in agent_reply.activity:
+            yield {"type": "activity", "text": line}
+        mem.remember_turn("user", user_text)
+        mem.remember_turn("assistant", agent_reply.text)
+        event = {"type": "message", "text": agent_reply.text,
+                 "provider": agent_reply.provider, "model": agent_reply.model,
+                 "route": agent_reply.route}
+        if agent_reply.approval:
+            event["approval"] = agent_reply.approval
+        if agent_reply.image:
+            event["image"] = agent_reply.image
+        yield event
+        return
+
     if provider_name != "ollama":
-        r = await reply(user_text, profile, mem, provider_name, model, auto_route)
-        yield {"type": "message", "text": r.text, "provider": r.provider,
-               "model": r.model, "route": r.route_reason}
+        r = await reply(user_text, profile, mem, provider_name, model, auto_route,
+                        emotion=emotion)
+        yield _message_event(r)
         return
 
     _low = user_text.strip().lower()
@@ -296,8 +411,8 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
         sys += " The user sounds sad: be warm and gentle, do not argue."
     hist = [ChatMessage(role=m["role"], content=m["content"])
             for m in mem.short[-4:]]
-    longterm = [ChatMessage(role="system", content=f"Long-term memory: {f['fact']}")
-                for f in mem.long_term[-2:]]
+    memory_text = _memory_block(mem, 8)
+    longterm = [ChatMessage(role="system", content=memory_text)] if memory_text else []
     messages = [ChatMessage(role="system", content=sys), *longterm,
                 *hist, ChatMessage(role="user", content=user_text)]
     strong = any(x in model.lower() for x in (
@@ -318,10 +433,14 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
     except Exception as e:
         if not full:
             r = await reply(user_text, profile, mem, provider_name, model, auto_route)
-            yield {"type": "message", "text": r.text, "provider": r.provider,
-                   "model": r.model, "route": r.route_reason}
+            yield _message_event(r)
             return
-        text = "".join(full).strip() + f"\n\n(stream stopped: {e})"
+        partial = "".join(full).strip()
+        if _degenerate(partial):
+            text = (f"The local model replied with a placeholder ({partial!r}) "
+                    "before stopping. Try rephrasing, or pick a different model.")
+        else:
+            text = partial + f"\n\n(stream stopped: {e})"
         mem.remember_turn("user", user_text)
         mem.remember_turn("assistant", text)
         yield {"type": "message", "text": text, "provider": "ollama",
@@ -329,10 +448,17 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
         return
 
     text = "".join(full).strip()
+    if _degenerate(text):
+        retry = await _direct_retry(provider, model, sys, user_text, local_kw)
+        if retry:
+            text = retry
+        else:
+            text = (f"I didn't get a usable answer from ollama/{model} "
+                    f"(it replied with a placeholder, {text!r}). Try rephrasing, "
+                    "or pick a different model.")
     if not text:
         r = await reply(user_text, profile, mem, provider_name, model, auto_route)
-        yield {"type": "message", "text": r.text, "provider": r.provider,
-               "model": r.model, "route": r.route_reason}
+        yield _message_event(r)
         return
     mem.remember_turn("user", user_text)
     mem.remember_turn("assistant", text)

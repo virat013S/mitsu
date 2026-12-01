@@ -62,7 +62,8 @@ def test_chat_resolves_auto(monkeypatch):
 
     class P:
         async def chat(self, messages, model, **kw):
-            return ChatResult(text="auto-ok", model=model, provider="pollinations")
+            return ChatResult(text="hello from auto", model=model,
+                              provider="pollinations")
 
     monkeypatch.setattr(C, "get_provider", lambda name: P())
     import time as _t
@@ -71,8 +72,32 @@ def test_chat_resolves_auto(monkeypatch):
     prof = UserProfile()
     prof.default_provider, prof.default_model = "auto", "auto"
     r = _a.run(C.reply("hi", prof, MemoryStore(), auto_route=False))
-    assert r.text == "auto-ok" and r.provider == "pollinations"
+    assert r.text == "hello from auto" and r.provider == "pollinations"
     assert "auto default" in r.route_reason
+
+
+def test_placeholder_reply_is_not_shown(monkeypatch):
+    """A local model's 'auto-ok' placeholder must become an honest error."""
+    import asyncio as _a
+    import mitsu.brain.chat as C
+    from mitsu.brain.memory.store import MemoryStore
+    from mitsu.core.profile import UserProfile
+    from mitsu.providers.base import ChatResult
+
+    class P:
+        async def chat(self, messages, model, **kw):
+            return ChatResult(text="auto-ok", model=model, provider="ollama")
+
+    async def no_fallback(*a, **k):
+        return None
+
+    monkeypatch.setattr(C, "get_provider", lambda name: P())
+    monkeypatch.setattr(C, "_fallback_chat", no_fallback)
+    prof = UserProfile(default_provider="ollama", default_model="test")
+    r = _a.run(C.reply("what is the capital of France?", prof, MemoryStore(),
+                       auto_route=False))
+    assert "placeholder" in r.text.lower()
+    assert "auto-ok" in r.text.lower()
 
 
 def test_merge_dedupes_and_marks_installed():
