@@ -1249,6 +1249,26 @@ def _shot_action(text: str) -> AgentReply | None:
     )
 
 
+def _work_dir(task: str, profile: UserProfile) -> str:
+    """Pick a real folder for OpenCode, never the whole home directory."""
+    if profile.workspace_dir:
+        return str(Path(profile.workspace_dir).expanduser())
+    for token in re.findall(r"(?:~|/)[^\s'\"]+", task):
+        candidate = Path(token).expanduser()
+        if candidate.suffix:
+            candidate = candidate.parent
+        try:
+            if not candidate.is_dir():
+                continue
+        except OSError:
+            continue
+        for parent in [candidate, *candidate.parents]:
+            if (parent / ".git").exists():
+                return str(parent)
+        return str(candidate)
+    return str(Path.home() / "Mitsu Workspace")
+
+
 def _work_action(text: str, profile: UserProfile) -> AgentReply | None:
     cleaned = _strip_polite(text)
     match = _WORK.match(cleaned)
@@ -1274,7 +1294,7 @@ def _work_action(text: str, profile: UserProfile) -> AgentReply | None:
         r"html|css|sh)$", task, re.I))
     if not explicit and not (codeish or has_path):
         return None
-    cwd = str(Path(profile.workspace_dir).expanduser()) if profile.workspace_dir else str(Path.home())
+    cwd = _work_dir(task, profile)
     model = (os.environ.get("MITSU_OPENCODE_MODEL", "").strip()
              or DEFAULT_OPENCODE_MODEL)
     approval = queue_action(

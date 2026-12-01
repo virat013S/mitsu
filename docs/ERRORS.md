@@ -115,6 +115,7 @@ here with the fix.
 | A packaged build asks to `pip install` a missing Python package | Frozen builds do not have pip; the dependency was not included in the build | Rebuild with the dependency installed. The source install still uses the setup screen |
 | `/work` says OpenCode stopped responding | The OpenCode CLI keeps running after a provider error and never exits | Mitsu reads the event stream line by line, kills the process on an error event, and caps a work run at 90 seconds |
 | OpenCode edits the wrong folder | OpenCode reads `PWD` instead of the process working directory | Mitsu sets `PWD` to the approved workspace and passes the same folder as the process cwd |
+| `/work` wants to use the whole home folder | No workspace was set in Settings | Mitsu uses the workspace, then the folder named in the request, then `~/Mitsu Workspace`; set a workspace in Settings for a permanent project folder |
 | `/work` spends paid API credits | OpenCode used its default paid model | Mitsu defaults to `opencode/deepseek-v4.1-flash-free`; override with `MITSU_OPENCODE_MODEL` |
 | OpenCode says it is out of credits or the context is too small | The selected OpenCode model has no quota or a tiny context | Add credits in OpenCode, or set `MITSU_OPENCODE_MODEL` to a model with a larger context. Mitsu reports the error instead of hanging |
 | Old answers after an update | The running server keeps the code from process start | Restart `mitsu` |

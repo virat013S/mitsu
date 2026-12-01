@@ -363,3 +363,19 @@ def test_opencode_quota_error_is_honest(monkeypatch, tmp_path):
     assert result["ok"] is False
     assert result["route"] == "agent: opencode quota"
     assert "out of credits" in result["text"].lower()
+
+
+def test_work_dir_prefers_workspace_and_git_root(tmp_path):
+    profile = _profile(tmp_path)
+    assert agent._work_dir("fix app.py", profile) == str(tmp_path)
+
+    empty = _profile("")
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "src").mkdir()
+    target = repo / "src" / "app.py"
+    target.write_text("x")
+    assert agent._work_dir(f"fix {target}", empty) == str(repo)
+
+    fallback = agent._work_dir("fix the bug", empty)
+    assert fallback.endswith("Mitsu Workspace")
