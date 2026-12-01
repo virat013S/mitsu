@@ -26,6 +26,9 @@ normal app you install and run, not a character.
   and any OpenAI-compatible endpoint. Keys live in the OS keychain.
 - Finds files on disk and opens apps, folders, files, and websites for real.
   It reports the path or app it used, and says so when nothing matched.
+- Hands real coding work to OpenCode in your workspace when you ask for it
+  (`/work fix the failing test`). OpenCode reads, edits, and runs the project;
+  Mitsu reports what it changed and which tools it used.
 - Remembers first-person facts from normal conversation (name, work, location,
   preferences) without waiting for "remember". Passwords, keys, and recovery
   codes are never stored.
@@ -70,6 +73,34 @@ write hello to notes.txt
 - If a small local model returns a placeholder such as `auto-ok`, Mitsu retries
   once with a direct instruction and otherwise says it did not get an answer.
   It does not show the placeholder as if it were a reply.
+
+## Coding work
+
+Mitsu can hand a task to OpenCode, the same agent that powers the OpenCode
+desktop app. It uses OpenCode's free model by default, so it does not spend
+your paid API credits without asking.
+
+```text
+/work add a docstring to greet.py and run the tests
+work on the failing test in tests/test_agent.py
+opencode update the README install steps
+```
+
+The first time, Mitsu shows an approval card with the task, the folder, and
+the model. Allow once runs OpenCode there; Cancel discards it. OpenCode can
+edit files and run commands inside that folder, so read the card before you
+approve. Mitsu returns OpenCode's summary and the tools it used, or a clear
+error if the model is out of credits or its context is too small.
+
+To use a different OpenCode model, set `MITSU_OPENCODE_MODEL` before starting
+Mitsu:
+
+```bash
+MITSU_OPENCODE_MODEL=opencode/big-pickle mitsu
+```
+
+OpenCode must be installed and signed in. If it is missing, Mitsu says so
+instead of pretending the work ran.
 
 ## Requirements
 

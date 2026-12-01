@@ -592,6 +592,9 @@ async function slash(t) {
     case 'research':
       if (arg) { $('rq').value = arg; $('rgo').click(); } else say('Usage: /research <question>');
       break;
+    case 'work': case 'code':
+      if (arg) sendChat('opencode ' + arg); else say('Usage: /work <task> — OpenCode does the task in your workspace.');
+      break;
     case 'build':
       if (arg) { $('bgoal').value = arg; $('bgo').click(); } else say('Usage: /build <goal>');
       break;

@@ -250,3 +250,116 @@ def test_name_is_saved_from_conversation(monkeypatch):
     assert reply.text == "Nice to meet you."
     assert profile.display_name == "Virat"
     assert any("Virat" in fact["fact"] for fact in mem.long_term)
+
+
+def test_work_action_uses_opencode_for_code_tasks(tmp_path):
+    profile = _profile(tmp_path)
+    propose = agent._work_action("fix the bug in app.py", profile)
+    assert propose is not None and propose.approval
+    assert propose.approval["action"] == "run_opencode"
+    assert propose.approval["level"] == policy.SENSITIVE
+    # Plain chat is not hijacked into a coding task.
+    assert agent._work_action("make a sandwich", profile) is None
+    # An explicit /work request bypasses the code-ish gate.
+    explicit = agent._work_action("opencode write a haiku about code", profile)
+    assert explicit is not None and explicit.approval
+
+
+def test_opencode_approval_runs_and_reports_tools(monkeypatch, tmp_path):
+    profile = _profile(tmp_path)
+    propose = agent._work_action("opencode add a docstring", profile)
+    assert propose is not None and propose.approval
+
+    fake_cli = tmp_path / "opencode"
+    fake_cli.write_text("")
+    monkeypatch.setattr(agent.shutil, "which", lambda name: str(fake_cli))
+
+    class FakeStream:
+        def __init__(self, lines):
+            self.lines = list(lines)
+
+        async def readline(self):
+            return self.lines.pop(0) if self.lines else ""
+
+        async def read(self):
+            return ""
+
+    class FakeProc:
+        returncode = 0
+
+        def __init__(self, lines):
+            self.stdout = FakeStream(lines)
+            self.stderr = FakeStream([])
+
+        async def wait(self):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    seen = {}
+
+    async def fake_exec(*args, **kwargs):
+        seen.update(kwargs)
+        return FakeProc([
+            '{"type":"text","part":{"text":"Done."}}\n',
+            '{"type":"tool_use","part":{"tool":"read"}}\n',
+        ])
+
+    monkeypatch.setattr(agent.asyncio, "create_subprocess_exec", fake_exec)
+    token = "work-token"
+    policy.grant(token)
+    result = asyncio.run(agent.execute_pending(
+        propose.approval["id"], token, profile))
+    assert result["ok"] is True
+    assert "Done." in result["text"]
+    assert "Tools used: read" in result["text"]
+    assert seen["cwd"] == str(tmp_path)
+    assert seen["env"]["PWD"] == str(tmp_path)
+
+
+def test_opencode_quota_error_is_honest(monkeypatch, tmp_path):
+    profile = _profile(tmp_path)
+    propose = agent._work_action("opencode add a docstring", profile)
+    assert propose is not None and propose.approval
+
+    fake_cli = tmp_path / "opencode"
+    fake_cli.write_text("")
+    monkeypatch.setattr(agent.shutil, "which", lambda name: str(fake_cli))
+
+    class FakeStream:
+        def __init__(self, lines):
+            self.lines = list(lines)
+
+        async def readline(self):
+            return self.lines.pop(0) if self.lines else ""
+
+        async def read(self):
+            return ""
+
+    class FakeProc:
+        returncode = 0
+
+        def __init__(self, lines):
+            self.stdout = FakeStream(lines)
+            self.stderr = FakeStream([])
+
+        async def wait(self):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    async def fake_exec(*args, **kwargs):
+        return FakeProc([
+            '{"type":"error","error":{"message":"credit_balance_exhausted"}}\n',
+        ])
+
+    monkeypatch.setattr(agent.asyncio, "create_subprocess_exec", fake_exec)
+    token = "quota-token"
+    policy.grant(token)
+    result = asyncio.run(agent.execute_pending(
+        propose.approval["id"], token, profile))
+    assert result["ok"] is False
+    assert result["route"] == "agent: opencode quota"
+    assert "out of credits" in result["text"].lower()

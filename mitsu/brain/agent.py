@@ -8,6 +8,7 @@ approval; nothing destructive runs on its own.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shlex
@@ -28,6 +29,10 @@ Emit = Callable[[str], Awaitable[None]] | None
 
 MAX_READ = 16_000
 MAX_PENDING_AGE = 300.0
+
+# OpenCode ships free models with the desktop login. Use one for work
+# requests so Mitsu never silently spends a user's paid credits.
+DEFAULT_OPENCODE_MODEL = "opencode/deepseek-v4.1-flash-free"
 
 
 @dataclass
@@ -219,6 +224,132 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
                     "route": "agent: screenshot", "activity": "Screenshot taken.",
                     "image": result.get("data_url")}
 
+        if kind == "run_opencode":
+            cli = shutil.which("opencode") or "/usr/lib/opencode-desktop/opencode-cli"
+            if not os.path.exists(cli):
+                return {"ok": False, "text": "OpenCode is not installed, so I can't do that work.",
+                        "route": "agent: opencode missing", "activity": "OpenCode missing"}
+            prompt = str(args.get("prompt", "")).strip()
+            cwd = str(args.get("cwd") or Path.home())
+            model = str(args.get("model") or os.environ.get("MITSU_OPENCODE_MODEL", "")
+                        or DEFAULT_OPENCODE_MODEL).strip()
+            try:
+                Path(cwd).mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+            cmd = [cli, "run", "--standalone", "--auto", "--format", "json"]
+            if model:
+                cmd += ["--model", model]
+            cmd.append(prompt)
+            env = dict(os.environ)
+            env["PWD"] = cwd  # OpenCode reads PWD, not the process cwd
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd, cwd=cwd, env=env,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE)
+            except Exception as exc:
+                return {"ok": False, "text": f"OpenCode failed to start: {exc}",
+                        "route": "agent: opencode failed", "activity": "OpenCode failed"}
+            texts: list[str] = []
+            tools: list[str] = []
+            error_text = ""
+            deadline = time.time() + 90.0
+            first_line = True
+            try:
+                while True:
+                    remaining = deadline - time.time()
+                    if remaining <= 0:
+                        proc.kill()
+                        await proc.wait()
+                        return {"ok": False,
+                                "text": "OpenCode ran for 90 seconds without finishing. "
+                                        "Try a smaller task, or run it yourself.",
+                                "route": "agent: opencode timeout",
+                                "activity": "OpenCode timed out"}
+                    try:
+                        wait_for = 25.0 if first_line else 10.0
+                        line = await asyncio.wait_for(
+                            proc.stdout.readline(), timeout=min(remaining, wait_for))
+                    except asyncio.TimeoutError:
+                        proc.kill()
+                        await proc.wait()
+                        return {"ok": False,
+                                "text": "OpenCode stopped responding. Its model may be "
+                                        "out of credits or too small for this task.",
+                                "route": "agent: opencode no response",
+                                "activity": "OpenCode stopped responding"}
+                    if not line:
+                        break
+                    first_line = False
+                    if isinstance(line, bytes):
+                        line = line.decode("utf-8", "replace")
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if event.get("type") == "error":
+                        err = event.get("error") or {}
+                        error_text = str(err.get("message") or err)
+                        proc.kill()
+                        await proc.wait()
+                        break
+                    part = event.get("part") or {}
+                    if event.get("type") == "text" and part.get("text"):
+                        texts.append(str(part["text"]).strip())
+                    if event.get("type") == "tool_use":
+                        tool = part.get("tool")
+                        if tool and tool not in tools:
+                            tools.append(str(tool))
+                rc = await proc.wait()
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+            stderr = ""
+            try:
+                raw_err = await proc.stderr.read()
+                stderr = (raw_err.decode("utf-8", "replace")
+                          if isinstance(raw_err, bytes) else raw_err).strip()
+            except Exception:
+                pass
+            if error_text:
+                low = error_text.lower()
+                if any(k in low for k in ("credit_balance_exhausted", "insufficient_quota",
+                                          "no credits", "quota")):
+                    msg = ("OpenCode's model is out of credits. Add credits in OpenCode, "
+                           "or pick a different model, then try again.")
+                    route = "agent: opencode quota"
+                elif "context length" in low or "prompt is longer" in low:
+                    msg = ("The model OpenCode is using has too small a context for this "
+                           "task. Pick a larger model in OpenCode.")
+                    route = "agent: opencode context"
+                elif any(k in low for k in ("authentication", "unauthorized", "api key",
+                                            "login")):
+                    msg = ("OpenCode needs a valid model login. Open OpenCode, sign in, "
+                           "then try again.")
+                    route = "agent: opencode auth"
+                else:
+                    msg = f"OpenCode reported an error: {error_text}"
+                    route = "agent: opencode error"
+                return {"ok": False, "text": msg, "route": route,
+                        "activity": "OpenCode failed"}
+            answer = "\n\n".join(texts).strip()
+            if not answer:
+                answer = (stderr or "").strip()[-4000:] or "(no output)"
+            if rc != 0:
+                return {"ok": False,
+                        "text": f"OpenCode finished with an error (exit {rc}).\n\n{answer}",
+                        "route": "agent: opencode error", "activity": "OpenCode failed"}
+            tail = ""
+            if tools:
+                tail = "\n\nTools used: " + ", ".join(tools)
+            return {"ok": True, "text": answer + tail,
+                    "route": "agent: opencode", "activity": "OpenCode finished."}
+
         return {"ok": False, "text": f"Unknown pending action: {kind}",
                 "route": "agent: unknown action", "activity": "Nothing ran"}
     except Exception as exc:
@@ -247,6 +378,11 @@ def _strip_polite(text: str) -> str:
 
 _OPEN = re.compile(r"^(?:open|launch|start|boot|run)\s+(.+)$", re.I)
 _GO_TO = re.compile(r"^(?:go to|visit)\s+(.+)$", re.I)
+
+_WORK = re.compile(
+    r"^(?:work on|work|do|fix|implement|build|refactor|edit|code|create|make|"
+    r"update|improve|optimize|debug|solve|handle)\s+(.+)$", re.I)
+_OPENCODE = re.compile(r"^(?:opencode|coding)\s*[:\-]?\s*(.+)$", re.I)
 
 _READ = re.compile(
     r"^(?:read|show|display|cat|what(?:'s| is) in|summarize|summarise|explain)"
@@ -553,6 +689,7 @@ def _capabilities(text: str) -> AgentReply | None:
     return AgentReply(
         "I'm Mitsu, your desktop agent. I can:\n"
         "• open apps, files, folders, and websites\n"
+        "• do coding work with OpenCode (approval required)\n"
         "• find files on your disk\n"
         "• read and list files\n"
         "• search the web\n"
@@ -1112,6 +1249,49 @@ def _shot_action(text: str) -> AgentReply | None:
     )
 
 
+def _work_action(text: str, profile: UserProfile) -> AgentReply | None:
+    cleaned = _strip_polite(text)
+    match = _WORK.match(cleaned)
+    explicit = False
+    if not match:
+        match = _OPENCODE.match(cleaned)
+        explicit = bool(match)
+    if not match:
+        return None
+    task = match.group(1).strip().strip("\"'")
+    if len(task) < 4:
+        return None
+    # Avoid hijacking ordinary "make a sandwich" requests: only treat it as
+    # code work when the task mentions code-ish words or a path/extension.
+    codeish = bool(re.search(
+        r"\b(?:code|file|function|class|bug|test|repo|project|app|script|"
+        r"module|api|endpoint|server|ui|page|component|refactor|feature|"
+        r"implement|fix|build|error|issue|pr|pull request|readme|docs|"
+        r"documentation|config|dependency|dependencies|lint|format|typo|"
+        r"style|button|form)\b", task, re.I))
+    has_path = bool(re.search(r"[/\\.]", task)) or bool(re.search(
+        r"\.(?:py|js|ts|tsx|jsx|rs|go|c|cpp|h|java|md|json|toml|yaml|yml|"
+        r"html|css|sh)$", task, re.I))
+    if not explicit and not (codeish or has_path):
+        return None
+    cwd = str(Path(profile.workspace_dir).expanduser()) if profile.workspace_dir else str(Path.home())
+    model = (os.environ.get("MITSU_OPENCODE_MODEL", "").strip()
+             or DEFAULT_OPENCODE_MODEL)
+    approval = queue_action(
+        "run_opencode", {"prompt": task, "cwd": cwd, "model": model},
+        f"run OpenCode on: {task[:80]} in {cwd}"
+        + (f" (model {model})" if model else ""), policy.SENSITIVE)
+    return AgentReply(
+        "I can do that with OpenCode, but it needs your approval.\n\n"
+        f"Task: {task}\nFolder: {cwd}\n"
+        "OpenCode uses its own model. If it is out of credits or too small, "
+        "I will tell you instead of pretending it worked.",
+        "agent: work approval",
+        activity=["Waiting for your approval…"],
+        approval=approval,
+    )
+
+
 # ---------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------
@@ -1147,6 +1327,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = _shot_action(text)
+    if reply:
+        return finalize(reply)
+
+    reply = _work_action(text, profile)
     if reply:
         return finalize(reply)
 
