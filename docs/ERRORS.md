@@ -20,7 +20,8 @@ here with the fix.
 | `no mic recorder (...)` on macOS | macOS has no `parecord` or `arecord` | `brew install sox ffmpeg`; Mitsu falls back to `sox rec`, then `ffmpeg` |
 | TTS engine missing on macOS | There is no prebuilt Piper binary for Darwin | The installer installs `piper-tts` through pip and writes a small `piper` shim |
 | Mitsu answers its own greeting or reply | The always-on mic hears the speakers | Capture is cancelled when TTS starts and re-arms 900 ms after speech ends. Transcripts that overlap the last reply are discarded |
-| Mitsu answers a random phrase like "I know what I'm going to do" | A noise spike was treated as speech and Whisper hallucinated on silence | The VAD now requires 0.5 s of sustained speech, records the full 30 s window, and drops known hallucinations |
+| Mitsu answers a random phrase like "I know what I'm going to do" | A noise spike was treated as speech and Whisper hallucinated on silence | The VAD now requires 0.5 s of sustained speech, records up to 12 s, caps a single utterance at 8 s, and drops known hallucinations |
+| Always listening seems to never answer | The mic is hearing background speech, Mitsu's own voice, or a noisy room, so VAD waits the whole window and the turn is filtered as an echo | Turn it off with Alt+A or `/always` and type; run MIC DOCTOR; keep the mic away from the speakers. The listen window is now 12 s and a single utterance caps at 8 s |
 | Whisper model download fails | HTTPS to Hugging Face is blocked | Set `HF_ENDPOINT=https://hf-mirror.com`, or place the model in the data directory manually |
 
 ## Local models and Ollama

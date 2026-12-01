@@ -85,11 +85,11 @@ function wordsOf(s) {
   return s.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length > 2);
 }
 function echoOf(heard) {
-  if (!lastSpoken.text || Date.now() - lastSpoken.at > 12000) return false;
+  if (!lastSpoken.text || Date.now() - lastSpoken.at > 6000) return false;
   const A = new Set(wordsOf(heard)), B = new Set(wordsOf(lastSpoken.text));
   if (!A.size || !B.size) return false;
   let n = 0; for (const w of A) if (B.has(w)) n++;
-  return n / Math.min(A.size, B.size) > 0.45;
+  return n / Math.min(A.size, B.size) > 0.7;
 }
 function abortListen() {
   if (listenAbort) { try { listenAbort.abort(); } catch (e) {} listenAbort = null; }
@@ -737,7 +737,7 @@ async function serverListen(chain) {
     ensureAC(); setState('listening', 'LISTENING'); act.textContent = always ? 'Listening — talk anytime.' : 'Listening…';
     const r = await (await fetch('/api/stt/record', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ seconds: 30, vad: true, always: true }), signal: ac.signal
+      body: JSON.stringify({ seconds: 12, vad: true, always: true }), signal: ac.signal
     })).json();
     // a TTS may have started while we waited: never clobber 'speaking'
     if (state === 'listening') setState('idle');

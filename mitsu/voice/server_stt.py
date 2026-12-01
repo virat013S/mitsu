@@ -539,8 +539,8 @@ def _record_cli(seconds: int = 5) -> str:
     return out
 
 
-def record_vad(max_seconds: int = 30, silence_end: float = 1.6,
-               arm_timeout: float = 10.0) -> dict:
+def record_vad(max_seconds: int = 15, silence_end: float = 1.6,
+               arm_timeout: float = 10.0, max_utterance: float = 8.0) -> dict:
     """DeepSeek-style listening: stream mic, stop automatically on silence.
 
     Returns {path, heard_speech, stream_sec}. Raises a clear error if no mic.
@@ -561,7 +561,7 @@ def record_vad(max_seconds: int = 30, silence_end: float = 1.6,
 
 
 def _record_vad_sd(max_seconds: int = 30, silence_end: float = 1.6,
-                   arm_timeout: float = 10.0) -> dict:
+                   arm_timeout: float = 10.0, max_utterance: float = 8.0) -> dict:
     import time as _t
     import sounddevice as _sd
     from .audio import rms_envelope
@@ -569,6 +569,7 @@ def _record_vad_sd(max_seconds: int = 30, silence_end: float = 1.6,
     heard = False
     silent_run = 0.0
     heard_run = 0.0
+    speech_started = None
     started = _t.time()
     _CANCEL.clear()
     with _sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=960) as stream:
@@ -583,8 +584,9 @@ def _record_vad_sd(max_seconds: int = 30, silence_end: float = 1.6,
                 loud = bool((rms_envelope(window) > 0.03).any())
                 if loud:
                     heard_run = min(heard_run + 0.25, 1.0)
-                    if heard_run >= 0.5:
+                    if heard_run >= 0.5 and not heard:
                         heard = True
+                        speech_started = _t.time()
                     if heard:
                         silent_run = 0.0
                 else:
@@ -592,6 +594,9 @@ def _record_vad_sd(max_seconds: int = 30, silence_end: float = 1.6,
                     if heard:
                         silent_run += 0.25
                 if heard and silent_run >= silence_end:
+                    break
+                if (heard and speech_started is not None
+                        and _t.time() - speech_started >= max_utterance):
                     break
             if elapsed >= max_seconds or (not heard and elapsed >= arm_timeout):
                 break
@@ -603,7 +608,7 @@ def _record_vad_sd(max_seconds: int = 30, silence_end: float = 1.6,
 
 
 def _record_vad_pipe(max_seconds: int = 30, silence_end: float = 1.6,
-                     arm_timeout: float = 10.0) -> dict:
+                     arm_timeout: float = 10.0, max_utterance: float = 8.0) -> dict:
     rec = _pick_recorder()
     if not rec:
         raise RuntimeError("no mic recorder (macOS: brew install sox ffmpeg · "
@@ -623,6 +628,7 @@ def _record_vad_pipe(max_seconds: int = 30, silence_end: float = 1.6,
     heard = False
     silent_run = 0.0
     heard_run = 0.0
+    speech_started = None
     started = __import__("time").time()
     _CANCEL.clear()
     try:
@@ -642,8 +648,9 @@ def _record_vad_pipe(max_seconds: int = 30, silence_end: float = 1.6,
                 # require ~0.5 s of speech — a single noise spike is not a turn
                 if loud:
                     heard_run = min(heard_run + 0.25, 1.0)
-                    if heard_run >= 0.5:
+                    if heard_run >= 0.5 and not heard:
                         heard = True
+                        speech_started = __import__("time").time()
                     if heard:
                         silent_run = 0.0
                 else:
@@ -651,6 +658,9 @@ def _record_vad_pipe(max_seconds: int = 30, silence_end: float = 1.6,
                     if heard:
                         silent_run += 0.25
                 if heard and silent_run >= silence_end:
+                    break
+                if (heard and speech_started is not None
+                        and __import__("time").time() - speech_started >= max_utterance):
                     break
             if elapsed >= max_seconds:
                 break
