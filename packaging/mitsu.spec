@@ -4,12 +4,14 @@
 # data files, not importable modules, so they are added explicitly. Voice
 # models stay in the user data directory and are downloaded by the setup
 # screen; they are not part of the build.
+import tomllib
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 ROOT = Path(SPECPATH).parent
 DIST = ROOT / "dist"
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
 
 datas = [
     (str(ROOT / "ui"), "ui"),
@@ -25,7 +27,7 @@ PACKAGES = [
     "uvicorn", "fastapi", "starlette", "pydantic", "pydantic_core",
     "httpx", "httpcore", "anyio", "websockets", "yaml", "watchfiles",
     "httptools", "uvloop", "python_multipart",
-    "keyring", "webview", "pystray", "PIL",
+    "keyring", "webview", "pystray", "PIL", "playwright",
     "numpy", "sounddevice", "faster_whisper", "ctranslate2", "tokenizers",
     "huggingface_hub", "av", "onnxruntime",
     "gi", "clr_loader", "pythonnet", "win32ctypes",
@@ -107,8 +109,8 @@ if __import__("sys").platform == "darwin":
         bundle_identifier="com.mitsu.app",
         info_plist={
             "CFBundleDisplayName": "Mitsu",
-            "CFBundleShortVersionString": "1.0.0",
-            "CFBundleVersion": "1.0.0",
+            "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion": VERSION,
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
         },

@@ -83,6 +83,16 @@ here with the fix.
 | Windows disk search finds nothing | Only `fd` and `find` were tried | A Python `os.walk` fallback runs on Windows with the same skip list |
 | The boot screen's Set up button does nothing | The setup dialog has `z-index: 80`, the splash has `z-index: 100`, so it opened behind the splash | Set up now unlocks audio, dismisses the splash, continues boot, and opens the dialog above it |
 | Mitsu claims it opened an app when it did not | The model was allowed to narrate actions | The action layer runs first and reports only what the launcher returned. The persona forbids claiming an action that was not taken |
+| Mitsu says "I can't save text directly to a file" | The write handler required an explicit path, so the turn fell through to the model | `save this to a file`, `write this down`, and `create a file` now use a dated note path. A missing name or text gets a direct question, not a refusal |
+| "save this to a file named notes.txt" saved a file called "a file" | The generic `write X to Y` pattern treated "a file" as the destination | The save-as and save-to-file patterns run first, and a destination of "file" is treated as missing |
+| "open browser" does nothing | The old browser tool only fetched HTML with httpx; it never opened a window | `mitsu/browser/control.py` keeps a visible Chromium session. It opens, types into the search box, presses Enter, reads the results, and returns a screenshot |
+| The browser shows a DuckDuckGo bot challenge | DuckDuckGo blocks automated Chromium with a CAPTCHA | Search uses Bing with a normal desktop user agent. Bing redirect links are decoded back to the real result URLs |
+| The browser screenshot never appears in chat | The streaming path only forwarded text and approvals | `image` is passed through the final message event, and the UI renders it under the reply |
+| A coding request always offers OpenCode | The work handler treated every code-ish request as an OpenCode job | Direct replace/add edits and model-drafted whole-file edits run first. OpenCode is only used for an explicit `/work` or `opencode ...` request |
+| A drafted code edit replaced the whole file with a fragment | A small model returned only the changed lines | Mitsu asks for the complete file, shows a preview, and keeps a `.mitsu.bak` copy before a full rewrite. The user approves the write |
+| Activity lines appear only after the work finishes | The streaming path called the agent without an emit callback | The agent now pushes activity into a queue that `reply_stream` drains while the action runs |
+| A desktop notification says just `t` / `b` | `tests/test_full.py` called the real `notify-send` during `pytest` | Tests inject a fake sender and `PYTEST_CURRENT_TEST` / `MITSU_NO_NOTIFY=1` suppress real toasts. The chat path never sends replies through `notify-send` |
+| Running the tests switches the desktop workspace | `test_workspaces_safe` called the real `focus_work()` | The test stubs the compositor lookup, so it exercises the fallback without moving your windows |
 
 ## Voice commands, tone, and the window
 
@@ -118,6 +128,7 @@ here with the fix.
 | `/work` wants to use the whole home folder | No workspace was set in Settings | Mitsu uses the workspace, then the folder named in the request, then `~/Mitsu Workspace`; set a workspace in Settings for a permanent project folder |
 | `/work` spends paid API credits | OpenCode used its default paid model | Mitsu defaults to `opencode/deepseek-v4.1-flash-free`; override with `MITSU_OPENCODE_MODEL` |
 | OpenCode says it is out of credits or the context is too small | The selected OpenCode model has no quota or a tiny context | Add credits in OpenCode, or set `MITSU_OPENCODE_MODEL` to a model with a larger context. Mitsu reports the error instead of hanging |
+| The packaged app cannot open a browser | Playwright or a Chromium binary was not included in the build | Install the `browser` extra (`pip install -e ".[browser]"`) and a system Chromium. Mitsu uses the system browser before downloading one |
 | Old answers after an update | The running server keeps the code from process start | Restart `mitsu` |
 | The UI still looks like the previous build | The browser cached `app.js` or `styles.css` | Assets are served with `Cache-Control: no-store` and versioned URLs. Hard-refresh one ancient tab if needed |
 

@@ -55,6 +55,13 @@ list my Downloads
 what's on my screen?
 run echo hello
 write hello to notes.txt
+save this to a file named notes.txt
+open browser and type mitsu desktop agent
+open browser and search for Rust tutorials
+go to github.com
+replace hello with goodbye in notes.txt
+add "print('hi')" to hello.py
+fix the greeting in app.py
 ```
 
 - **Disk search** compares the name you give against files and folders under
@@ -65,6 +72,16 @@ write hello to notes.txt
   spoken phrase to `gtk-launch`. "chrome" resolves to Chromium when Chrome is
   not installed, "terminal" resolves to the terminal you have, and the reply
   names what opened. Windows and macOS fall back to their native launchers.
+- **Browser control** opens a real, visible Chromium window. Mitsu clicks the
+  search box, types the query with a human delay, presses Enter, reads the
+  results, and returns the links plus a screenshot. It uses the system
+  Chromium through Playwright; no remote browser service is involved.
+- **Direct file edits** replace text or add lines without handing the job to
+  another agent. "replace X with Y in file" shows the match count and waits for
+  approval; "add X to file" appends it.
+- **Drafted code** asks the current model for a complete file, shows a preview,
+  and keeps a `.mitsu.bak` copy before a full rewrite. The write still needs
+  your approval.
 - **Risky actions** (shell command, file write, screenshot) put a card in the
   window first. Allow once runs that one action; Cancel discards it. The
   approval token is revoked after use.
@@ -76,31 +93,39 @@ write hello to notes.txt
 
 ## Coding work
 
-Mitsu can hand a task to OpenCode, the same agent that powers the OpenCode
-desktop app. It uses OpenCode's free model by default, so it does not spend
-your paid API credits without asking.
+Mitsu edits files itself. Small, exact changes run through the direct editor:
+
+```text
+replace the old timeout with 30 in config.py
+add "import os" to main.py
+fix the greeting in app.py
+```
+
+For a broader change, Mitsu asks the model you already selected for the
+complete new file, shows you a preview, and writes it only after you approve.
+The previous file is kept as `<name>.mitsu.bak`, so a bad draft is easy to
+undo. This is ordinary Mitsu work; OpenCode is not required.
+
+OpenCode is still available when you want a full agent loop for a larger task:
 
 ```text
 /work add a docstring to greet.py and run the tests
-work on the failing test in tests/test_agent.py
 opencode update the README install steps
 ```
 
-The first time, Mitsu shows an approval card with the task, the folder, and
-the model. Allow once runs OpenCode there; Cancel discards it. OpenCode can
-edit files and run commands inside that folder, so read the card before you
-approve. Mitsu returns OpenCode's summary and the tools it used, or a clear
-error if the model is out of credits or its context is too small.
-
-To use a different OpenCode model, set `MITSU_OPENCODE_MODEL` before starting
-Mitsu:
+That path shows the folder and model first, runs OpenCode there, and returns
+its summary and the tools it used. It defaults to OpenCode's free model so it
+does not spend paid credits without asking. Set `MITSU_OPENCODE_MODEL` to use
+a different one:
 
 ```bash
 MITSU_OPENCODE_MODEL=opencode/big-pickle mitsu
 ```
 
-OpenCode must be installed and signed in. If it is missing, Mitsu says so
-instead of pretending the work ran.
+Browser control needs Playwright and a Chromium binary. The installer adds
+Playwright; on Linux, Mitsu uses the system `chromium` when present and falls
+back to Playwright's own download. If neither is available, the reply says so
+instead of pretending a window opened.
 
 ## Requirements
 

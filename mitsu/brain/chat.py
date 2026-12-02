@@ -1,6 +1,7 @@
 """Chat orchestration: profile + personality + memory + router + provider."""
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 
@@ -377,11 +378,32 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
     # disk search or an "open ..." cannot be swallowed by the local model.
     added = mem.auto_remember(user_text)
     _update_name(profile, added)
-    agent_reply = await agent_layer.handle(user_text, profile, mem,
-                                           provider_name, model)
+    # Stream the agent's own activity while it works, not after. Browser
+    # actions take a few seconds; "Opening Chromium…" has to appear then,
+    # otherwise the UI looks frozen and the user assumes nothing happened.
+    activity_queue: asyncio.Queue[str] = asyncio.Queue()
+    emitted: list[str] = []
+
+    async def emit(line: str) -> None:
+        emitted.append(line)
+        await activity_queue.put(line)
+
+    agent_task = asyncio.create_task(
+        agent_layer.handle(user_text, profile, mem, provider_name, model,
+                           emit=emit))
+    while True:
+        if agent_task.done() and activity_queue.empty():
+            break
+        try:
+            line = await asyncio.wait_for(activity_queue.get(), timeout=0.1)
+        except asyncio.TimeoutError:
+            continue
+        yield {"type": "activity", "text": line}
+    agent_reply = await agent_task
     if agent_reply is not None:
         for line in agent_reply.activity:
-            yield {"type": "activity", "text": line}
+            if line not in emitted:
+                yield {"type": "activity", "text": line}
         mem.remember_turn("user", user_text)
         mem.remember_turn("assistant", agent_reply.text)
         event = {"type": "message", "text": agent_reply.text,

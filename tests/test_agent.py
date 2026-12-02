@@ -379,3 +379,112 @@ def test_work_dir_prefers_workspace_and_git_root(tmp_path):
 
     fallback = agent._work_dir("fix the bug", empty)
     assert fallback.endswith("Mitsu Workspace")
+
+
+def test_save_this_to_a_file_uses_a_real_default_path(tmp_path):
+    profile = _profile(tmp_path)
+    mem = MemoryStore()
+    mem.short.append({"role": "assistant", "content": "the draft"})
+    reply = agent._write_action("save this to a file", profile, mem)
+    assert reply is not None and reply.approval
+    pending = agent._PENDING[reply.approval["id"]]
+    assert pending["args"]["content"] == "the draft"
+    assert pending["args"]["path"].startswith(str(tmp_path))
+    assert pending["args"]["path"].endswith(".txt")
+
+
+def test_save_this_to_a_named_file(tmp_path):
+    profile = _profile(tmp_path)
+    mem = MemoryStore()
+    mem.short.append({"role": "assistant", "content": "named draft"})
+    reply = agent._write_action("save this to a file named notes.txt", profile, mem)
+    assert reply is not None and reply.approval
+    pending = agent._PENDING[reply.approval["id"]]
+    assert pending["args"]["path"] == str(tmp_path / "notes.txt")
+    assert pending["args"]["content"] == "named draft"
+
+
+def test_create_file_without_text_asks_for_text(tmp_path):
+    profile = _profile(tmp_path)
+    reply = agent._write_action("create a file", profile, MemoryStore())
+    assert reply is not None
+    assert "what should i write" in reply.text.lower()
+
+
+def test_save_text_to_a_file_asks_for_the_missing_detail(tmp_path):
+    profile = _profile(tmp_path)
+    reply = agent._write_action("save text to a file", profile, MemoryStore())
+    assert reply is not None
+    assert "file name" in reply.text.lower()
+
+
+def test_browser_search_opens_types_and_reports_results(monkeypatch, tmp_path):
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_run(action, **kwargs):
+        calls.append((action, kwargs))
+        return {"ok": True, "url": "https://www.bing.com/search?q=hello+world",
+                "title": "hello world - Search",
+                "results": [{"title": "Hello, world", "url": "https://example.com",
+                             "snippet": "A small program."}],
+                "image": "data:image/png;base64,AAA"}
+
+    monkeypatch.setattr("mitsu.browser.control.run", fake_run)
+    reply = asyncio.run(agent.handle("open browser and type hello world",
+                                     _profile(tmp_path), MemoryStore()))
+    assert reply is not None
+    assert reply.route == "agent: browser search"
+    assert "hello world" in reply.text
+    assert "Hello, world" in reply.text
+    assert reply.image == "data:image/png;base64,AAA"
+    assert calls == [("type_search", {"query": "hello world"})]
+
+
+def test_edit_replaces_text_after_approval(monkeypatch, tmp_path):
+    target = tmp_path / "notes.txt"
+    target.write_text("hello world\n")
+    profile = _profile(tmp_path)
+    propose = agent._edit_action("replace hello with goodbye in notes.txt", profile)
+    assert propose is not None and propose.approval
+    assert propose.approval["action"] == "edit_file"
+    token = "edit-token"
+    policy.grant(token)
+    result = asyncio.run(agent.execute_pending(propose.approval["id"], token, profile))
+    assert result["ok"] is True
+    assert target.read_text() == "goodbye world\n"
+
+
+def test_edit_reports_missing_text_without_changing_file(tmp_path):
+    target = tmp_path / "notes.txt"
+    target.write_text("hello world\n")
+    reply = agent._edit_action("replace nope with yes in notes.txt",
+                               _profile(tmp_path))
+    assert reply is not None
+    assert "couldn't find" in reply.text.lower()
+    assert target.read_text() == "hello world\n"
+
+
+def test_code_action_drafts_a_file_change_with_backup(monkeypatch, tmp_path):
+    target = tmp_path / "app.py"
+    target.write_text("def hello():\n    return 'hi'\n")
+
+    class FakeProvider:
+        async def chat(self, messages, model, **kw):
+            from mitsu.providers.base import ChatResult
+            return ChatResult(text="```python\ndef hello():\n    return 'hello'\n```",
+                              model=model, provider="fake")
+
+    monkeypatch.setattr("mitsu.providers.registry.get_provider",
+                        lambda name: FakeProvider())
+    reply = asyncio.run(agent._code_action(
+        "fix the greeting in app.py", _profile(tmp_path), "fake", "fake-model",
+        None, []))
+    assert reply is not None and reply.approval
+    token = "code-token"
+    policy.grant(token)
+    result = asyncio.run(agent.execute_pending(reply.approval["id"], token,
+                                               _profile(tmp_path)))
+    assert result["ok"] is True
+    assert target.read_text() == "def hello():\n    return 'hello'\n"
+    assert (tmp_path / "app.py.mitsu.bak").read_text() == \
+        "def hello():\n    return 'hi'\n"

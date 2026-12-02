@@ -207,12 +207,43 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
             if path.exists() and path.is_dir():
                 raise IsADirectoryError(f"{path} is a directory")
             path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open(mode, encoding="utf-8") as handle:
+            backup = ""
+            if args.get("backup") and mode == "w" and path.exists():
+                backup_path = path.with_name(path.name + ".mitsu.bak")
+                shutil.copy2(path, backup_path)
+                backup = f" Backup: {backup_path}."
+            with path.open(mode, encoding="utf-8", newline="") as handle:
                 handle.write(content)
             policy.log("files", f"write {path}", policy.CONFIRM)
             verb = "Appended to" if mode == "a" else "Saved"
-            return {"ok": True, "text": f"{verb} {path} ({len(content)} chars).",
+            return {"ok": True,
+                    "text": f"{verb} {path} ({len(content)} chars).{backup}",
                     "route": "agent: file saved", "activity": "File saved."}
+
+        if kind == "edit_file":
+            path = safe_path(args["path"], profile)
+            old = str(args.get("old", ""))
+            new = str(args.get("new", ""))
+            replace_all = bool(args.get("all", False))
+            if not path.exists() or path.is_dir():
+                return {"ok": False, "text": f"{path} isn't a file I can edit.",
+                        "route": "agent: edit missing", "activity": "File missing"}
+            body = path.read_text(encoding="utf-8")
+            count = body.count(old)
+            if count == 0:
+                return {"ok": False,
+                        "text": f"I couldn't find {old!r} in {path}, so nothing changed.",
+                        "route": "agent: edit not found", "activity": "No change"}
+            updated = body.replace(old, new) if replace_all else body.replace(old, new, 1)
+            with path.open("w", encoding="utf-8", newline="") as handle:
+                handle.write(updated)
+            changed = count if replace_all else 1
+            policy.log("files", f"edit {path} ({changed} replacement(s))", policy.CONFIRM)
+            return {"ok": True,
+                    "text": f"Updated {path}: replaced {changed} "
+                            f"occurrence{'s' if changed != 1 else ''} of {old!r} "
+                            f"with {new!r}.",
+                    "route": "agent: file edited", "activity": "File updated."}
 
         if kind == "screenshot":
             from ..desktop.control import act
@@ -444,11 +475,95 @@ _WINDOWS = re.compile(
     re.I,
 )
 
+_BROWSER_OPEN = re.compile(
+    r"^(?:open|launch|start|show(?:\s+me)?)\s+(?:the\s+)?(?:web\s+)?"
+    r"(?:browser|chromium|chrome|google chrome)\b(.*)$",
+    re.I,
+)
+_BROWSER_GO = re.compile(
+    r"^(?:go to|navigate to|visit|browse to)\s+"
+    r"((?:https?://)?(?:[\w-]+\.)+(?:com|org|net|io|dev|ai|co|app|xyz|me|info|edu|gov|uk|in|de|fr|jp|cn|ru|br|au|ca|us|eu|tech|online|site|shop|cloud|page|link|live|news|tv|cc|gg|fm|sh|so|to|ly|be|it|es|nl|se|no|fi|dk|pl|cz|at|ch|ie|nz|za|mx|ar|cl|hk|sg|kr|tw|id|my|ph|th|vn|tr|il|sa|ae|pk|bd|lk|np)(?:/\S*)?)$",
+    re.I,
+)
+_BROWSER_OPEN_URL = re.compile(
+    r"^(?:open|visit)\s+((?:https?://)?(?:[\w-]+\.)+(?:com|org|net|io|dev|ai|co|app|xyz|me|info|edu|gov|uk|in|de|fr|jp|cn|ru|br|au|ca|us|eu|tech|online|site|shop|cloud|page|link|live|news|tv|cc|gg|fm|sh|so|to|ly|be|it|es|nl|se|no|fi|dk|pl|cz|at|ch|ie|nz|za|mx|ar|cl|hk|sg|kr|tw|id|my|ph|th|vn|tr|il|sa|ae|pk|bd|lk|np)(?:/\S*)?)$",
+    re.I,
+)
+_BROWSER_SEARCH = re.compile(
+    r"^(?:search|look up|google)\s+(?:for\s+)?(.+?)\s+"
+    r"(?:in|on|with)\s+(?:the\s+)?(?:browser|web|internet|chrome)$",
+    re.I,
+)
+_BROWSER_TYPE = re.compile(
+    r"^(?:type|enter|write)\s+(.+?)\s+(?:in|into)\s+(?:the\s+)?"
+    r"(?:browser|search box|search bar|address bar|page)$",
+    re.I,
+)
+_BROWSER_CLICK = re.compile(
+    r"^(?:click|press|hit)\s+(?:on\s+)?(?:the\s+)?(.+?)\s+"
+    r"(?:in|on)\s+(?:the\s+)?(?:browser|page)$",
+    re.I,
+)
+_BROWSER_SCREENSHOT = re.compile(
+    r"^(?:show|take|grab)\s+(?:me\s+)?(?:a\s+)?(?:browser\s+)?screenshot"
+    r"(?:\s+of\s+(?:the\s+)?(?:browser|page))?$",
+    re.I,
+)
+_BROWSER_REST_SEARCH = re.compile(
+    r"^(?:and\s+)?(?:search|look up|google|find|look for|show me)\s+"
+    r"(?:for\s+)?(.+)$", re.I)
+_BROWSER_REST_TYPE = re.compile(
+    r"^(?:and\s+)?(?:type|enter|write)\s+(.+)$", re.I)
+_BROWSER_REST_GO = re.compile(
+    r"^(?:and\s+)?(?:go to|navigate to|visit)\s+(.+)$", re.I)
+
 _SHOT = re.compile(
     r"^(?:take|capture|grab)\s+(?:a\s+)?screenshot(?:\s+of\s+(?:the|my)\s+screen)?$|"
     r"^screenshot$",
     re.I,
 )
+
+_REPLACE_IN = re.compile(
+    r"^replace\s+(.+?)\s+with\s+(.+?)\s+in\s+(?:the\s+)?(?:file\s+)?(.+)$",
+    re.I,
+)
+_CHANGE_IN = re.compile(
+    r"^(?:change|edit)\s+(.+?)\s+(?:to|into)\s+(.+?)\s+in\s+"
+    r"(?:the\s+)?(?:file\s+)?(.+)$",
+    re.I,
+)
+_ADD_TO_FILE = re.compile(
+    r"^(?:add|insert)\s+(.+?)\s+(?:to|into)\s+(?:the\s+)?(?:file\s+)?(.+)$",
+    re.I,
+)
+
+_CODE_IN = re.compile(
+    r"^(?:write|create|make|add|implement|fix|update|edit|change|refactor|"
+    r"improve|build)\s+(.+?)\s+(?:in|to|inside)\s+(?:the\s+)?"
+    r"(?:file\s+)?(.+)$",
+    re.I,
+)
+_CODE_CREATE = re.compile(
+    r"^(?:create|write|make)\s+(?:a\s+)?(?:new\s+)?"
+    r"(?:script|program|file|component|page)\s+(?:called|named)\s+"
+    r"(.+?)(?:\s+that\s+(.+))?$",
+    re.I,
+)
+_CODE_WORDS = re.compile(
+    r"\b(?:function|class|script|program|component|button|form|page|api|"
+    r"endpoint|server|route|handler|test|bug|feature|style|css|html|"
+    r"javascript|typescript|python|react|vue|svelte|sql|query|database|"
+    r"model|view|controller|module|import|export|async|await|loop|array|"
+    r"object|json|yaml|config|readme|docs?|toggle|dark mode|theme|navbar|"
+    r"menu|modal|dialog|input|list|table|chart|animation)\b",
+    re.I,
+)
+_CODE_EXTS = {
+    ".py", ".js", ".jsx", ".ts", ".tsx", ".html", ".htm", ".css", ".scss",
+    ".rs", ".go", ".c", ".h", ".cpp", ".hpp", ".java", ".kt", ".rb", ".php",
+    ".sh", ".bash", ".zsh", ".sql", ".json", ".yaml", ".yml", ".toml",
+    ".md", ".vue", ".svelte", ".astro",
+}
 
 _RUN_EXPLICIT = re.compile(
     r"^(?:run|execute)\s+(?:the\s+)?(?:command|cmd)\s*[:\-]?\s*(.+)$", re.I)
@@ -483,6 +598,40 @@ _WRITE_TO_FIRST = re.compile(
 )
 _APPEND_TO = re.compile(
     r"^append\s+(.+?)\s+to\s+(?:the\s+)?(?:file\s+)?(.+)$",
+    re.I,
+)
+_SAVE_AS = re.compile(
+    r"^(?:save|write|put|store)\s+(?:this|that|it|the\s+text|the\s+content)"
+    r"\s+(?:to|in|into|as)\s+(?:a\s+)?(?:file\s+)?"
+    r"(?:called\s+|named\s+)?(.+)$",
+    re.I,
+)
+_SAVE_TO_FILE = re.compile(
+    r"^(?:save|write|put|store)\s+(?:this|that|it|the\s+text|the\s+content)"
+    r"\s+(?:to|in|into)\s+(?:a\s+)?file$",
+    re.I,
+)
+_CREATE_FILE = re.compile(
+    r"^(?:create|make|write|save)\s+(?:a\s+)?(?:new\s+)?file"
+    r"(?:\s+(?:called|named)\s+(.+))?$",
+    re.I,
+)
+_SAVE_WITH_THIS = re.compile(
+    r"^(?:save|write|put|store|create|make)\s+(?:a\s+)?(?:new\s+)?file\s+"
+    r"(?:with|containing|using)\s+(?:this|that|it|the\s+text|the\s+content)$",
+    re.I,
+)
+_MAKE_NOTE = re.compile(
+    r"^(?:make|write|save|create)\s+(?:a\s+)?note\s+(?:of\s+)?(?:this|that|it)$",
+    re.I,
+)
+_WRITE_DOWN = re.compile(
+    r"^(?:write|save|note)\s+(?:this|that|it)\s+down$",
+    re.I,
+)
+_WRITE_INTENT = re.compile(
+    r"\b(?:save|write|create|make|put|store)\b.*"
+    r"\b(?:file|note|document|text)\b",
     re.I,
 )
 
@@ -689,15 +838,17 @@ def _capabilities(text: str) -> AgentReply | None:
     return AgentReply(
         "I'm Mitsu, your desktop agent. I can:\n"
         "• open apps, files, folders, and websites\n"
-        "• do coding work with OpenCode (approval required)\n"
+        "• open a real browser, type your search, and show the results\n"
+        "• edit files directly, or draft a code change for your approval\n"
         "• find files on your disk\n"
         "• read and list files\n"
         "• search the web\n"
         "• look at your screen\n"
         "• remember things automatically\n"
         "• run terminal commands and write files after you approve them\n\n"
-        "Try: “open brave”, “find my resume in my disk”, “read ~/notes.md”, "
-        "or “what do you remember?”",
+        "Try: “open browser and type mitsu desktop agent”, "
+        "“replace hello with goodbye in notes.txt”, “find my resume in my "
+        "disk”, “read ~/notes.md”, or “what do you remember?”",
         "agent: capabilities",
     )
 
@@ -1160,6 +1311,110 @@ def _run_action(text: str, profile: UserProfile) -> AgentReply | None:
     )
 
 
+def _looks_like_file(value: str) -> bool:
+    value = (value or "").strip().strip("\"'")
+    if not value or value.lower() in {"file", "a file", "the file", "it",
+                                      "this", "that", "text", "the text"}:
+        return False
+    return ("/" in value or "\\" in value or "." in value
+            or Path(value).expanduser().exists())
+
+
+def _edit_action(text: str, profile: UserProfile) -> AgentReply | None:
+    cleaned = _strip_polite(text)
+    match = _REPLACE_IN.match(cleaned) or _CHANGE_IN.match(cleaned)
+    if match:
+        old, new, path_raw = (match.group(1).strip().strip("\"'"),
+                              match.group(2).strip().strip("\"'"),
+                              match.group(3).strip().strip("\"'"))
+        if not _looks_like_file(path_raw) or not old:
+            return None
+        try:
+            path = safe_path(path_raw, profile)
+        except PermissionError as exc:
+            return AgentReply(str(exc), "agent: edit denied")
+        if not path.exists() or path.is_dir():
+            return AgentReply(f"{_display_path(path)} isn't a file I can edit.",
+                              "agent: edit missing")
+        try:
+            body = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return AgentReply(f"I couldn't read {_display_path(path)}: {exc}",
+                              "agent: edit unreadable")
+        if old not in body:
+            return AgentReply(
+                f"I couldn't find {old!r} in {_display_path(path)}. "
+                "Read the file first, or give me the exact text to replace.",
+                "agent: edit not found")
+        replace_all = bool(re.search(r"\b(?:all|every)\b", cleaned, re.I))
+        count = body.count(old)
+        approval = queue_action(
+            "edit_file",
+            {"path": str(path), "old": old, "new": new, "all": replace_all},
+            f"replace {old!r} with {new!r} in {_display_path(path)}",
+            policy.CONFIRM)
+        scope = "every occurrence" if replace_all else "the first occurrence"
+        return AgentReply(
+            f"I can replace {scope} of {old!r} with {new!r} in "
+            f"{_display_path(path)} ({count} match{'es' if count != 1 else ''}), "
+            "but it needs your approval.",
+            "agent: edit approval",
+            activity=["Waiting for your approval…"],
+            approval=approval,
+        )
+
+    match = _ADD_TO_FILE.match(cleaned)
+    if match:
+        content, path_raw = (match.group(1).strip().strip("\"'"),
+                             match.group(2).strip().strip("\"'"))
+        if not _looks_like_file(path_raw) or not content:
+            return None
+        try:
+            path = safe_path(path_raw, profile)
+        except PermissionError as exc:
+            return AgentReply(str(exc), "agent: edit denied")
+        if path.exists() and path.is_dir():
+            return AgentReply(f"{_display_path(path)} is a directory.",
+                              "agent: edit denied")
+        approval = queue_action(
+            "write_file",
+            {"path": str(path), "content": "\n" + content, "mode": "a"},
+            f"append to {_display_path(path)}",
+            policy.CONFIRM)
+        return AgentReply(
+            f"I can add that to {_display_path(path)}, but it needs your approval.",
+            "agent: edit approval",
+            activity=["Waiting for your approval…"],
+            approval=approval,
+        )
+    return None
+
+
+def _default_note_path(profile: UserProfile) -> str:
+    base = Path(profile.workspace_dir).expanduser() if profile.workspace_dir else Path.home()
+    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    return str(base / f"mitsu-note-{stamp}.txt")
+
+
+def _last_savable_text(mem: MemoryStore) -> str:
+    for turn in reversed(mem.short):
+        if turn.get("role") != "assistant":
+            continue
+        text = (turn.get("content") or "").strip()
+        if not text:
+            continue
+        if re.search(r"\b(?:can't|cannot|unable|don't have)\b.*"
+                     r"\b(?:save|write|create|file|folder|disk)\b", text, re.I):
+            continue
+        return text
+    for turn in reversed(mem.short):
+        if turn.get("role") == "user":
+            text = (turn.get("content") or "").strip()
+            if text:
+                return text
+    return ""
+
+
 def _write_action(text: str, profile: UserProfile, mem: MemoryStore) -> AgentReply | None:
     cleaned = _strip_polite(text)
     path_raw = content = ""
@@ -1177,21 +1432,48 @@ def _write_action(text: str, profile: UserProfile, mem: MemoryStore) -> AgentRep
             if match:
                 path_raw, content = match.group(1).strip(), match.group(2).strip()
             else:
-                match = _WRITE_TO.match(cleaned)
-                if match:
-                    content, path_raw = match.group(1).strip(), match.group(2).strip()
+                # These specific "save this to a file" forms must win over
+                # the generic "write X to Y" pattern, which would treat
+                # "a file" as the destination.
+                if _SAVE_TO_FILE.match(cleaned):
+                    path_raw, content = _default_note_path(profile), "this"
+                else:
+                    match = _SAVE_AS.match(cleaned)
+                    if match:
+                        path_raw, content = match.group(1).strip(), "this"
+                    else:
+                        match = _CREATE_FILE.match(cleaned)
+                        if match:
+                            path_raw = (match.group(1) or _default_note_path(profile)).strip()
+                            content = ""
+                        else:
+                            match = _WRITE_TO.match(cleaned)
+                            if match:
+                                content, path_raw = match.group(1).strip(), match.group(2).strip()
+
+    if (path_raw.strip().strip("\"'").lower() in {"a file", "file", "the file"}
+            and content.strip().strip("\"'").lower() in {"this", "that", "it"}):
+        # "make a file with this" names no file; use a dated note.
+        path_raw, content = _default_note_path(profile), "this"
+    elif path_raw.strip().strip("\"'").lower() in {"a file", "file", "the file"}:
+        path_raw = ""
+    if not path_raw and (_MAKE_NOTE.match(cleaned) or _WRITE_DOWN.match(cleaned)):
+        path_raw, content = _default_note_path(profile), "this"
     if not path_raw:
+        if _WRITE_INTENT.search(cleaned):
+            return AgentReply(
+                "I can save that. Tell me the file name and the text, "
+                "or say “save this to <file>”.",
+                "agent: write needs detail")
         return None
     path_raw = path_raw.strip().strip("\"'")
     content = content.strip().strip("\"'")
 
-    if content.lower() in {"this", "that", "it"}:
-        assistant = next((turn["content"] for turn in reversed(mem.short)
-                          if turn.get("role") == "assistant"), "")
-        if not assistant:
+    if content.lower() in {"this", "that", "it", "the text", "the content"}:
+        content = _last_savable_text(mem)
+        if not content:
             return AgentReply("What should I write? There's no previous reply to save.",
                               "agent: write needs content")
-        content = assistant
     if not content:
         return AgentReply(f"What should I write to {path_raw}?",
                           "agent: write needs content")
@@ -1244,6 +1526,226 @@ def _shot_action(text: str) -> AgentReply | None:
     return AgentReply(
         "I can take a screenshot, but it needs your approval.",
         "agent: screenshot approval",
+        activity=["Waiting for your approval…"],
+        approval=approval,
+    )
+
+
+async def _browser_action(text: str, emit: Emit,
+                          activity: list[str]) -> AgentReply | None:
+    cleaned = _strip_polite(text)
+    action = ""
+    query = ""
+    url = ""
+    target = ""
+    rest = ""
+
+    match = _BROWSER_OPEN.match(cleaned)
+    if match:
+        rest = match.group(1).strip(" ,.-")
+        if not rest:
+            action = "open"
+        else:
+            rm = _BROWSER_REST_TYPE.match(rest)
+            if rm:
+                action, query = "type_search", rm.group(1).strip()
+            else:
+                rm = _BROWSER_REST_SEARCH.match(rest)
+                if rm:
+                    action, query = "type_search", rm.group(1).strip()
+                else:
+                    rm = _BROWSER_REST_GO.match(rest)
+                    if rm:
+                        action, url = "goto", rm.group(1).strip()
+                    else:
+                        action = "open"
+    else:
+        match = _BROWSER_GO.match(cleaned) or _BROWSER_OPEN_URL.match(cleaned)
+        if match:
+            action, url = "goto", match.group(1).strip()
+        else:
+            match = _BROWSER_SEARCH.match(cleaned) or _BROWSER_TYPE.match(cleaned)
+            if match:
+                action, query = "type_search", match.group(1).strip()
+            else:
+                match = _BROWSER_CLICK.match(cleaned)
+                if match:
+                    action, target = "click", match.group(1).strip()
+                elif _BROWSER_SCREENSHOT.match(cleaned):
+                    action = "screenshot"
+
+    if not action:
+        return None
+
+    from ..browser.control import run as browser_run
+    if action == "open":
+        await _say(emit, activity, "Opening Chromium…")
+        result = await browser_run("open")
+    elif action == "goto":
+        await _say(emit, activity, f"Opening {url}…")
+        result = await browser_run("goto", url=url)
+    elif action == "type_search":
+        await _say(emit, activity, "Opening Chromium…")
+        await _say(emit, activity, f"Typing “{query}” into the search box…")
+        result = await browser_run("type_search", query=query)
+    elif action == "click":
+        await _say(emit, activity, f"Clicking “{target}”…")
+        result = await browser_run("click", target=target)
+    else:
+        await _say(emit, activity, "Taking a browser screenshot…")
+        result = await browser_run("screenshot")
+
+    if not result.get("ok"):
+        return AgentReply(
+            f"The browser couldn't do that: {result.get('error') or 'unknown error'}",
+            "agent: browser failed",
+            activity=["Browser action failed"],
+        )
+
+    if action == "type_search":
+        results = result.get("results") or []
+        lines: list[str] = []
+        for index, item in enumerate(results[:6], 1):
+            title = item.get("title") or item.get("url") or "(untitled)"
+            link = item.get("url") or ""
+            snippet = (item.get("snippet") or "").strip()
+            lines.append(f"{index}. {title}\n   {link}")
+            if snippet:
+                lines.append(f"   {snippet[:180]}")
+        if not lines:
+            body = re.sub(r"\s+", " ", result.get("text") or "")[:700]
+            lines = ["I typed it, but the result cards were not readable. "
+                     "Page text:\n" + body]
+        return AgentReply(
+            f"I typed “{query}” into the browser and opened the results.\n\n"
+            + "\n".join(lines),
+            "agent: browser search",
+            activity=["Read the results."],
+            image=result.get("image"),
+            memory_text=f"Browser search: {query}",
+        )
+    if action == "goto":
+        return AgentReply(
+            f"Opened {result.get('title') or result.get('url')} — {result.get('url')}",
+            "agent: browser page",
+            image=result.get("image"),
+        )
+    if action == "click":
+        return AgentReply(
+            f"Clicked it. Now on {result.get('title') or result.get('url')} — "
+            f"{result.get('url')}",
+            "agent: browser click",
+            image=result.get("image"),
+        )
+    if action == "screenshot":
+        return AgentReply("Here's the browser.", "agent: browser screenshot",
+                          image=result.get("image"))
+    return AgentReply(
+        "The browser is open. Tell me what to search for or which page to open.",
+        "agent: browser open",
+        image=result.get("image"),
+    )
+
+
+def _strip_code_fences(text: str) -> str:
+    value = (text or "").strip()
+    if value.startswith("```"):
+        value = re.sub(r"^```[a-zA-Z0-9_+.-]*\s*\n?", "", value)
+        value = re.sub(r"\n?```\s*$", "", value)
+    return value.strip() + "\n" if value.strip() else ""
+
+
+async def _code_action(text: str, profile: UserProfile,
+                       provider_name: str | None, model: str | None,
+                       emit: Emit, activity: list[str]) -> AgentReply | None:
+    cleaned = _strip_polite(text)
+    task = ""
+    path_raw = ""
+    match = _CODE_IN.match(cleaned)
+    if match:
+        task, path_raw = match.group(1).strip(), match.group(2).strip()
+    else:
+        match = _CODE_CREATE.match(cleaned)
+        if match:
+            path_raw = match.group(1).strip()
+            task = (match.group(2) or "create the file").strip()
+    if not path_raw:
+        return None
+    path_raw = path_raw.strip().strip("\"'")
+    if not _looks_like_file(path_raw):
+        return None
+    try:
+        path = safe_path(path_raw, profile)
+    except PermissionError as exc:
+        return AgentReply(str(exc), "agent: code denied")
+    codeish = bool(_CODE_WORDS.search(task)) or path.suffix.lower() in _CODE_EXTS
+    if not codeish:
+        return None
+    current = ""
+    if path.exists():
+        if path.is_dir():
+            return AgentReply(f"{_display_path(path)} is a directory.",
+                              "agent: code denied")
+        try:
+            current = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return AgentReply(f"I couldn't read {_display_path(path)}: {exc}",
+                              "agent: code unreadable")
+    if len(current) > 24_000:
+        return AgentReply(
+            f"{_display_path(path)} is too large to rewrite in one pass "
+            f"({len(current)} chars). Tell me the exact text to replace, or "
+            "point me at a smaller file.",
+            "agent: code too large")
+    await _say(emit, activity, f"Drafting the change for {_display_path(path)}…")
+    system = (
+        "You are Mitsu's coding hand. Make the requested change to the file. "
+        "Return ONLY the complete new contents of the file, with no markdown "
+        "fences, no explanation, and no commentary. Keep everything that "
+        "should not change. If the file is new, write a complete first version."
+    )
+    user = (
+        f"File: {path}\n\nCurrent contents:\n"
+        f"{current or '(this is a new, empty file)'}\n\n"
+        f"Request: {task}\n"
+    )
+    try:
+        from ..providers.base import ChatMessage
+        from ..providers.registry import get_provider
+        provider = get_provider(provider_name or profile.default_provider)
+        result = await provider.chat(
+            [ChatMessage(role="system", content=system),
+             ChatMessage(role="user", content=user)],
+            model or profile.default_model,
+            max_tokens=2048, num_ctx=8192, temperature=0.2)
+        code = _strip_code_fences(result.text or "")
+    except Exception as exc:
+        return AgentReply(
+            f"I couldn't draft that change with the current model: {exc}\n\n"
+            "Try a different model in Settings, or tell me the exact "
+            "replacement text and I'll edit the file directly.",
+            "agent: code failed")
+    if not code.strip():
+        return AgentReply(
+            "The model returned an empty edit, so I didn't touch the file. "
+            "Try a smaller, more specific change.",
+            "agent: code empty")
+    if current and code.strip() == current.strip():
+        return AgentReply(
+            "The model didn't actually change anything, so I left the file alone.",
+            "agent: code unchanged")
+    preview = code.replace("\n", " ")[:180]
+    approval = queue_action(
+        "write_file",
+        {"path": str(path), "content": code, "mode": "w", "backup": True},
+        f"replace {_display_path(path)} with the drafted code "
+        f"({len(code)} chars)",
+        policy.CONFIRM)
+    return AgentReply(
+        f"I drafted the change for {_display_path(path)}. It needs your "
+        "approval before I write it.\n\n"
+        f"Preview: {preview}{'…' if len(code) > 180 else ''}",
+        "agent: code approval",
         activity=["Waiting for your approval…"],
         approval=approval,
     )
@@ -1350,7 +1852,16 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
     if reply:
         return finalize(reply)
 
+    reply = await _code_action(text, profile, provider_name, model,
+                               emit, activity)
+    if reply:
+        return finalize(reply)
+
     reply = _work_action(text, profile)
+    if reply:
+        return finalize(reply)
+
+    reply = await _browser_action(text, emit, activity)
     if reply:
         return finalize(reply)
 
@@ -1368,6 +1879,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = _run_action(text, profile)
+    if reply:
+        return finalize(reply)
+
+    reply = _edit_action(text, profile)
     if reply:
         return finalize(reply)
 

@@ -25,9 +25,13 @@ def test_desktop_plan_never_executes():
     assert "launch" in caps
 
 
-def test_workspaces_safe():
+def test_workspaces_safe(monkeypatch):
     assert "work_view" in detect()
-    assert focus_work()["ok"] is True
+    # Never move the user's real desktop during a test run.
+    monkeypatch.setattr("mitsu.desktop.workspaces.shutil.which", lambda name: None)
+    result = focus_work()
+    assert result["ok"] is True
+    assert "Live Work View" in result["via"]
 
 
 def test_companion_lightweight():
@@ -51,7 +55,8 @@ def test_automation_lifecycle(tmp_path, monkeypatch):
     assert r.id not in s.rules
 
 
-def test_skills_discover_toggle():
+def test_skills_discover_toggle(tmp_path, monkeypatch):
+    monkeypatch.setattr("mitsu.skills.loader.data_dir", lambda: tmp_path)
     ds = discover()
     names = [d["name"] for d in ds]
     assert "notes" in names and "sysinfo" in names
@@ -67,6 +72,17 @@ def test_memory_search():
     assert search(m, "zzz-no-match") == []
 
 
-def test_notify_feed():
-    N.notify("t", "b")
+def test_notify_feed(monkeypatch):
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(N, "_os_toast", lambda title, body: sent.append((title, body)))
+    N.notify("t", "b", os_toast=True)
     assert N.feed()[-1]["title"] == "t"
+    assert sent == [("t", "b")]
+
+
+def test_notify_can_skip_os_toast(monkeypatch):
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(N, "_os_toast", lambda title, body: sent.append((title, body)))
+    monkeypatch.setenv("MITSU_NO_NOTIFY", "1")
+    N.notify("quiet", "body")
+    assert sent == []

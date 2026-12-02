@@ -66,7 +66,7 @@ def data_dir() -> Path:
 
 
 def install_system_tools() -> None:
-    say("1/5 system tools")
+    say("1/6 system tools")
     if os.name == "posix":
         pm = shutil.which("pacman") or shutil.which("apt") or shutil.which("dnf")
         if not pm:
@@ -87,17 +87,37 @@ def install_system_tools() -> None:
 
 
 def install_python_deps() -> None:
-    say("2/5 python deps (everything)")
+    say("2/6 python deps (everything)")
     pip = [sys.executable, "-m", "pip", "install", "-e"]
-    ok = run(pip + [f"{ROOT}[voice,native,tray,dev]"])
+    ok = run(pip + [f"{ROOT}[voice,native,tray,dev,browser]"])
     if not ok:
         print("  ! pip failed — see the message above.")
         print("    (newer distros may need a venv: python3 -m venv ~/.venvs/mitsu"
               " && source ~/.venvs/mitsu/bin/activate, then rerun)")
 
 
+def install_browser() -> None:
+    say("3/6 browser engine (visible Chromium control)")
+    system = any(shutil.which(name) for name in (
+        "chromium", "chromium-browser", "google-chrome",
+        "google-chrome-stable", "brave-browser", "microsoft-edge"))
+    if system:
+        print("  system Chromium found — Mitsu will drive that window")
+        return
+    check = subprocess.run([sys.executable, "-c", "import playwright"],
+                           capture_output=True)
+    if check.returncode != 0:
+        print("  ! Playwright is not installed — browser control will explain this "
+              "instead of pretending. Install it with: pip install playwright")
+        return
+    ok = run([sys.executable, "-m", "playwright", "install", "chromium"])
+    print("  browser engine ready" if ok else
+          "  ! browser download skipped — install chromium or run "
+          "`python -m playwright install chromium`")
+
+
 def install_voice() -> None:
-    say("3/5 Piper voice + engine (offline TTS)")
+    say("4/6 Piper voice + engine (offline TTS)")
     try:
         sys.path.insert(0, str(ROOT))
         t = tempfile.mkdtemp()
@@ -184,7 +204,7 @@ def install_piper_engine() -> None:
 
 
 def warm_whisper() -> None:
-    say("4/5 whisper model (offline STT, downloads once)")
+    say("5/6 whisper model (offline STT, downloads once)")
     r = subprocess.run(
         [sys.executable, "-c",
          "from faster_whisper import WhisperModel;"
@@ -195,7 +215,7 @@ def warm_whisper() -> None:
 
 
 def wire_up() -> None:
-    say("5/5 autostart + menu shortcuts + doctor")
+    say("6/6 autostart + menu shortcuts + doctor")
     subprocess.run([sys.executable, str(ROOT / "mitsu" / "__main__.py"), "autostart"])
     subprocess.run([sys.executable, "-m", "mitsu", "doctor"])
 
@@ -204,6 +224,7 @@ if __name__ == "__main__":
     say(f"Mitsu installer ({platform.system()}) — run from any shell, it is just python")
     install_system_tools()
     install_python_deps()
+    install_browser()
     install_voice()
     warm_whisper()
     wire_up()
