@@ -543,6 +543,14 @@ _CODE_IN = re.compile(
     r"(?:file\s+)?(.+)$",
     re.I,
 )
+# "fix app.py so it returns hello" names the file first. Without this the
+# request misses _CODE_IN and falls through to OpenCode.
+_CODE_TARGET = re.compile(
+    r"^(?:write|create|make|add|implement|fix|update|edit|change|refactor|"
+    r"improve|build)\s+(?:the\s+)?(?:file\s+)?"
+    r"(\S+\.[A-Za-z0-9]{1,8})\s+(?:so\s+that\s+|so\s+|to\s+)(.+)$",
+    re.I,
+)
 _CODE_CREATE = re.compile(
     r"^(?:create|write|make)\s+(?:a\s+)?(?:new\s+)?"
     r"(?:script|program|file|component|page)\s+(?:called|named)\s+"
@@ -1320,6 +1328,35 @@ def _looks_like_file(value: str) -> bool:
             or Path(value).expanduser().exists())
 
 
+_EXT_TAIL = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+
+
+def _split_path_instruction(path_raw: str, task: str) -> tuple[str, str]:
+    """Separate a filename from an instruction that trails it.
+
+    "fix the greeting in app.py to return hello" captures the whole tail as
+    the path ("app.py to return hello"). That is not a file, so the suffix
+    check fails and the turn silently falls through to OpenCode. Cut the
+    path at the first token that looks like a real file and keep the rest
+    with the task.
+    """
+    parts = path_raw.split()
+    if len(parts) < 2:
+        return path_raw, task
+    for i, part in enumerate(parts):
+        candidate = " ".join(parts[:i + 1])
+        try:
+            exists = Path(candidate).expanduser().exists()
+        except OSError:
+            exists = False
+        if exists or _EXT_TAIL.search(part):
+            rest = " ".join(parts[i + 1:]).strip()
+            if rest:
+                task = f"{task} {rest}".strip()
+            return candidate, task
+    return path_raw, task
+
+
 def _edit_action(text: str, profile: UserProfile) -> AgentReply | None:
     cleaned = _strip_polite(text)
     match = _REPLACE_IN.match(cleaned) or _CHANGE_IN.match(cleaned)
@@ -1664,11 +1701,20 @@ async def _code_action(text: str, profile: UserProfile,
     match = _CODE_IN.match(cleaned)
     if match:
         task, path_raw = match.group(1).strip(), match.group(2).strip()
+        # "update app.py to add a docstring" names the file first, so the
+        # halves come back swapped.
+        if not _looks_like_file(path_raw) and _looks_like_file(task):
+            task, path_raw = path_raw, task
+        path_raw, task = _split_path_instruction(path_raw, task)
     else:
-        match = _CODE_CREATE.match(cleaned)
+        match = _CODE_TARGET.match(cleaned)
         if match:
-            path_raw = match.group(1).strip()
-            task = (match.group(2) or "create the file").strip()
+            path_raw, task = match.group(1).strip(), match.group(2).strip()
+        else:
+            match = _CODE_CREATE.match(cleaned)
+            if match:
+                path_raw = match.group(1).strip()
+                task = (match.group(2) or "create the file").strip()
     if not path_raw:
         return None
     path_raw = path_raw.strip().strip("\"'")

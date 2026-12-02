@@ -488,3 +488,58 @@ def test_code_action_drafts_a_file_change_with_backup(monkeypatch, tmp_path):
     assert target.read_text() == "def hello():\n    return 'hello'\n"
     assert (tmp_path / "app.py.mitsu.bak").read_text() == \
         "def hello():\n    return 'hi'\n"
+
+
+def test_code_phrasing_with_trailing_instruction_stays_in_mitsu(monkeypatch, tmp_path):
+    """'fix X in app.py to do Y' must not fall through to OpenCode.
+
+    The filename regex used to swallow "to return hello" into the path, so
+    the suffix check failed and the request was handed to OpenCode instead
+    of being drafted here.
+    """
+    target = tmp_path / "app.py"
+    target.write_text("def hello():\n    return 'hi'\n")
+
+    class FakeProvider:
+        async def chat(self, messages, model, **kw):
+            from mitsu.providers.base import ChatResult
+            return ChatResult(text="def hello():\n    return 'hello'\n",
+                              model=model, provider="fake")
+
+    monkeypatch.setattr("mitsu.providers.registry.get_provider",
+                        lambda name: FakeProvider())
+    reply = asyncio.run(agent._code_action(
+        "fix the greeting in app.py to return hello",
+        _profile(tmp_path), "fake", "fake-model", None, []))
+    assert reply is not None
+    assert reply.route == "agent: code approval"
+    assert reply.approval["action"] == "write_file"
+    queued = agent._PENDING[reply.approval["id"]]
+    assert queued["args"]["path"] == str(target)
+
+
+def test_code_phrasing_with_file_first_parses(tmp_path):
+    assert agent._split_path_instruction("app.py to return hello",
+                                         "the greeting") == (
+        "app.py", "the greeting to return hello")
+    match = agent._CODE_TARGET.match("fix app.py so it returns hello")
+    assert match and match.group(1) == "app.py"
+
+
+def test_remember_turn_keeps_credentials_off_disk(monkeypatch):
+    mem = MemoryStore()
+    mem.remember_turn("user", "my password is hunter2")
+    mem.remember_turn("assistant", "I'll keep hunter2 in mind for later.")
+    blob = " ".join(t["content"] for t in mem.short)
+    assert "hunter2" not in blob
+    assert "credential" in mem.short[0]["content"]
+    # The conversation still exists, it is just scrubbed.
+    assert len(mem.short) == 2
+
+
+def test_remember_turn_leaves_normal_text_alone(monkeypatch):
+    mem = MemoryStore()
+    mem.remember_turn("user", "my name is Mitsuki")
+    mem.remember_turn("assistant", "Nice to meet you, Mitsuki.")
+    assert mem.short[0]["content"] == "my name is Mitsuki"
+    assert mem.short[1]["content"] == "Nice to meet you, Mitsuki."

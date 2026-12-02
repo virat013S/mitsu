@@ -11,7 +11,8 @@ import time
 from dataclasses import dataclass, field
 
 from ...core.paths import memory_path
-from .extract import extract_facts
+from .extract import (contains_secret, extract_facts, redact_values,
+                      secret_values)
 
 MAX_LONG_TERM = 100
 
@@ -25,6 +26,8 @@ class MemoryStore:
     short: list[dict] = field(default_factory=list)   # current conversation window
     project: dict = field(default_factory=dict)       # per-project facts
     long_term: list[dict] = field(default_factory=list)  # lasting facts
+    # Credential values seen this run. Never saved; used to scrub an echo.
+    _secrets: set[str] = field(default_factory=set, repr=False, compare=False)
 
     @classmethod
     def load(cls) -> "MemoryStore":
@@ -50,6 +53,19 @@ class MemoryStore:
             pass
 
     def remember_turn(self, role: str, content: str) -> None:
+        """Append a turn, keeping credentials out of the file on disk.
+
+        Long-term memory already refuses secrets, but the raw conversation
+        window is written to memory.json too. A password typed in chat used
+        to land there in plaintext, so scrub at this single choke point.
+        """
+        content = content or ""
+        if role == "user":
+            self._secrets.update(secret_values(content))
+            if contains_secret(content):
+                content = "[redacted: this message contained a credential]"
+        elif self._secrets:
+            content = redact_values(content, sorted(self._secrets))
         self.short.append({"role": role, "content": content, "ts": time.time()})
         self.short = self.short[-50:]
         self.save()

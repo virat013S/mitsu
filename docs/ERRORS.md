@@ -93,6 +93,10 @@ here with the fix.
 | Activity lines appear only after the work finishes | The streaming path called the agent without an emit callback | The agent now pushes activity into a queue that `reply_stream` drains while the action runs |
 | A desktop notification says just `t` / `b` | `tests/test_full.py` called the real `notify-send` during `pytest` | Tests inject a fake sender and `PYTEST_CURRENT_TEST` / `MITSU_NO_NOTIFY=1` suppress real toasts. The chat path never sends replies through `notify-send` |
 | Running the tests switches the desktop workspace | `test_workspaces_safe` called the real `focus_work()` | The test stubs the compositor lookup, so it exercises the fallback without moving your windows |
+| Running the tests wipes real memory | No `tests/conftest.py`, so a test that saved a `MemoryStore` wrote to `~/.local/share/mitsu/memory.json` | `tests/conftest.py` points `MITSU_DATA_DIR` at a throwaway directory for the whole session |
+| “fix X in app.py to return hello” is handed to OpenCode | `_CODE_IN` captured `app.py to return hello` as the path, so the suffix check failed and the request fell through | The path is cut at the first token that looks like a file; the rest joins the task. `_CODE_TARGET` also handles “fix app.py so …” |
+| A password typed in chat ends up in `memory.json` | Long-term memory refused secrets, but the raw conversation window was saved verbatim | `MemoryStore.remember_turn` redacts a credential turn and scrubs any echo of the value before writing |
+| Mitsu says “I'll keep that password in mind” | The system prompt said nothing about credentials | The prompt now forbids repeating a credential or claiming to remember it |
 
 ## Voice commands, tone, and the window
 

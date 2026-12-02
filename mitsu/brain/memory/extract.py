@@ -89,6 +89,33 @@ def contains_secret(text: str) -> bool:
     return bool(_SECRET.search(text or ""))
 
 
+# The literal value after a credential word, so an echo can be scrubbed.
+_SECRET_VALUE = re.compile(
+    r"\b(?:password|passwd|passcode|pass\s?phrase|api[\s_-]?key|secret|"
+    r"token|private[\s_-]?key|seed[\s_-]?phrase|mnemonic|recovery[\s_-]?code|"
+    r"cvv|pin)\b\s*(?:is|are|was|:|=)\s*(\S+)",
+    re.I,
+)
+
+
+def secret_values(text: str) -> list[str]:
+    """Credential values mentioned in the text, for redaction."""
+    found: list[str] = []
+    for match in _SECRET_VALUE.finditer(text or ""):
+        value = match.group(1).strip("\"'.,;:()[]")
+        if len(value) >= 3 and value not in found:
+            found.append(value)
+    return found
+
+
+def redact_values(text: str, values: list[str]) -> str:
+    """Mask any of ``values`` that appear in ``text``."""
+    out = text or ""
+    for value in values:
+        out = re.sub(re.escape(value), "[redacted]", out, flags=re.I)
+    return out
+
+
 def _clean(value: str) -> str:
     value = value.strip().strip("\"'").strip()
     value = re.sub(r"\s+", " ", value)
