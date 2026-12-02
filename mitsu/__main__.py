@@ -182,6 +182,29 @@ def main(argv: list[str] | None = None) -> None:
             winreg.SetValueEx(key, "Mitsu", 0, winreg.REG_SZ, cmd)
             print("autostart + Start Menu + `mitsu` command installed")
             return
+        if sys.platform == "darwin":
+            # macOS uses a LaunchAgent. A .desktop file does nothing here,
+            # which is what the Linux branch below used to write.
+            import pathlib
+            import plistlib
+            agents = pathlib.Path("~/Library/LaunchAgents").expanduser()
+            agents.mkdir(parents=True, exist_ok=True)
+            if getattr(sys, "frozen", False):
+                inner = pathlib.Path(sys.argv[0]).resolve()
+                bundle = next((p for p in inner.parents if p.suffix == ".app"), None)
+                argv = (["/usr/bin/open", "-a", str(bundle)] if bundle
+                        else [str(inner)])
+            else:
+                argv = [sys.executable, str(pathlib.Path(__file__).resolve())]
+            target = agents / "com.mitsu.app.plist"
+            target.write_bytes(plistlib.dumps({
+                "Label": "com.mitsu.app",
+                "ProgramArguments": argv,
+                "RunAtLoad": True,
+                "KeepAlive": False,
+            }))
+            print("login item installed:", target)
+            return
         try:
             exe = shutil.which("mitsu") or "mitsu"
         except Exception:

@@ -98,11 +98,13 @@ def install_python_deps() -> None:
 
 def install_browser() -> None:
     say("3/6 browser engine (visible Chromium control)")
-    system = any(shutil.which(name) for name in (
-        "chromium", "chromium-browser", "google-chrome",
-        "google-chrome-stable", "brave-browser", "microsoft-edge"))
+    try:
+        from mitsu.browser.control import find_browser
+        system = find_browser()
+    except Exception:
+        system = ""
     if system:
-        print("  system Chromium found — Mitsu will drive that window")
+        print(f"  system Chromium found ({system}) — Mitsu will drive that window")
         return
     check = subprocess.run([sys.executable, "-c", "import playwright"],
                            capture_output=True)

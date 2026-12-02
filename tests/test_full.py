@@ -86,3 +86,35 @@ def test_notify_can_skip_os_toast(monkeypatch):
     monkeypatch.setenv("MITSU_NO_NOTIFY", "1")
     N.notify("quiet", "body")
     assert sent == []
+
+
+def test_windows_toast_uses_powershell(monkeypatch):
+    import sys as _sys
+    calls = []
+
+    class FakePopen:
+        def __init__(self, argv, **kw):
+            calls.append(argv)
+
+    monkeypatch.setattr(_sys, "platform", "win32")
+    monkeypatch.setattr(N.subprocess, "Popen", FakePopen)
+    N._os_toast("Build done", "it's ready")
+    assert calls and calls[0][0] == "powershell"
+    joined = " ".join(calls[0])
+    assert "Build done" in joined
+    assert "it''s ready" in joined  # single quotes escaped for PowerShell
+
+
+def test_macos_toast_uses_osascript(monkeypatch):
+    import sys as _sys
+    calls = []
+
+    class FakePopen:
+        def __init__(self, argv, **kw):
+            calls.append(argv)
+
+    monkeypatch.setattr(_sys, "platform", "darwin")
+    monkeypatch.setattr(N.shutil, "which", lambda name: "/usr/bin/osascript")
+    monkeypatch.setattr(N.subprocess, "Popen", FakePopen)
+    N._os_toast("Hi", "there")
+    assert calls and calls[0][0] == "osascript"

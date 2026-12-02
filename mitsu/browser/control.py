@@ -13,19 +13,84 @@ import asyncio
 import base64
 import os
 import shutil
+import sys
+from pathlib import Path
 from urllib.parse import parse_qs, quote_plus, urlparse
 
 _LOCK = asyncio.Lock()
 _SESSION: "BrowserSession | None" = None
 
 
-def _chromium() -> str:
-    for name in ("chromium", "chromium-browser", "google-chrome",
-                 "google-chrome-stable", "brave-browser", "microsoft-edge"):
-        path = shutil.which(name)
-        if path:
-            return path
+_WIN_TAILS = (
+    ("Google", "Chrome", "Application", "chrome.exe"),
+    ("Microsoft", "Edge", "Application", "msedge.exe"),
+    ("BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+    ("Chromium", "Application", "chrome.exe"),
+)
+
+_MAC_APPS = (
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+)
+
+_LINUX_NAMES = ("chromium", "chromium-browser", "google-chrome",
+                "google-chrome-stable", "brave-browser", "microsoft-edge")
+
+
+def find_browser() -> str:
+    """Locate a Chromium-family browser on Linux, macOS, or Windows.
+
+    ``shutil.which`` only sees PATH, which never contains Chrome on Windows
+    or macOS. Both install into fixed application folders, so check those
+    first and fall back to PATH for package-managed builds.
+    """
+    if sys.platform == "win32":
+        roots = [os.environ.get("PROGRAMFILES"),
+                 os.environ.get("PROGRAMFILES(X86)"),
+                 os.environ.get("LOCALAPPDATA")]
+        for root in roots:
+            if not root:
+                continue
+            for tail in _WIN_TAILS:
+                candidate = Path(root).joinpath(*tail)
+                if candidate.is_file():
+                    return str(candidate)
+        for name in ("chrome", "msedge", "brave", "chromium"):
+            found = shutil.which(name)
+            if found:
+                return found
+        return ""
+
+    if sys.platform == "darwin":
+        for path in _MAC_APPS:
+            if Path(path).is_file():
+                return path
+        return ""
+
+    for name in _LINUX_NAMES:
+        found = shutil.which(name)
+        if found:
+            return found
     return ""
+
+
+def _user_agent() -> str:
+    """A browser-like UA that matches the host OS, so sites serve the same
+    layout a real browser on that machine would get."""
+    if sys.platform == "win32":
+        platform = "Windows NT 10.0; Win64; x64"
+    elif sys.platform == "darwin":
+        platform = "Macintosh; Intel Mac OS X 10_15_7"
+    else:
+        platform = "X11; Linux x86_64"
+    return (f"Mozilla/5.0 ({platform}) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36")
+
+
+# Kept for callers that only need the path.
+_chromium = find_browser
 
 
 def _decode_bing(url: str) -> str:
@@ -72,7 +137,7 @@ class BrowserSession:
         if self._pw is None:
             self._pw = await async_playwright().start()
         if self._browser is None or not self._browser.is_connected():
-            executable = _chromium()
+            executable = find_browser()
             kwargs = {"headless": self._headless, "args": ["--start-maximized"]}
             if executable:
                 kwargs["executable_path"] = executable
@@ -83,16 +148,21 @@ class BrowserSession:
                 # back to a headless browser so the action still works, but
                 # the screenshot is what the user sees.
                 kwargs["headless"] = True
-                self._browser = await self._pw.chromium.launch(**kwargs)
+                try:
+                    self._browser = await self._pw.chromium.launch(**kwargs)
+                except Exception as exc:
+                    raise RuntimeError(
+                        "No Chromium browser is available. Install Chrome, "
+                        "Chromium, Brave, or Edge, or run "
+                        "`python -m playwright install chromium` and try "
+                        f"again. ({exc})") from exc
             self._context = None
             self._page = None
         if self._context is None:
             self._context = await self._browser.new_context(
                 viewport={"width": 1280, "height": 800},
                 locale="en-US",
-                user_agent=(
-                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"),
+                user_agent=_user_agent(),
             )
         self._page = await self._context.new_page()
         return self._page

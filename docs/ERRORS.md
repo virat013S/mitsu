@@ -97,6 +97,10 @@ here with the fix.
 | “fix X in app.py to return hello” is handed to OpenCode | `_CODE_IN` captured `app.py to return hello` as the path, so the suffix check failed and the request fell through | The path is cut at the first token that looks like a file; the rest joins the task. `_CODE_TARGET` also handles “fix app.py so …” |
 | A password typed in chat ends up in `memory.json` | Long-term memory refused secrets, but the raw conversation window was saved verbatim | `MemoryStore.remember_turn` redacts a credential turn and scrubs any echo of the value before writing |
 | Mitsu says “I'll keep that password in mind” | The system prompt said nothing about credentials | The prompt now forbids repeating a credential or claiming to remember it |
+| “open browser and type …” fails on Windows and macOS | `_chromium()` only searched PATH for Linux binary names; Chrome is never on PATH there | `find_browser()` checks the Windows application folders and `/Applications` on macOS, then falls back to PATH |
+| The browser sends a Linux user agent on every OS | The UA string was hardcoded | `_user_agent()` picks the platform token for the host |
+| `mitsu autostart` does nothing on macOS | It fell through to the Linux `.desktop` branch | macOS writes a LaunchAgent plist at `~/Library/LaunchAgents/com.mitsu.app.plist` |
+| No desktop notification on Windows | `_os_toast` only knew `notify-send` and `osascript` | Windows uses a PowerShell toast through the WinRT API |
 
 ## Voice commands, tone, and the window
 

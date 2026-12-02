@@ -131,8 +131,42 @@ instead of pretending a window opened.
 
 - Python 3.11 or newer
 - A microphone and speakers for voice (typing works without them)
-- Linux is the main target. Windows and macOS work from source; see below.
+- Linux is the main target. Windows and macOS are built and tested too.
 - Ollama is optional. Without it, Mitsu falls back to keyless Pollinations.
+
+## Operating systems
+
+Everything in the table is covered by the test suite or by the three-platform
+CI build. "Works" means Mitsu does it itself; no manual step beyond installing.
+
+| Capability | Linux x64 | Linux arm64 | Windows x64 | macOS arm64 | macOS x64 |
+|---|---|---|---|---|---|
+| Server + web UI | yes | yes | yes | yes | yes |
+| Native window (WebKit/WebView2) | yes | yes | yes | yes | yes |
+| Tray icon | yes | yes | yes | yes | yes |
+| Open apps, files, folders, URLs | yes | yes | yes | yes | yes |
+| Browser control (type + search) | yes | yes | yes | yes | yes |
+| File edit / code draft | yes | yes | yes | yes | yes |
+| Auto-memory | yes | yes | yes | yes | yes |
+| Notifications | notify-send | notify-send | PowerShell toast | osascript | osascript |
+| Login autostart | .desktop | .desktop | HKCU Run | LaunchAgent | LaunchAgent |
+| Whisper listening | yes | yes | yes | yes | yes |
+| Piper speech | yes | **no** | yes | **needs Rosetta** | yes |
+
+Every tagged release runs `--help`, `doctor`, and a live `/api/health` plus UI
+check on each of the three runners, so the first five rows are proven on real
+Windows and macOS machines. The rows below them are covered by unit tests
+(`tests/test_browser.py`, `tests/test_full.py`) rather than a GUI runner.
+
+The two gaps are Piper's own release matrix, not Mitsu: upstream ships
+`piper_linux_x86_64` and `piper_macos_x64` only. On Linux arm64 (Raspberry Pi,
+Asahi) speech is unavailable until Piper publishes an arm64 build; listening
+still works. On Apple Silicon, install Rosetta 2 (`softwareupdate --install-rosetta`)
+and the x64 Piper binary runs under it.
+
+**Android is not supported.** It is a separate plan: the server/UI split maps
+onto a Termux backend plus a WebView shell, but voice, the tray, and app
+launching all need platform work. Not attempted here.
 
 ## Install
 

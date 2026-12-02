@@ -4,19 +4,46 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import time
 
 _feed: list[dict] = []
 
 
+def _powershell_toast(title: str, body: str) -> None:
+    """Windows 10+ toast. PowerShell is present on every supported build."""
+    def esc(value: str) -> str:
+        return (value or "").replace("'", "''")
+
+    script = (
+        "[Windows.UI.Notifications.ToastNotificationManager, "
+        "Windows.UI.Notifications, ContentType = WindowsRuntime] > $null;"
+        "$t = [Windows.UI.Notifications.ToastNotificationManager]::"
+        "GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::"
+        "ToastText02);"
+        "$x = $t.GetElementsByTagName('text');"
+        f"$x.Item(0).AppendChild($t.CreateTextNode('{esc(title)}')) > $null;"
+        f"$x.Item(1).AppendChild($t.CreateTextNode('{esc(body)}')) > $null;"
+        "[Windows.UI.Notifications.ToastNotificationManager]::"
+        "CreateToastNotifier('Mitsu').Show("
+        "[Windows.UI.Notifications.ToastNotification]::new($t))"
+    )
+    subprocess.Popen(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL)
+
+
 def _os_toast(title: str, body: str) -> None:
     """Show a real desktop toast. Kept separate so tests can replace it."""
     try:
-        if shutil.which("notify-send"):
-            subprocess.Popen(["notify-send", title, body])
-        elif shutil.which("osascript"):
+        if sys.platform == "win32":
+            _powershell_toast(title, body)
+        elif sys.platform == "darwin" and shutil.which("osascript"):
             subprocess.Popen(["osascript", "-e",
                               f'display notification "{body}" with title "{title}"'])
+        elif shutil.which("notify-send"):
+            subprocess.Popen(["notify-send", title, body])
     except Exception:
         pass
 
