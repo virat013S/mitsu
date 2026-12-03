@@ -68,3 +68,112 @@ def test_user_agent_matches_platform(monkeypatch, platform, marker):
     ua = control._user_agent()
     assert marker in ua
     assert "Chrome/" in ua
+
+
+def test_default_target_drives_chromium_default(monkeypatch, tmp_path):
+    exe = tmp_path / "brave"
+    exe.write_text("")
+    monkeypatch.delenv("MITSU_BROWSER", raising=False)
+    monkeypatch.setattr(control, "default_browser", lambda: {
+        "name": "Brave", "exe": str(exe), "id": "brave-browser.desktop",
+        "chromium": True, "via": "xdg-settings"})
+    target = control.default_target()
+    assert target["drivable"] is True
+    assert target["name"] == "Brave"
+    assert target["source"] == "default"
+    assert target["exe"] == str(exe)
+
+
+def test_default_target_firefox_is_not_drivable(monkeypatch):
+    monkeypatch.delenv("MITSU_BROWSER", raising=False)
+    monkeypatch.setattr(control, "default_browser", lambda: {
+        "name": "Firefox", "exe": "/usr/bin/firefox",
+        "id": "firefox.desktop", "chromium": False, "via": "xdg-settings"})
+    target = control.default_target()
+    assert target["drivable"] is False
+    assert target["name"] == "Firefox"
+    assert target["source"] == "default"
+
+
+def test_default_target_override_wins(monkeypatch):
+    monkeypatch.setenv("MITSU_BROWSER", "brave")
+    monkeypatch.setattr(control.shutil, "which",
+                        lambda name: "/usr/bin/brave" if name == "brave" else None)
+    target = control.default_target()
+    assert target["drivable"] is True
+    assert target["source"] == "override"
+    assert target["exe"] == "/usr/bin/brave"
+
+
+def test_default_only_opens_default_and_does_not_claim_typing(monkeypatch):
+    import asyncio
+
+    opened = []
+    monkeypatch.setattr(control, "default_target", lambda: {
+        "exe": "/usr/bin/firefox", "name": "Firefox",
+        "drivable": False, "source": "default"})
+    monkeypatch.setattr(control, "open_default",
+                        lambda url: opened.append(url) or {
+                            "ok": True, "name": "Firefox"})
+
+    async def no_read(url):
+        return {}
+
+    monkeypatch.setattr(control, "_read_headless", no_read)
+    result = asyncio.run(control._default_only("type_search", query="mitsu"))
+    assert result["ok"] is True
+    assert result["typed"] is False
+    assert result["readable"] is False
+    assert result["browser"] == "Firefox"
+    assert "bing.com/search" in opened[0]
+
+
+def test_run_routes_non_chromium_default_to_the_os(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(control, "default_target", lambda: {
+        "exe": "", "name": "Firefox", "drivable": False, "source": "default"})
+
+    async def fake(action, *, query="", url=""):
+        return {"ok": True, "browser": "Firefox", "typed": False,
+                "readable": False, "results": [], "url": "x", "query": query}
+
+    monkeypatch.setattr(control, "_default_only", fake)
+    result = asyncio.run(control.run("type_search", query="mitsu"))
+    assert result["browser"] == "Firefox"
+    assert result["typed"] is False
+
+
+def test_open_default_uses_resolved_executable(monkeypatch, tmp_path):
+    from mitsu.browser import default as default_mod
+
+    exe = tmp_path / "brave"
+    exe.write_text("")
+    monkeypatch.setattr(default_mod, "default_browser",
+                        lambda: {"name": "Brave", "exe": str(exe)})
+    calls = []
+    monkeypatch.setattr(default_mod.subprocess, "Popen",
+                        lambda argv, **kw: calls.append(argv))
+    out = default_mod.open_default("https://example.com")
+    assert out == {"ok": True, "name": "Brave"}
+    assert calls[0] == [str(exe), "https://example.com"]
+
+
+def test_capture_b64_keeps_native_resolution(monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from mitsu.desktop import see
+
+    image = Image.new("RGB", (2560, 1440), "white")
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    payload = ("data:image/png;base64,"
+               + base64.b64encode(buffer.getvalue()).decode())
+    monkeypatch.setattr("mitsu.desktop.control._screenshot",
+                        lambda: {"ok": True, "data_url": payload,
+                                 "size": image.size})
+    raw = base64.b64decode(see.capture_b64())
+    assert Image.open(io.BytesIO(raw)).size == (2560, 1440)

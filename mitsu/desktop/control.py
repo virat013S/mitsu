@@ -27,8 +27,11 @@ def capabilities() -> dict:
         "os": SYS, "desktop": DE or "unknown", "session": SESSION or "unknown",
         "launch": True,
         "type": bool(shutil.which("wtype") or yd or shutil.which("xdotool")),
-        "screenshot": bool(shutil.which("grim") or shutil.which("gnome-screenshot")
-                           or shutil.which("scrot") or shutil.which("import")),
+        # Windows uses System.Drawing and macOS ships screencapture, so the
+        # Linux helper list is not the whole story.
+        "screenshot": (os.name == "nt" or SYS == "darwin"
+                       or bool(shutil.which("grim") or shutil.which("gnome-screenshot")
+                               or shutil.which("scrot") or shutil.which("import"))),
         "click": bool(yd),
         "click_note": "" if yd else "click needs ydotool (not installed)",
         "windows": shutil.which("niri") is not None,
@@ -90,36 +93,68 @@ def _windows() -> dict:
     return {"ok": False, "error": "window listing needs niri (this compositor unsupported)"}
 
 
+def _shot_windows(out: Path):
+    """Capture the whole virtual desktop (every monitor) via System.Drawing."""
+    script = (
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
+        "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen;"
+        "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height;"
+        "$g=[System.Drawing.Graphics]::FromImage($bmp);"
+        "$g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size);"
+        f"$bmp.Save('{out}',[System.Drawing.Imaging.ImageFormat]::Png);"
+        "$g.Dispose();$bmp.Dispose()"
+    )
+    return subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True, timeout=30)
+
+
 def _screenshot() -> dict:
-    """Capture screen to PNG, downscaled. Returns data URL (CONFIRM-gated by caller)."""
+    """Capture the entire desktop at native resolution.
+
+    No downscaling and no single-window crop: "what is on my screen" has to
+    see the real pixels, including a second monitor and a 4K panel. Every
+    backend below captures the full virtual desktop by default.
+    """
     import base64
     import tempfile
-    out = tempfile.mktemp(suffix=".png", prefix="mitsu-shot-")
+    fd, name = tempfile.mkstemp(suffix=".png", prefix="mitsu-shot-")
+    os.close(fd)
+    out = Path(name)
     try:
-        if shutil.which("grim"):
-            cp = subprocess.run(["grim", out], capture_output=True, timeout=15)
+        cp = None
+        if os.name == "nt":
+            cp = _shot_windows(out)
+        elif SYS == "darwin":
+            # -x silences the shutter, -o drops the window shadow, and with
+            # no -D flag screencapture writes every display into one image.
+            cp = subprocess.run(["screencapture", "-x", "-o", str(out)],
+                                capture_output=True, timeout=25)
+        elif shutil.which("grim"):
+            cp = subprocess.run(["grim", str(out)], capture_output=True, timeout=20)
         elif shutil.which("gnome-screenshot"):
-            cp = subprocess.run(["gnome-screenshot", "-f", out], capture_output=True, timeout=15)
+            cp = subprocess.run(["gnome-screenshot", "-f", str(out)],
+                                capture_output=True, timeout=20)
         elif shutil.which("scrot"):
-            cp = subprocess.run(["scrot", out], capture_output=True, timeout=15)
+            cp = subprocess.run(["scrot", "-o", str(out)], capture_output=True, timeout=20)
         elif shutil.which("import"):
-            cp = subprocess.run(["import", "-window", "root", out], capture_output=True, timeout=15)
+            cp = subprocess.run(["import", "-window", "root", str(out)],
+                                capture_output=True, timeout=20)
         else:
-            return {"ok": False, "error": "no screenshot tool (grim/gnome-screenshot/scrot)"}
-        if cp.returncode != 0:
+            return {"ok": False, "error": "no screenshot tool "
+                                          "(grim/gnome-screenshot/scrot/import)"}
+        if cp is None or cp.returncode != 0:
             return {"ok": False, "error": "screenshot tool failed (headless?)"}
         from PIL import Image
         im = Image.open(out)
-        im.thumbnail((960, 960))
-        im.save(out, "PNG")
-        data = base64.b64encode(Path(out).read_bytes()).decode()
+        data = base64.b64encode(out.read_bytes()).decode()
         return {"ok": True, "data_url": "data:image/png;base64," + data,
-                "size": im.size}
+                "size": im.size, "pixels": im.size[0] * im.size[1]}
     except Exception as e:
         return {"ok": False, "error": str(e)}
     finally:
         try:
-            Path(out).unlink(missing_ok=True)
+            out.unlink(missing_ok=True)
         except OSError:
             pass
 

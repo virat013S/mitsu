@@ -72,10 +72,18 @@ fix the greeting in app.py
   spoken phrase to `gtk-launch`. "chrome" resolves to Chromium when Chrome is
   not installed, "terminal" resolves to the terminal you have, and the reply
   names what opened. Windows and macOS fall back to their native launchers.
-- **Browser control** opens a real, visible Chromium window. Mitsu clicks the
-  search box, types the query with a human delay, presses Enter, reads the
-  results, and returns the links plus a screenshot. It uses the system
-  Chromium through Playwright; no remote browser service is involved.
+- **Browser control** opens the browser you actually use: Brave, Chrome,
+  Edge, Vivaldi, Opera, or Chromium from the desktop's `https` association,
+  in a maximized real window. Mitsu clicks the search box, types the query
+  with a human delay, presses Enter, reads the results, and returns the links
+  plus a screenshot. Firefox and Safari cannot be scripted; Mitsu opens the
+  page in that browser and reads it with a hidden Chromium when one is
+  installed, so the answer never claims to have typed where it could not.
+  Playwright uses its own profile, so your tabs and logins are untouched.
+- **Screen awareness** captures the whole virtual desktop at native
+  resolution — every monitor, no shrinking — so small text is still legible.
+  "what's on my screen?" sends those pixels to the vision model and discards
+  them afterwards; nothing is written to disk.
 - **Direct file edits** replace text or add lines without handing the job to
   another agent. "replace X with Y in file" shows the match count and waits for
   approval; "add X to file" appends it.
@@ -122,10 +130,12 @@ a different one:
 MITSU_OPENCODE_MODEL=opencode/big-pickle mitsu
 ```
 
-Browser control needs Playwright and a Chromium binary. The installer adds
-Playwright; on Linux, Mitsu uses the system `chromium` when present and falls
-back to Playwright's own download. If neither is available, the reply says so
-instead of pretending a window opened.
+Browser control needs Playwright plus a Chromium-family browser or its own
+download. It follows the desktop default (`xdg-settings` on Linux,
+LaunchServices on macOS, `UserChoice` on Windows); set `MITSU_BROWSER` to a
+name or absolute path to override that. Firefox and Safari are opened through
+the OS rather than silently replaced. If nothing usable is installed, the
+reply says so instead of pretending a window opened.
 
 ## Requirements
 

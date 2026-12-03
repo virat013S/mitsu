@@ -101,6 +101,10 @@ here with the fix.
 | The browser sends a Linux user agent on every OS | The UA string was hardcoded | `_user_agent()` picks the platform token for the host |
 | `mitsu autostart` does nothing on macOS | It fell through to the Linux `.desktop` branch | macOS writes a LaunchAgent plist at `~/Library/LaunchAgents/com.mitsu.app.plist` |
 | No desktop notification on Windows | `_os_toast` only knew `notify-send` and `osascript` | Windows uses a PowerShell toast through the WinRT API |
+| Mitsu opens its own Chromium instead of the browser I actually use | The driver only ever called `find_browser()`, ignoring the desktop association | `mitsu/browser/default.py` resolves the `https` handler per OS and Mitsu drives that browser; `MITSU_BROWSER` overrides it |
+| “I typed … into Firefox” when Firefox was never scripted | Firefox and Safari do not expose the DevTools protocol Playwright needs | The real default window is opened through the OS, the page is read by a hidden Chromium when available, and the reply says it opened the results instead of typing |
+| The maximized browser still renders a 1280×800 page | The Playwright context forced a fixed viewport | The context uses `no_viewport=True`, so the page follows the real window size |
+| “what's on my screen?” misses text on a 4K panel or second monitor | The capture was thumbnailed to 960px (and 1280px in the vision path) | Both paths keep native resolution and capture the whole virtual desktop; a large PNG is re-encoded as JPEG at the same dimensions |
 
 ## Voice commands, tone, and the window
 

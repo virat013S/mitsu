@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 from urllib.parse import parse_qs, quote_plus, urlparse
 
+from .default import default_browser, open_default
+
 _LOCK = asyncio.Lock()
 _SESSION: "BrowserSession | None" = None
 
@@ -93,6 +95,37 @@ def _user_agent() -> str:
 _chromium = find_browser
 
 
+def default_target() -> dict:
+    """Which browser an action should show, and whether Mitsu can drive it.
+
+    ``source`` is ``default`` when this came from the desktop's https
+    association, ``override`` for ``MITSU_BROWSER``, and ``fallback`` when no
+    default could be read. Only Chromium-family browsers expose the
+    DevTools protocol Playwright needs; Firefox and Safari are opened through
+    the OS instead of being silently replaced.
+    """
+    override = os.environ.get("MITSU_BROWSER", "").strip()
+    if override:
+        exe = shutil.which(override) or override
+        return {"exe": exe, "name": Path(exe).name or override,
+                "drivable": bool(exe), "source": "override"}
+
+    try:
+        info = default_browser()
+    except Exception:
+        info = {}
+    if info.get("chromium") and info.get("exe") and Path(info["exe"]).is_file():
+        return {"exe": info["exe"], "name": info.get("name") or "your browser",
+                "drivable": True, "source": "default"}
+    if info.get("id") and not info.get("chromium"):
+        return {"exe": info.get("exe") or "", "name": info.get("name") or "your browser",
+                "drivable": False, "source": "default"}
+
+    exe = find_browser()
+    return {"exe": exe, "name": Path(exe).name if exe else "Chromium",
+            "drivable": bool(exe), "source": "fallback" if exe else "none"}
+
+
 def _decode_bing(url: str) -> str:
     """Bing wraps result links in /ck/a?u=a1<base64>. Unwrap them."""
     if "bing.com/ck/a" not in url:
@@ -122,6 +155,7 @@ class BrowserSession:
         self._browser = None
         self._context = None
         self._page = None
+        self._label = ""
         self._headless = os.environ.get("MITSU_BROWSER_HEADLESS", "").lower() in {
             "1", "true", "yes", "on"}
 
@@ -137,30 +171,41 @@ class BrowserSession:
         if self._pw is None:
             self._pw = await async_playwright().start()
         if self._browser is None or not self._browser.is_connected():
-            executable = find_browser()
-            kwargs = {"headless": self._headless, "args": ["--start-maximized"]}
+            target = default_target()
+            executable = target["exe"] if target["drivable"] else find_browser()
+            self._label = (target["name"] if target["drivable"]
+                           else Path(executable).name if executable else "Chromium")
+            kwargs = {"headless": self._headless,
+                      "args": ["--start-maximized", "--window-position=0,0"]}
             if executable:
                 kwargs["executable_path"] = executable
             try:
                 self._browser = await self._pw.chromium.launch(**kwargs)
             except Exception:
-                # A desktop session may not expose a display (SSH, CI). Fall
-                # back to a headless browser so the action still works, but
-                # the screenshot is what the user sees.
-                kwargs["headless"] = True
+                # A distro wrapper or an old build can refuse Playwright's
+                # flags. Retry with the browser Playwright ships before
+                # falling back to a headless one, and say what is missing if
+                # neither works.
+                kwargs.pop("executable_path", None)
                 try:
                     self._browser = await self._pw.chromium.launch(**kwargs)
-                except Exception as exc:
-                    raise RuntimeError(
-                        "No Chromium browser is available. Install Chrome, "
-                        "Chromium, Brave, or Edge, or run "
-                        "`python -m playwright install chromium` and try "
-                        f"again. ({exc})") from exc
+                except Exception:
+                    kwargs["headless"] = True
+                    try:
+                        self._browser = await self._pw.chromium.launch(**kwargs)
+                    except Exception as exc:
+                        raise RuntimeError(
+                            "No usable Chromium browser was found. Install "
+                            "Chrome, Chromium, Brave, or Edge, or run "
+                            "`python -m playwright install chromium` and try "
+                            f"again. ({exc})") from exc
             self._context = None
             self._page = None
         if self._context is None:
             self._context = await self._browser.new_context(
-                viewport={"width": 1280, "height": 800},
+                # No fixed viewport: the page uses the real window size, so a
+                # maximized browser is actually maximized.
+                no_viewport=True,
                 locale="en-US",
                 user_agent=_user_agent(),
             )
@@ -252,20 +297,7 @@ class BrowserSession:
         return {"ok": True}
 
     async def _results(self, page, query: str) -> dict:
-        results = await page.evaluate("""() => {
-            const out = [];
-            for (const item of document.querySelectorAll('li.b_algo')) {
-                const a = item.querySelector('h2 a');
-                if (!a) continue;
-                const title = (a.innerText || '').trim();
-                const url = a.href || '';
-                const cite = (item.querySelector('cite')?.innerText || '').trim();
-                const snippet = (item.querySelector('.b_caption p')?.innerText || '').trim();
-                if (title && url) out.push({title, url, cite, snippet});
-                if (out.length >= 8) break;
-            }
-            return out;
-        }""")
+        results = await _extract_results(page)
         for item in results:
             item["url"] = _decode_bing(item.get("url", ""))
         body = await page.inner_text("body")
@@ -275,6 +307,8 @@ class BrowserSession:
             "url": page.url,
             "title": await page.title(),
             "query": query,
+            "browser": self._label,
+            "typed": True,
             "results": results,
             "text": body[:12_000],
             "image": "data:image/png;base64," + base64.b64encode(shot).decode(),
@@ -287,9 +321,101 @@ class BrowserSession:
             "ok": True,
             "url": page.url,
             "title": await page.title(),
+            "browser": self._label,
             "text": body[:12_000],
             "image": "data:image/png;base64," + base64.b64encode(shot).decode(),
         }
+
+
+async def _extract_results(page) -> list[dict]:
+    return await page.evaluate("""() => {
+        const out = [];
+        for (const item of document.querySelectorAll('li.b_algo')) {
+            const a = item.querySelector('h2 a');
+            if (!a) continue;
+            const title = (a.innerText || '').trim();
+            const url = a.href || '';
+            const cite = (item.querySelector('cite')?.innerText || '').trim();
+            const snippet = (item.querySelector('.b_caption p')?.innerText || '').trim();
+            if (title && url) out.push({title, url, cite, snippet});
+            if (out.length >= 8) break;
+        }
+        return out;
+    }""")
+
+
+async def _read_headless(url: str) -> dict:
+    """Read a page with a hidden Chromium when the visible browser is not
+    scriptable (Firefox, Safari). Empty dict when no Chromium is available."""
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError:
+        return {}
+    exe = find_browser()
+    try:
+        async with async_playwright() as pw:
+            kwargs = {"headless": True}
+            if exe:
+                kwargs["executable_path"] = exe
+            browser = await pw.chromium.launch(**kwargs)
+            try:
+                page = await browser.new_page(locale="en-US",
+                                              user_agent=_user_agent())
+                await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+                await page.wait_for_timeout(1800)
+                results = await _extract_results(page)
+                for item in results:
+                    item["url"] = _decode_bing(item.get("url", ""))
+                body = await page.inner_text("body")
+                shot = await page.screenshot(type="png", full_page=False)
+                return {
+                    "title": await page.title(),
+                    "results": results,
+                    "text": body[:12_000],
+                    "image": "data:image/png;base64,"
+                             + base64.b64encode(shot).decode(),
+                }
+            finally:
+                await browser.close()
+    except Exception:
+        return {}
+
+
+async def _default_only(action: str, *, query: str = "", url: str = "") -> dict:
+    """Show the page in the user's own browser and read it separately.
+
+    Firefox and Safari cannot be driven, but the user still asked to see their
+    default browser. Open the real window through the OS, then quote results
+    from a hidden Chromium when one exists. ``readable`` says whether that
+    second half worked, so the reply never pretends to have read the window.
+    """
+    target = default_target()
+    name = target["name"]
+    if action == "open":
+        page_url = "https://www.bing.com/"
+    elif action in ("search", "type_search"):
+        page_url = "https://www.bing.com/search?q=" + quote_plus(query)
+    else:
+        page_url = _normalise_url(url)
+
+    opened = open_default(page_url)
+    if not opened.get("ok"):
+        return {"ok": False,
+                "error": opened.get("error") or f"could not open {name}"}
+    name = opened.get("name") or name
+    read = (await _read_headless(page_url)
+            if action in ("search", "type_search", "goto") else {})
+    return {
+        "ok": True,
+        "url": page_url,
+        "title": read.get("title") or name,
+        "browser": name,
+        "typed": False,
+        "readable": bool(read),
+        "results": read.get("results", []),
+        "text": read.get("text", ""),
+        "image": read.get("image"),
+    }
 
 
 def get_session() -> BrowserSession:
@@ -304,6 +430,23 @@ async def run(action: str, **kwargs) -> dict:
     session = get_session()
     async with _LOCK:
         try:
+            if action in {"open", "goto", "search", "type_search"}:
+                target = default_target()
+                if not target["drivable"]:
+                    # The default browser is Firefox or Safari. Show the page
+                    # in that real window; quote it from a hidden Chromium.
+                    return await _default_only(
+                        action, query=kwargs.get("query", ""),
+                        url=kwargs.get("url", ""))
+            if action in {"click", "screenshot", "text"}:
+                target = default_target()
+                if not target["drivable"] and _SESSION is None:
+                    return {
+                        "ok": False,
+                        "error": f"{target['name']} cannot be driven directly. "
+                                 "Ask me to open a page first; I will show it "
+                                 "there and read it separately.",
+                    }
             if action == "open":
                 return await session.open(kwargs.get("url", ""))
             if action == "goto":

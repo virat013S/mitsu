@@ -1616,14 +1616,14 @@ async def _browser_action(text: str, emit: Emit,
 
     from ..browser.control import run as browser_run
     if action == "open":
-        await _say(emit, activity, "Opening Chromium…")
+        await _say(emit, activity, "Opening your default browser…")
         result = await browser_run("open")
     elif action == "goto":
-        await _say(emit, activity, f"Opening {url}…")
+        await _say(emit, activity, f"Opening {url} in your default browser…")
         result = await browser_run("goto", url=url)
     elif action == "type_search":
-        await _say(emit, activity, "Opening Chromium…")
-        await _say(emit, activity, f"Typing “{query}” into the search box…")
+        await _say(emit, activity, "Opening your default browser…")
+        await _say(emit, activity, f"Searching for “{query}”…")
         result = await browser_run("type_search", query=query)
     elif action == "click":
         await _say(emit, activity, f"Clicking “{target}”…")
@@ -1641,6 +1641,8 @@ async def _browser_action(text: str, emit: Emit,
 
     if action == "type_search":
         results = result.get("results") or []
+        browser = result.get("browser") or "the browser"
+        typed = result.get("typed", True)
         lines: list[str] = []
         for index, item in enumerate(results[:6], 1):
             title = item.get("title") or item.get("url") or "(untitled)"
@@ -1649,21 +1651,33 @@ async def _browser_action(text: str, emit: Emit,
             lines.append(f"{index}. {title}\n   {link}")
             if snippet:
                 lines.append(f"   {snippet[:180]}")
+        if typed:
+            lead = f"I typed “{query}” into {browser} and opened the results."
+        else:
+            lead = (f"I opened the search for “{query}” in {browser}. "
+                    f"I can't type inside {browser}, so I opened the results "
+                    "page directly.")
         if not lines:
-            body = re.sub(r"\s+", " ", result.get("text") or "")[:700]
-            lines = ["I typed it, but the result cards were not readable. "
-                     "Page text:\n" + body]
+            if result.get("readable") is False:
+                lines = [f"I can't read inside {browser}, so the results are "
+                         "on your screen."]
+            else:
+                body = re.sub(r"\s+", " ", result.get("text") or "")[:700]
+                lines = ["The result cards were not readable. Page text:\n" + body]
         return AgentReply(
-            f"I typed “{query}” into the browser and opened the results.\n\n"
-            + "\n".join(lines),
+            lead + "\n\n" + "\n".join(lines),
             "agent: browser search",
-            activity=["Read the results."],
+            activity=["Read the results." if result.get("readable", True)
+                      else f"Opened the results in {browser}."],
             image=result.get("image"),
             memory_text=f"Browser search: {query}",
         )
     if action == "goto":
+        browser = result.get("browser") or "your browser"
+        title = result.get("title") or ""
+        where = f"{title} in {browser}" if title and title != browser else browser
         return AgentReply(
-            f"Opened {result.get('title') or result.get('url')} — {result.get('url')}",
+            f"Opened {where} — {result.get('url')}",
             "agent: browser page",
             image=result.get("image"),
         )
@@ -1678,7 +1692,8 @@ async def _browser_action(text: str, emit: Emit,
         return AgentReply("Here's the browser.", "agent: browser screenshot",
                           image=result.get("image"))
     return AgentReply(
-        "The browser is open. Tell me what to search for or which page to open.",
+        f"{result.get('browser') or 'Your browser'} is open. Tell me what to "
+        "search for or which page to open.",
         "agent: browser open",
         image=result.get("image"),
     )

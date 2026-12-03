@@ -30,8 +30,15 @@ def is_visual_question(text: str) -> bool:
     return bool(_VISUAL_RE.search((text or "").strip()))
 
 
-def capture_b64(max_side: int = 1280) -> str:
-    """Screenshot → downscaled base64 PNG. Raises a clear error with the reason."""
+def capture_b64(max_side: int | None = None) -> str:
+    """Whole desktop → base64 PNG at native resolution.
+
+    The old version shrank every capture to 1280px, which threw away text on
+    a 4K panel and anything on a second monitor. Nothing is resized unless a
+    caller explicitly asks for ``max_side``. A very large PNG is re-encoded
+    as JPEG at the same dimensions so the request stays sendable without
+    losing any pixels.
+    """
     from . import control as _c
     from ..permissions import policy as _pol
     res = _c._screenshot()
@@ -45,10 +52,16 @@ def capture_b64(max_side: int = 1280) -> str:
         from PIL import Image
         raw = base64.b64decode(b64)
         im = Image.open(io.BytesIO(raw))
-        im.thumbnail((max_side, max_side))
-        buf = io.BytesIO()
-        im.save(buf, format="PNG")
-        return base64.b64encode(buf.getvalue()).decode()
+        if max_side:
+            im.thumbnail((max_side, max_side))
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            return base64.b64encode(buf.getvalue()).decode()
+        if len(raw) > 12_000_000:
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, format="JPEG", quality=95)
+            return base64.b64encode(buf.getvalue()).decode()
+        return b64
     except Exception:
         return b64
 
