@@ -440,6 +440,104 @@ def test_browser_search_opens_types_and_reports_results(monkeypatch, tmp_path):
     assert calls == [("type_search", {"query": "hello world"})]
 
 
+def test_named_browser_compound_command_searches_in_that_browser(monkeypatch, tmp_path):
+    """'open brave and search for …' must drive Brave, not the app launcher."""
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_run(action, **kwargs):
+        calls.append((action, kwargs))
+        return {"ok": True, "url": "https://www.bing.com/search?q=arch+linux",
+                "title": "arch linux - Search", "browser": "Brave",
+                "results": [], "text": "results", "focused": True}
+
+    monkeypatch.setattr("mitsu.browser.control.run", fake_run)
+    reply = asyncio.run(agent.handle(
+        "can you open brave and search for arch linux news",
+        _profile(tmp_path), MemoryStore()))
+    assert reply is not None
+    assert reply.route == "agent: browser search"
+    assert calls == [("type_search", {"query": "arch linux news",
+                                      "prefer": "brave"})]
+    assert "brought its window to the front" in reply.text
+
+
+def test_named_browser_go_to_uses_that_browser(monkeypatch, tmp_path):
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_run(action, **kwargs):
+        calls.append((action, kwargs))
+        return {"ok": True, "url": "https://example.com",
+                "title": "Example Domain", "browser": "Firefox",
+                "results": [], "text": "", "focused": False,
+                "focus_supported": True}
+
+    monkeypatch.setattr("mitsu.browser.control.run", fake_run)
+    reply = asyncio.run(agent.handle("go to example.com in firefox",
+                                     _profile(tmp_path), MemoryStore()))
+    assert reply is not None
+    assert calls == [("goto", {"url": "example.com", "prefer": "firefox"})]
+    assert "couldn't bring its window to the front" in reply.text
+
+
+def test_plain_search_stays_a_chat_web_search(monkeypatch, tmp_path):
+    """Only a named or explicit browser should open a browser window."""
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_run(action, **kwargs):
+        calls.append((action, kwargs))
+        return {"ok": True}
+
+    monkeypatch.setattr("mitsu.browser.control.run", fake_run)
+    reply = asyncio.run(agent._browser_action(
+        "search for arch linux news", None, []))
+    assert reply is None
+    assert calls == []
+
+
+@pytest.mark.parametrize("spoken,expected", [
+    ("Brave", "brave"),
+    ("brave browser", "brave"),
+    ("Google Chrome", "chrome"),
+    ("Microsoft Edge", "edge"),
+    ("Firefox", "firefox"),
+    ("the browser", ""),
+    ("web browser", ""),
+    ("my browser", ""),
+])
+def test_browser_prefer_maps_spoken_names(spoken, expected):
+    assert agent._browser_prefer(spoken) == expected
+
+
+def test_volume_is_a_real_action_not_a_refusal(monkeypatch, tmp_path):
+    monkeypatch.setattr("mitsu.desktop.system.change_volume",
+                        lambda delta: {"ok": True, "percent": 45,
+                                       "muted": False})
+    reply = asyncio.run(agent.handle("turn up the volume",
+                                     _profile(tmp_path), MemoryStore()))
+    assert reply is not None
+    assert reply.route == "agent: volume"
+    assert "45%" in reply.text
+
+
+def test_volume_failure_names_the_real_cause(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "mitsu.desktop.system.change_volume",
+        lambda delta: {"ok": False, "error": "wpctl is not installed"})
+    reply = asyncio.run(agent.handle("turn up the volume",
+                                     _profile(tmp_path), MemoryStore()))
+    assert reply is not None
+    assert reply.route == "agent: volume failed"
+    assert "wpctl is not installed" in reply.text
+
+
+def test_unknown_action_gets_an_honest_capability_reply(tmp_path):
+    reply = asyncio.run(agent.handle("install steam", _profile(tmp_path),
+                                     MemoryStore()))
+    assert reply is not None
+    assert reply.route == "agent: unsupported action"
+    assert "won't pretend" in reply.text
+
+
 def test_edit_replaces_text_after_approval(monkeypatch, tmp_path):
     target = tmp_path / "notes.txt"
     target.write_text("hello world\n")

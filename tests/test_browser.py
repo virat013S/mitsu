@@ -144,6 +144,55 @@ def test_run_routes_non_chromium_default_to_the_os(monkeypatch):
     assert result["typed"] is False
 
 
+def test_focus_result_records_a_refused_focus(monkeypatch):
+    """A launched window that niri will not focus must not look visible."""
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(
+        "mitsu.desktop.control.focus_window",
+        lambda app="", title="": {"ok": False, "supported": True,
+                                  "error": "no matching window is open"})
+    result = control._focus_result(
+        {"ok": True, "browser": "Brave", "title": "Example Domain"}, "Brave")
+    assert result["focused"] is False
+    assert result["focus_supported"] is True
+    assert "no matching window" in result["focus_error"]
+
+
+def test_focus_result_records_success(monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    seen = []
+
+    def fake_focus(app="", title=""):
+        seen.append((app, title))
+        return {"ok": True, "supported": True, "id": 18}
+
+    monkeypatch.setattr("mitsu.desktop.control.focus_window", fake_focus)
+    result = control._focus_result(
+        {"ok": True, "browser": "Brave", "title": "Example Domain"}, "Brave")
+    assert result["focused"] is True
+    assert seen == [("brave", "Example Domain")]
+
+
+def test_run_honors_a_named_non_chromium_browser(monkeypatch):
+    import asyncio
+
+    seen = []
+
+    monkeypatch.setattr(control, "default_target", lambda prefer="": {
+        "exe": "", "name": "Firefox", "drivable": False, "source": "named"})
+
+    async def fake_default(action, *, query="", url="", prefer=""):
+        seen.append((action, query, prefer))
+        return {"ok": True, "browser": "Firefox", "typed": False,
+                "readable": False, "results": [], "url": "x", "query": query}
+
+    monkeypatch.setattr(control, "_default_only", fake_default)
+    result = asyncio.run(control.run("type_search", query="mitsu",
+                                     prefer="firefox"))
+    assert result["browser"] == "Firefox"
+    assert seen == [("type_search", "mitsu", "firefox")]
+
+
 def test_open_default_uses_resolved_executable(monkeypatch, tmp_path):
     from mitsu.browser import default as default_mod
 

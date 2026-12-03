@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -202,6 +203,163 @@ def default_browser() -> dict:
         return _linux_default()
     except Exception:
         return {}
+
+
+_NAMED = {
+    "brave": {
+        "name": "Brave", "chromium": True,
+        "linux": ("brave", "brave-browser", "brave-browser-stable"),
+        "linux_paths": ("/opt/brave-bin/brave",),
+        "mac": ("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",),
+        "windows": (("BraveSoftware", "Brave-Browser", "Application", "brave.exe"),),
+    },
+    "chrome": {
+        "name": "Google Chrome", "chromium": True,
+        "linux": ("google-chrome", "google-chrome-stable"),
+        "linux_paths": ("/opt/google/chrome/chrome",),
+        "mac": ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",),
+        "windows": (("Google", "Chrome", "Application", "chrome.exe"),),
+    },
+    "chromium": {
+        "name": "Chromium", "chromium": True,
+        "linux": ("chromium", "chromium-browser"),
+        "linux_paths": ("/usr/lib/chromium/chromium",),
+        "mac": ("/Applications/Chromium.app/Contents/MacOS/Chromium",),
+        "windows": (("Chromium", "Application", "chrome.exe"),),
+    },
+    "edge": {
+        "name": "Microsoft Edge", "chromium": True,
+        "linux": ("microsoft-edge", "microsoft-edge-stable"),
+        "linux_paths": ("/opt/microsoft/msedge/msedge",),
+        "mac": ("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",),
+        "windows": (("Microsoft", "Edge", "Application", "msedge.exe"),),
+    },
+    "firefox": {
+        "name": "Firefox", "chromium": False,
+        "linux": ("firefox",),
+        "linux_paths": ("/usr/lib/firefox/firefox",),
+        "mac": ("/Applications/Firefox.app/Contents/MacOS/firefox",),
+        "windows": (("Mozilla Firefox", "firefox.exe"),),
+    },
+    "safari": {
+        "name": "Safari", "chromium": False,
+        "linux": (),
+        "mac": ("/Applications/Safari.app/Contents/MacOS/Safari",),
+        "windows": (),
+    },
+    "vivaldi": {
+        "name": "Vivaldi", "chromium": True,
+        "linux": ("vivaldi", "vivaldi-stable"),
+        "linux_paths": ("/opt/vivaldi/vivaldi",),
+        "mac": ("/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",),
+        "windows": (("Vivaldi", "Application", "vivaldi.exe"),),
+    },
+    "opera": {
+        "name": "Opera", "chromium": True,
+        "linux": ("opera",),
+        "linux_paths": ("/usr/lib/x86_64-linux-gnu/opera/opera",),
+        "mac": ("/Applications/Opera.app/Contents/MacOS/Opera",),
+        "windows": (("Programs", "Opera", "opera.exe"),),
+    },
+}
+
+
+def _canonical(name: str) -> str:
+    value = re.sub(r"\s+", " ", (name or "").strip().lower())
+    value = re.sub(r"\s+(?:web\s+)?browser$", "", value)
+    return {
+        "google chrome": "chrome",
+        "microsoft edge": "edge",
+        "ms edge": "edge",
+        "opera gx": "opera",
+    }.get(value, value)
+
+
+def _named_exe(spec: dict) -> str:
+    if sys.platform == "win32":
+        roots = [os.environ.get("PROGRAMFILES"),
+                 os.environ.get("PROGRAMFILES(X86)"),
+                 os.environ.get("LOCALAPPDATA")]
+        for root in roots:
+            if not root:
+                continue
+            for tail in spec.get("windows", ()):
+                candidate = Path(root).joinpath(*tail)
+                if candidate.is_file():
+                    return str(candidate)
+        return ""
+
+    if sys.platform == "darwin":
+        for path in spec.get("mac", ()):
+            if Path(path).is_file():
+                return path
+        return ""
+
+    for name in spec.get("linux", ()):
+        found = shutil.which(name)
+        if found:
+            return found
+    for path in spec.get("linux_paths", ()):
+        if Path(path).is_file():
+            return path
+    return ""
+
+
+def _friendly_name(name: str) -> str:
+    key = _canonical(name)
+    spec = _NAMED.get(key)
+    if spec:
+        return spec["name"]
+    return (name or "browser").strip().title()
+
+
+def find_named(name: str) -> dict:
+    """Resolve a spoken browser name to a real executable.
+
+    Returns ``{'name', 'exe', 'chromium', 'note'}`` or an empty dict when the
+    browser is not installed. ``chrome`` falls back to Chromium (with a note)
+    because that is what most Linux users mean when Chrome is absent.
+    """
+    key = _canonical(name)
+    if key == "chrome":
+        exact = _named_exe(_NAMED["chrome"])
+        if exact:
+            return {"name": "Google Chrome", "exe": exact, "chromium": True}
+        closest = _named_exe(_NAMED["chromium"])
+        if closest:
+            return {"name": "Chromium", "exe": closest, "chromium": True,
+                    "note": "Chrome is not installed; using Chromium."}
+        return {}
+    spec = _NAMED.get(key)
+    if not spec:
+        return {}
+    exe = _named_exe(spec)
+    if not exe:
+        return {}
+    return {"name": spec["name"], "exe": exe,
+            "chromium": bool(spec["chromium"])}
+
+
+def open_named(name: str, url: str) -> dict:
+    """Open ``url`` in a specific browser, not the desktop default."""
+    label = _friendly_name(name)
+    info = find_named(name)
+    if not info:
+        return {"ok": False, "name": label,
+                "error": f"{label} is not installed."}
+    label = info["name"]
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-a", label, url],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        else:
+            subprocess.Popen([info["exe"], url],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        return {"ok": True, "name": label, "note": info.get("note", "")}
+    except Exception as exc:
+        return {"ok": False, "name": label, "error": str(exc)}
 
 
 def open_default(url: str) -> dict:

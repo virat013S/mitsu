@@ -77,20 +77,213 @@ async def act(action: str, target: str = "", granted_token: str = "", **kw) -> d
     raise ValueError(f"unknown desktop action {action}")
 
 
+def _niri_windows() -> list[dict]:
+    cp = subprocess.run(["niri", "msg", "-j", "windows"], capture_output=True,
+                        timeout=10)
+    if cp.returncode != 0:
+        raise RuntimeError((cp.stderr or b"").decode("utf-8", "replace").strip()
+                           or "niri could not list windows")
+    import json as _j
+    return _j.loads(cp.stdout or "[]")
+
+
 def _windows() -> dict:
     """Read-only window list (SAFE). niri JSON, else clear gap."""
     if shutil.which("niri"):
         try:
-            cp = subprocess.run(["niri", "msg", "-j", "windows"], capture_output=True,
-                                timeout=10)
-            import json as _j
-            wins = _j.loads(cp.stdout or "[]")
+            wins = _niri_windows()
             return {"ok": True, "via": "niri",
                     "windows": [{"title": w.get("title", ""), "app": w.get("app_id", ""),
                                  "workspace": w.get("workspace_id", "")} for w in wins]}
         except Exception as e:
             return {"ok": False, "error": f"niri query failed: {e}"}
     return {"ok": False, "error": "window listing needs niri (this compositor unsupported)"}
+
+
+# Spoken app names do not always match a compositor's app_id. "browser" has
+# to find brave-browser/chromium/google-chrome, and "terminal" has to find
+# whichever terminal is actually running.
+_APP_ALIASES = {
+    "browser": ("brave-browser", "chromium", "google-chrome", "microsoft-edge",
+                "firefox", "vivaldi", "opera"),
+    "web browser": ("brave-browser", "chromium", "google-chrome",
+                    "microsoft-edge", "firefox", "vivaldi", "opera"),
+    "brave": ("brave-browser", "brave"),
+    "chrome": ("google-chrome", "chrome"),
+    "google chrome": ("google-chrome", "chrome"),
+    "chromium": ("chromium",),
+    "edge": ("microsoft-edge", "edge"),
+    "microsoft edge": ("microsoft-edge", "edge"),
+    "firefox": ("firefox",),
+    "vivaldi": ("vivaldi",),
+    "opera": ("opera",),
+    "terminal": ("alacritty", "kitty", "foot", "konsole", "gnome-terminal",
+                 "xterm", "wezterm"),
+    "shell": ("alacritty", "kitty", "foot", "konsole", "gnome-terminal",
+              "xterm", "wezterm"),
+    "files": ("nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "files"),
+    "file manager": ("nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "files"),
+}
+
+
+def _window_matches(win: dict, app: str, title: str) -> bool:
+    app_id = str(win.get("app_id") or "").lower()
+    win_title = str(win.get("title") or "").lower()
+    needle = (app or "").strip().lower()
+    title_needle = (title or "").strip().lower()
+    if title_needle and title_needle in win_title:
+        return True
+    if not needle:
+        return False
+    aliases = _APP_ALIASES.get(needle, (needle,))
+    return (any(alias in app_id for alias in aliases)
+            or needle in win_title)
+
+
+def find_windows(app: str = "", title: str = "") -> dict:
+    """Return the real windows matching an app name or title."""
+    if not shutil.which("niri"):
+        return {"ok": False, "supported": False,
+                "error": "window lookup needs niri (this compositor is unsupported)"}
+    try:
+        wins = [w for w in _niri_windows() if _window_matches(w, app, title)]
+    except Exception as exc:
+        return {"ok": False, "supported": True, "error": str(exc)}
+    return {"ok": True, "supported": True,
+            "windows": [{"id": w.get("id"), "title": w.get("title", ""),
+                         "app": w.get("app_id", ""),
+                         "focused": bool(w.get("is_focused"))} for w in wins]}
+
+
+def focus_window(app: str = "", title: str = "") -> dict:
+    """Bring a real window to the front and verify it got focus.
+
+    Niri's scrolling layout can put a newly launched browser in an off-screen
+    column. Launcher success alone is not enough: the user cannot see a page
+    that is on another column. This focuses it and checks the compositor's
+    answer so Mitsu never says "opened" while the window stays hidden.
+    """
+    if not (app or title):
+        return {"ok": False, "supported": True, "error": "no window name given"}
+
+    if shutil.which("niri"):
+        found = find_windows(app=app, title=title)
+        if not found.get("ok"):
+            return found
+        hits = found.get("windows") or []
+        if not hits:
+            return {"ok": False, "supported": True,
+                    "error": "no matching window is open"}
+        # Prefer a title match, then the newest window. Newer window IDs are
+        # issued in creation order, which picks Mitsu's fresh browser over an
+        # older window of the same app.
+        title_needle = (title or "").strip().lower()
+        if title_needle:
+            titled = [w for w in hits
+                      if title_needle in str(w.get("title") or "").lower()]
+            if titled:
+                hits = titled
+        target = max(hits, key=lambda w: int(w.get("id") or 0))
+        try:
+            cp = subprocess.run(["niri", "msg", "action", "focus-window",
+                                 "--id", str(target["id"])],
+                                capture_output=True, text=True, timeout=10)
+        except Exception as exc:
+            return {"ok": False, "supported": True, "error": str(exc)}
+        if cp.returncode != 0:
+            err = ((cp.stderr or "") + (cp.stdout or "")).strip()
+            return {"ok": False, "supported": True,
+                    "error": err or "niri refused to focus the window"}
+        # A zero exit code is not proof. Ask niri which window is focused now,
+        # so the reply cannot call a window visible that never came forward.
+        import time
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            try:
+                current = next((w for w in _niri_windows()
+                                if w.get("id") == target["id"]), None)
+            except Exception:
+                current = None
+            if current is not None and current.get("is_focused"):
+                return {"ok": True, "supported": True, "id": target["id"],
+                        "title": current.get("title", ""),
+                        "app": current.get("app_id", "")}
+            time.sleep(0.05)
+        return {"ok": False, "supported": True, "id": target["id"],
+                "error": "the compositor did not report the window as focused"}
+
+    if SYS == "darwin":
+        if not app:
+            return {"ok": False, "supported": False, "error": "app name needed"}
+        try:
+            cp = subprocess.run(["osascript", "-e",
+                                 f'tell application "{app}" to activate'],
+                                capture_output=True, text=True, timeout=10)
+        except Exception as exc:
+            return {"ok": False, "supported": True, "error": str(exc)}
+        if cp.returncode == 0:
+            return {"ok": True, "supported": True, "app": app}
+        return {"ok": False, "supported": True,
+                "error": ((cp.stderr or "") + (cp.stdout or "")).strip()
+                or f"macOS could not focus {app}"}
+
+    if os.name == "nt":
+        target = app or title
+        script = (
+            "$ws=New-Object -ComObject WScript.Shell;"
+            f"if($ws.AppActivate('{target}')){{exit 0}}else{{exit 1}}"
+        )
+        try:
+            cp = subprocess.run(["powershell", "-NoProfile", "-NonInteractive",
+                                 "-Command", script],
+                                capture_output=True, text=True, timeout=10)
+        except Exception as exc:
+            return {"ok": False, "supported": True, "error": str(exc)}
+        if cp.returncode == 0:
+            return {"ok": True, "supported": True, "app": target}
+        return {"ok": False, "supported": True,
+                "error": f"Windows could not focus {target}"}
+
+    if shutil.which("wmctrl") and title:
+        try:
+            cp = subprocess.run(["wmctrl", "-a", title], capture_output=True,
+                                text=True, timeout=10)
+        except Exception as exc:
+            return {"ok": False, "supported": True, "error": str(exc)}
+        if cp.returncode == 0:
+            return {"ok": True, "supported": True, "title": title}
+        return {"ok": False, "supported": True,
+                "error": ((cp.stderr or "") + (cp.stdout or "")).strip()
+                or f"wmctrl could not focus {title}"}
+
+    return {"ok": False, "supported": False,
+            "error": "window focus needs niri, wmctrl, macOS, or Windows"}
+
+
+def close_window(app: str = "", title: str = "") -> dict:
+    """Close real windows matching an app name. Used only after approval."""
+    found = find_windows(app=app, title=title)
+    if not found.get("ok"):
+        return found
+    hits = found.get("windows") or []
+    if not hits:
+        return {"ok": False, "supported": True,
+                "error": "no matching window is open"}
+    closed = []
+    for win in hits:
+        try:
+            cp = subprocess.run(["niri", "msg", "action", "close-window",
+                                 "--id", str(win["id"])],
+                                capture_output=True, text=True, timeout=10)
+        except Exception as exc:
+            return {"ok": False, "supported": True, "error": str(exc),
+                    "closed": closed}
+        if cp.returncode == 0:
+            closed.append(win)
+    if not closed:
+        return {"ok": False, "supported": True,
+                "error": "niri refused to close the window", "closed": []}
+    return {"ok": True, "supported": True, "closed": closed}
 
 
 def _shot_windows(out: Path):

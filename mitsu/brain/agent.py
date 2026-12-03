@@ -381,6 +381,28 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
             return {"ok": True, "text": answer + tail,
                     "route": "agent: opencode", "activity": "OpenCode finished."}
 
+        if kind == "desktop":
+            from ..desktop.control import close_window
+            if args.get("action") == "close_window":
+                result = close_window(app=str(args.get("app", "")),
+                                      title=str(args.get("title", "")))
+                if not result.get("ok"):
+                    return {"ok": False,
+                            "text": f"I couldn't close the window: "
+                                    f"{result.get('error')}",
+                            "route": "agent: close failed",
+                            "activity": "Close failed"}
+                titles = [w.get("title") or w.get("app") or "window"
+                          for w in result.get("closed", [])]
+                return {"ok": True,
+                        "text": f"Closed {len(titles)} window"
+                                f"{'s' if len(titles) != 1 else ''}: "
+                                + ", ".join(str(t) for t in titles),
+                        "route": "agent: window closed",
+                        "activity": "Closed the window."}
+            return {"ok": False, "text": f"Unknown desktop action: {args}",
+                    "route": "agent: unknown action", "activity": "Nothing ran"}
+
         return {"ok": False, "text": f"Unknown pending action: {kind}",
                 "route": "agent: unknown action", "activity": "Nothing ran"}
     except Exception as exc:
@@ -475,33 +497,50 @@ _WINDOWS = re.compile(
     re.I,
 )
 
+_BROWSER_WORD = (
+    r"(?:web\s+browser|default\s+browser|my\s+browser|"
+    r"brave(?:\s+browser)?|google\s+chrome|microsoft\s+edge|opera\s+gx|"
+    r"chromium|chrome|firefox|edge|safari|vivaldi|opera|browser)"
+)
+_BROWSER_TLDS = (
+    "com|org|net|io|dev|ai|co|app|xyz|me|info|edu|gov|uk|in|de|fr|jp|cn|"
+    "ru|br|au|ca|us|eu|tech|online|site|shop|cloud|page|link|live|news|tv|"
+    "cc|gg|fm|sh|so|to|ly|be|it|es|nl|se|no|fi|dk|pl|cz|at|ch|ie|nz|za|"
+    "mx|ar|cl|hk|sg|kr|tw|id|my|ph|th|vn|tr|il|sa|ae|pk|bd|lk|np"
+)
+_BROWSER_URL = rf"((?:https?://)?(?:[\w-]+\.)+(?:{_BROWSER_TLDS})(?:/\S*)?)"
+_BROWSER_SUFFIX = (
+    rf"(?:\s+(?:in|on|with)\s+(?:the\s+)?(?P<browser>{_BROWSER_WORD}))?"
+)
+
 _BROWSER_OPEN = re.compile(
-    r"^(?:open|launch|start|show(?:\s+me)?)\s+(?:the\s+)?(?:web\s+)?"
-    r"(?:browser|chromium|chrome|google chrome)\b(.*)$",
+    rf"^(?:open|launch|start|show(?:\s+me)?)\s+(?:up\s+)?"
+    rf"(?:the\s+|a\s+|an\s+|my\s+)?(?P<browser>{_BROWSER_WORD})\b"
+    rf"(?P<rest>.*)$",
     re.I,
 )
 _BROWSER_GO = re.compile(
-    r"^(?:go to|navigate to|visit|browse to)\s+"
-    r"((?:https?://)?(?:[\w-]+\.)+(?:com|org|net|io|dev|ai|co|app|xyz|me|info|edu|gov|uk|in|de|fr|jp|cn|ru|br|au|ca|us|eu|tech|online|site|shop|cloud|page|link|live|news|tv|cc|gg|fm|sh|so|to|ly|be|it|es|nl|se|no|fi|dk|pl|cz|at|ch|ie|nz|za|mx|ar|cl|hk|sg|kr|tw|id|my|ph|th|vn|tr|il|sa|ae|pk|bd|lk|np)(?:/\S*)?)$",
+    rf"^(?:go to|navigate to|visit|browse to)\s+{_BROWSER_URL}"
+    rf"{_BROWSER_SUFFIX}$",
     re.I,
 )
 _BROWSER_OPEN_URL = re.compile(
-    r"^(?:open|visit)\s+((?:https?://)?(?:[\w-]+\.)+(?:com|org|net|io|dev|ai|co|app|xyz|me|info|edu|gov|uk|in|de|fr|jp|cn|ru|br|au|ca|us|eu|tech|online|site|shop|cloud|page|link|live|news|tv|cc|gg|fm|sh|so|to|ly|be|it|es|nl|se|no|fi|dk|pl|cz|at|ch|ie|nz|za|mx|ar|cl|hk|sg|kr|tw|id|my|ph|th|vn|tr|il|sa|ae|pk|bd|lk|np)(?:/\S*)?)$",
+    rf"^(?:open|visit)\s+{_BROWSER_URL}{_BROWSER_SUFFIX}$",
     re.I,
 )
 _BROWSER_SEARCH = re.compile(
-    r"^(?:search|look up|google)\s+(?:for\s+)?(.+?)\s+"
-    r"(?:in|on|with)\s+(?:the\s+)?(?:browser|web|internet|chrome)$",
+    rf"^(?:search|look up|google)\s+(?:for\s+)?(?P<query>.+?)"
+    rf"{_BROWSER_SUFFIX}$",
     re.I,
 )
 _BROWSER_TYPE = re.compile(
-    r"^(?:type|enter|write)\s+(.+?)\s+(?:in|into)\s+(?:the\s+)?"
-    r"(?:browser|search box|search bar|address bar|page)$",
+    rf"^(?:type|enter|write)\s+(?P<query>.+?)\s+(?:in|into)\s+(?:the\s+)?"
+    rf"(?:search box|search bar|address bar|page|(?P<browser>{_BROWSER_WORD}))$",
     re.I,
 )
 _BROWSER_CLICK = re.compile(
-    r"^(?:click|press|hit)\s+(?:on\s+)?(?:the\s+)?(.+?)\s+"
-    r"(?:in|on)\s+(?:the\s+)?(?:browser|page)$",
+    rf"^(?:click|press|hit)\s+(?:on\s+)?(?:the\s+)?(?P<target>.+?)\s+"
+    rf"(?:in|on)\s+(?:the\s+)?(?:page|(?P<browser>{_BROWSER_WORD}))$",
     re.I,
 )
 _BROWSER_SCREENSHOT = re.compile(
@@ -515,13 +554,338 @@ _BROWSER_REST_SEARCH = re.compile(
 _BROWSER_REST_TYPE = re.compile(
     r"^(?:and\s+)?(?:type|enter|write)\s+(.+)$", re.I)
 _BROWSER_REST_GO = re.compile(
-    r"^(?:and\s+)?(?:go to|navigate to|visit)\s+(.+)$", re.I)
+    r"^(?:and\s+)?(?:go to|navigate to|visit|open)\s+(.+)$", re.I)
+
+
+def _browser_prefer(name: str) -> str:
+    """Turn a spoken browser name into the name ``find_named`` understands."""
+    value = re.sub(r"\s+", " ", (name or "").strip().lower())
+    value = re.sub(r"^(?:the|my|a|an)\s+", "", value)
+    value = re.sub(r"\s+browser$", "", value).strip()
+    if value in {"", "browser", "web", "default"}:
+        return ""
+    return {"google chrome": "chrome", "microsoft edge": "edge",
+            "opera gx": "opera"}.get(value, value)
 
 _SHOT = re.compile(
     r"^(?:take|capture|grab)\s+(?:a\s+)?screenshot(?:\s+of\s+(?:the|my)\s+screen)?$|"
     r"^screenshot$",
     re.I,
 )
+
+# System controls. These are real commands, not prompts for the local model.
+_VOLUME_UP = re.compile(
+    r"^(?:(?:turn|set|make)\s+(?:the\s+)?(?:volume|sound|audio)\s+"
+    r"(?:up|louder)|(?:turn|set|make)\s+up\s+(?:the\s+)?"
+    r"(?:volume|sound|audio)|(?:increase|raise|bump|boost)\s+(?:the\s+)?"
+    r"(?:volume|sound|audio)|(?:volume|sound|audio)\s+(?:up|louder)|"
+    r"louder|turn\s+it\s+up)$", re.I)
+_VOLUME_DOWN = re.compile(
+    r"^(?:(?:turn|set|make)\s+(?:the\s+)?(?:volume|sound|audio)\s+"
+    r"(?:down|quieter)|(?:turn|set|make)\s+down\s+(?:the\s+)?"
+    r"(?:volume|sound|audio)|(?:decrease|lower|reduce|drop)\s+(?:the\s+)?"
+    r"(?:volume|sound|audio)|(?:volume|sound|audio)\s+(?:down|quieter)|"
+    r"quieter|turn\s+it\s+down)$", re.I)
+_VOLUME_SET = re.compile(
+    r"^(?:set\s+)?(?:the\s+)?(?:volume|sound|audio)\s+(?:to\s+)?"
+    r"(\d{1,3})\s*%?$", re.I)
+_MUTE_ON = re.compile(
+    r"^(?:mute(?:\s+(?:the\s+)?(?:volume|sound|audio))?|"
+    r"turn\s+(?:the\s+)?(?:volume|sound|audio)\s+off|silence\s+(?:it|the\s+audio))$",
+    re.I)
+_MUTE_OFF = re.compile(
+    r"^(?:unmute(?:\s+(?:the\s+)?(?:volume|sound|audio))?|"
+    r"turn\s+(?:the\s+)?(?:volume|sound|audio)\s+(?:back\s+)?on)$", re.I)
+_MUTE_TOGGLE = re.compile(r"^(?:toggle|switch)\s+(?:the\s+)?mute$", re.I)
+
+_BRIGHT_UP = re.compile(
+    r"^(?:(?:turn|set|make)\s+(?:the\s+)?brightness\s+up|"
+    r"(?:increase|raise|bump|boost)\s+(?:the\s+)?brightness|"
+    r"brightness\s+up|brighter)$", re.I)
+_BRIGHT_DOWN = re.compile(
+    r"^(?:(?:turn|set|make)\s+(?:the\s+)?brightness\s+down|"
+    r"(?:decrease|lower|reduce|dim)\s+(?:the\s+)?brightness|"
+    r"brightness\s+down|dimmer)$", re.I)
+_BRIGHT_SET = re.compile(
+    r"^(?:set\s+)?(?:the\s+)?brightness\s+(?:to\s+)?(\d{1,3})\s*%?$", re.I)
+
+_MEDIA_PLAY = re.compile(
+    r"^(?:play|resume)(?:\s+(?:some\s+)?(?:the\s+)?"
+    r"(?:music|media|song|track|video|playback))?$", re.I)
+_MEDIA_PAUSE = re.compile(
+    r"^(?:pause|hold)(?:\s+(?:the\s+)?(?:music|media|song|track|video|playback))?$",
+    re.I)
+_MEDIA_STOP = re.compile(
+    r"^stop(?:\s+(?:the\s+)?(?:music|media|song|track|video|playback))?$", re.I)
+_MEDIA_NEXT = re.compile(
+    r"^(?:next|skip)(?:\s+(?:the\s+)?(?:track|song|video|media))?$", re.I)
+_MEDIA_PREV = re.compile(
+    r"^(?:previous|last)(?:\s+(?:the\s+)?(?:track|song|video|media))?$", re.I)
+
+_LOCK = re.compile(
+    r"^(?:lock|lock\s+(?:the|my)\s+(?:screen|session|computer|desktop)|"
+    r"lock\s+it)$", re.I)
+_BATTERY = re.compile(
+    r"^(?:battery|battery\s+(?:status|level)|check\s+(?:the\s+)?battery|"
+    r"how\s+much\s+battery(?:\s+is\s+left)?|"
+    r"what(?:'s|\s+is)\s+(?:my\s+)?battery(?:\s+level)?)$", re.I)
+
+_WIFI_SET = re.compile(
+    r"^(?:(?:turn|switch)\s+(on|off)\s+(?:the\s+)?(?:wi-?fi|wireless)"
+    r"(?:\s+network)?|(?:enable|disable)\s+(?:the\s+)?(?:wi-?fi|wireless)|"
+    r"(?:wi-?fi|wireless)\s+(on|off))$", re.I)
+_WIFI_STATUS = re.compile(
+    r"^(?:(?:wi-?fi|wireless)\s+(?:status|state)|"
+    r"(?:am\s+i\s+on|is)\s+(?:wi-?fi|wireless)(?:\s+on)?|"
+    r"check\s+(?:the\s+)?(?:wi-?fi|wireless))$", re.I)
+_BLUETOOTH_SET = re.compile(
+    r"^(?:(?:turn|switch)\s+(on|off)\s+(?:the\s+)?bluetooth|"
+    r"(?:enable|disable)\s+(?:the\s+)?bluetooth|bluetooth\s+(on|off))$", re.I)
+_BLUETOOTH_STATUS = re.compile(
+    r"^(?:bluetooth\s+(?:status|state)|is\s+bluetooth\s+(?:on|enabled)|"
+    r"check\s+(?:the\s+)?bluetooth)$", re.I)
+
+_CLOSE_APP = re.compile(
+    r"^(?:close|quit|exit|kill)\s+(?:the\s+|my\s+)?(.+?)"
+    r"(?:\s+(?:window|app|application))?$", re.I)
+_FOCUS_APP = re.compile(
+    r"^(?:(?:focus|switch\s+to|bring)\s+(?:the\s+|my\s+)?(.+?)"
+    r"(?:\s+(?:window|app|application))?(?:\s+to\s+the\s+front)?|"
+    r"(?:raise|show)\s+(?:the\s+|my\s+)?(.+?)(?:\s+window)?)$", re.I)
+
+_UNSUPPORTED_ACTION = re.compile(
+    r"^(?:(?:please|hey|hi|hello)\s+)?"
+    r"(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?:close|quit|exit|kill|turn|set|lock|unlock|connect|disconnect|enable|"
+    r"disable|switch|focus|minimize|maximize|mute|unmute|play|pause|resume|"
+    r"next|previous|reboot|shutdown|restart|sleep|hibernate|install|uninstall|"
+    r"delete|remove|rename|move|copy|download|upload|send|schedule|remind)\b",
+    re.I,
+)
+
+
+def _volume_reply(result: dict, activity: str) -> AgentReply:
+    if not result.get("ok"):
+        return AgentReply(
+            f"I couldn't change the volume: {result.get('error') or 'unknown error'}",
+            "agent: volume failed", activity=["Volume change failed"])
+    percent = result.get("percent")
+    text = (f"Volume is now {percent}%" if percent is not None
+            else "Volume changed")
+    if result.get("muted"):
+        text += " (muted)"
+    return AgentReply(text + ".", "agent: volume", activity=[activity])
+
+
+def _system_action(text: str) -> AgentReply | None:
+    """Run real volume, media, brightness, lock, radio, and battery actions."""
+    cleaned = _strip_polite(text).strip().rstrip("?!. ")
+    from ..desktop import system as sys_tools
+
+    if _VOLUME_UP.fullmatch(cleaned):
+        return _volume_reply(sys_tools.change_volume(5), "Turned the volume up.")
+    if _VOLUME_DOWN.fullmatch(cleaned):
+        return _volume_reply(sys_tools.change_volume(-5), "Turned the volume down.")
+    match = _VOLUME_SET.fullmatch(cleaned)
+    if match:
+        result = sys_tools.set_volume(int(match.group(1)))
+        return _volume_reply(
+            result, f"Set the volume to {match.group(1)}%."
+            if result.get("ok") else "Volume change failed.")
+    if _MUTE_TOGGLE.fullmatch(cleaned):
+        return _volume_reply(sys_tools.set_mute(None), "Toggled mute.")
+    if _MUTE_ON.fullmatch(cleaned):
+        return _volume_reply(sys_tools.set_mute(True), "Muted the audio.")
+    if _MUTE_OFF.fullmatch(cleaned):
+        return _volume_reply(sys_tools.set_mute(False), "Unmuted the audio.")
+
+    if _BRIGHT_UP.fullmatch(cleaned) or _BRIGHT_DOWN.fullmatch(cleaned):
+        result = sys_tools.change_brightness(
+            10 if _BRIGHT_UP.fullmatch(cleaned) else -10)
+        if not result.get("ok"):
+            return AgentReply(
+                f"I couldn't change the brightness: {result.get('error')}",
+                "agent: brightness failed", activity=["Brightness change failed"])
+        return AgentReply(
+            f"Brightness is now {result.get('percent')}%.",
+            "agent: brightness", activity=["Changed the brightness."])
+    match = _BRIGHT_SET.fullmatch(cleaned)
+    if match:
+        result = sys_tools.set_brightness(int(match.group(1)))
+        if not result.get("ok"):
+            return AgentReply(
+                f"I couldn't set the brightness: {result.get('error')}",
+                "agent: brightness failed", activity=["Brightness change failed"])
+        return AgentReply(
+            f"Brightness is now {result.get('percent')}%.",
+            "agent: brightness", activity=["Set the brightness."])
+
+    media_action = ""
+    if _MEDIA_PLAY.fullmatch(cleaned):
+        media_action = "play"
+    elif _MEDIA_PAUSE.fullmatch(cleaned):
+        media_action = "pause"
+    elif _MEDIA_STOP.fullmatch(cleaned):
+        media_action = "stop"
+    elif _MEDIA_NEXT.fullmatch(cleaned):
+        media_action = "next"
+    elif _MEDIA_PREV.fullmatch(cleaned):
+        media_action = "previous"
+    if media_action:
+        result = sys_tools.media(media_action)
+        if not result.get("ok"):
+            return AgentReply(
+                f"I couldn't control playback: {result.get('error')}",
+                "agent: media failed", activity=["Media control failed"])
+        return AgentReply(
+            f"Playback: {result.get('status')}.",
+            "agent: media", activity=[f"Player {media_action}."])
+
+    if _LOCK.fullmatch(cleaned):
+        result = sys_tools.lock_screen()
+        if not result.get("ok"):
+            return AgentReply(
+                f"I couldn't lock the screen: {result.get('error')}",
+                "agent: lock failed", activity=["Lock failed"])
+        return AgentReply("Screen locked.", "agent: lock",
+                          activity=["Locked the screen."])
+
+    if _BATTERY.fullmatch(cleaned):
+        result = sys_tools.battery_state()
+        if not result.get("ok"):
+            return AgentReply(
+                f"I couldn't read the battery: {result.get('error')}",
+                "agent: battery failed", activity=["Battery read failed"])
+        status = result.get("status") or ""
+        text = f"Battery: {result.get('percent')}%"
+        if status:
+            text += f" ({status})"
+        return AgentReply(text + ".", "agent: battery",
+                          activity=["Read the battery."])
+
+    match = _WIFI_SET.fullmatch(cleaned)
+    if match:
+        state = (match.group(1) or match.group(2) or "").lower()
+        approval = queue_action(
+            "run_command",
+            {"cmd": f"nmcli radio wifi {state}", "cwd": str(Path.home())},
+            f"turn Wi-Fi {state}", policy.CONFIRM)
+        return AgentReply(
+            f"I can turn Wi-Fi {state}, but it needs your approval.\n\n"
+            f"`nmcli radio wifi {state}`",
+            "agent: wifi approval", activity=["Waiting for your approval…"],
+            approval=approval)
+    if _WIFI_STATUS.fullmatch(cleaned):
+        result = sys_tools.wifi_state()
+        if not result.get("ok"):
+            return AgentReply(f"I couldn't read Wi-Fi: {result.get('error')}",
+                              "agent: wifi failed", activity=["Wi-Fi read failed"])
+        return AgentReply(
+            f"Wi-Fi is {'on' if result.get('on') else 'off'}.",
+            "agent: wifi", activity=["Checked Wi-Fi."])
+
+    match = _BLUETOOTH_SET.fullmatch(cleaned)
+    if match:
+        state = (match.group(1) or match.group(2) or "").lower()
+        approval = queue_action(
+            "run_command",
+            {"cmd": f"bluetoothctl power {state}", "cwd": str(Path.home())},
+            f"turn Bluetooth {state}", policy.CONFIRM)
+        return AgentReply(
+            f"I can turn Bluetooth {state}, but it needs your approval.\n\n"
+            f"`bluetoothctl power {state}`",
+            "agent: bluetooth approval", activity=["Waiting for your approval…"],
+            approval=approval)
+    if _BLUETOOTH_STATUS.fullmatch(cleaned):
+        result = sys_tools.bluetooth_state()
+        if not result.get("ok"):
+            return AgentReply(
+                f"I couldn't read Bluetooth: {result.get('error')}",
+                "agent: bluetooth failed", activity=["Bluetooth read failed"])
+        return AgentReply(
+            f"Bluetooth is {'on' if result.get('on') else 'off'}.",
+            "agent: bluetooth", activity=["Checked Bluetooth."])
+
+    return None
+
+
+async def _window_action(text: str) -> AgentReply | None:
+    """Focus or close a real window by app name (close is approval-gated)."""
+    cleaned = _strip_polite(text).strip().rstrip("?!. ")
+    from ..desktop.control import find_windows, focus_window
+
+    match = _CLOSE_APP.fullmatch(cleaned)
+    if match:
+        target = match.group(1).strip()
+        entry, _, _ = app_tools.resolve(target)
+        if entry is None:
+            return None
+        name = entry.name
+        from ..browser import control as browser_control
+        if browser_control.has_page():
+            label = browser_control.page_label()
+            if not label or label.lower() in name.lower() \
+                    or name.lower() in label.lower() \
+                    or target.lower() in {"browser", "the browser", "web browser"}:
+                result = await browser_control.run("close")
+                if result.get("ok"):
+                    return AgentReply(
+                        f"Closed the {label or name} window I opened.",
+                        "agent: browser closed", activity=["Closed the browser."])
+        found = find_windows(app=name)
+        if not found.get("ok"):
+            return AgentReply(
+                f"I couldn't check the windows: {found.get('error')}",
+                "agent: window lookup failed")
+        if not found.get("windows"):
+            return AgentReply(f"No {name} window is open.",
+                              "agent: window missing")
+        approval = queue_action(
+            "desktop", {"action": "close_window", "app": name},
+            f"close {name}", policy.CONFIRM)
+        return AgentReply(
+            f"I can close {name}, but it needs your approval.\n\n"
+            f"{len(found['windows'])} window"
+            f"{'s' if len(found['windows']) != 1 else ''} will close.",
+            "agent: close approval", activity=["Waiting for your approval…"],
+            approval=approval)
+
+    match = _FOCUS_APP.fullmatch(cleaned)
+    if match:
+        target = (match.group(1) or match.group(2) or "").strip()
+        if not target:
+            return None
+        entry, _, _ = app_tools.resolve(target)
+        name = entry.name if entry is not None else target
+        result = focus_window(app=name)
+        if result.get("ok"):
+            return AgentReply(
+                f"Brought {result.get('title') or name} to the front.",
+                "agent: window focused", activity=["Focused the window."])
+        if result.get("supported"):
+            return AgentReply(
+                f"I couldn't bring {name} to the front: "
+                f"{result.get('error') or 'no matching window'}",
+                "agent: focus failed")
+        return None
+
+    return None
+
+
+def _unsupported_action(text: str) -> AgentReply | None:
+    """Never let the chat model claim an action the action layer did not run."""
+    cleaned = _strip_polite(text).strip()
+    if not _UNSUPPORTED_ACTION.match(cleaned):
+        return None
+    return AgentReply(
+        "I don't have a built-in action for that, and I won't pretend I did it.\n\n"
+        "If you know the command, say “run <command>” and I'll ask for approval. "
+        "I can also open apps, files, folders and sites; search in a real "
+        "browser; control volume, media and brightness; lock the screen; "
+        "focus or close windows; read and write files; and look at your screen.",
+        "agent: unsupported action",
+        activity=["No matching action."],
+    )
 
 _REPLACE_IN = re.compile(
     r"^replace\s+(.+?)\s+with\s+(.+?)\s+in\s+(?:the\s+)?(?:file\s+)?(.+)$",
@@ -1568,6 +1932,18 @@ def _shot_action(text: str) -> AgentReply | None:
     )
 
 
+def _browser_lead(result: dict) -> str:
+    """Say where the window is, not just that a launch command returned."""
+    if result.get("headless"):
+        return ""
+    focused = result.get("focused")
+    if focused is True:
+        return " and brought its window to the front"
+    if focused is False and result.get("focus_supported"):
+        return ", but I couldn't bring its window to the front"
+    return ""
+
+
 async def _browser_action(text: str, emit: Emit,
                           activity: list[str]) -> AgentReply | None:
     cleaned = _strip_polite(text)
@@ -1576,10 +1952,12 @@ async def _browser_action(text: str, emit: Emit,
     url = ""
     target = ""
     rest = ""
+    prefer = ""
 
     match = _BROWSER_OPEN.match(cleaned)
     if match:
-        rest = match.group(1).strip(" ,.-")
+        prefer = _browser_prefer(match.group("browser"))
+        rest = (match.group("rest") or "").strip(" ,.-")
         if not rest:
             action = "open"
         else:
@@ -1600,34 +1978,60 @@ async def _browser_action(text: str, emit: Emit,
         match = _BROWSER_GO.match(cleaned) or _BROWSER_OPEN_URL.match(cleaned)
         if match:
             action, url = "goto", match.group(1).strip()
+            prefer = _browser_prefer(match.groupdict().get("browser", ""))
         else:
-            match = _BROWSER_SEARCH.match(cleaned) or _BROWSER_TYPE.match(cleaned)
-            if match:
-                action, query = "type_search", match.group(1).strip()
+            # "search for X in brave" names a browser; a bare "search for X"
+            # is a chat web search and must not grab a window.
+            match = _BROWSER_SEARCH.match(cleaned)
+            if match is not None and match.groupdict().get("browser") is not None:
+                action, query = "type_search", match.group("query").strip()
+                prefer = _browser_prefer(match.group("browser"))
             else:
-                match = _BROWSER_CLICK.match(cleaned)
+                match = _BROWSER_TYPE.match(cleaned)
                 if match:
-                    action, target = "click", match.group(1).strip()
-                elif _BROWSER_SCREENSHOT.match(cleaned):
-                    action = "screenshot"
+                    action, query = "type_search", match.group("query").strip()
+                    prefer = _browser_prefer(
+                        match.groupdict().get("browser", ""))
+                else:
+                    match = _BROWSER_CLICK.match(cleaned)
+                    if match:
+                        action, target = "click", match.group("target").strip()
+                        prefer = _browser_prefer(
+                            match.groupdict().get("browser", ""))
+                    elif _BROWSER_SCREENSHOT.match(cleaned):
+                        action = "screenshot"
 
     if not action:
+        # A bare "search for X" stays a chat web search with sources. Only an
+        # explicit browser name turns it into a visible browser window.
+        return None
+    query = re.sub(r"\s+(?:online|on the web|in the web)$", "", query,
+                   flags=re.I).strip()
+    if action == "type_search" and not query:
         return None
 
+    label = prefer or "default"
     from ..browser.control import run as browser_run
     if action == "open":
-        await _say(emit, activity, "Opening your default browser…")
-        result = await browser_run("open")
+        await _say(emit, activity, f"Opening {label} browser…"
+                   if prefer else "Opening your default browser…")
+        result = await browser_run("open", prefer=prefer) if prefer \
+            else await browser_run("open")
     elif action == "goto":
-        await _say(emit, activity, f"Opening {url} in your default browser…")
-        result = await browser_run("goto", url=url)
+        await _say(emit, activity, f"Opening {url} in {label} browser…"
+                   if prefer else f"Opening {url} in your default browser…")
+        result = await browser_run("goto", url=url, prefer=prefer) if prefer \
+            else await browser_run("goto", url=url)
     elif action == "type_search":
-        await _say(emit, activity, "Opening your default browser…")
+        await _say(emit, activity, f"Opening {label} browser…"
+                   if prefer else "Opening your default browser…")
         await _say(emit, activity, f"Searching for “{query}”…")
-        result = await browser_run("type_search", query=query)
+        result = await browser_run("type_search", query=query, prefer=prefer) \
+            if prefer else await browser_run("type_search", query=query)
     elif action == "click":
         await _say(emit, activity, f"Clicking “{target}”…")
-        result = await browser_run("click", target=target)
+        result = await browser_run("click", target=target, prefer=prefer) \
+            if prefer else await browser_run("click", target=target)
     else:
         await _say(emit, activity, "Taking a browser screenshot…")
         result = await browser_run("screenshot")
@@ -1651,12 +2055,22 @@ async def _browser_action(text: str, emit: Emit,
             lines.append(f"{index}. {title}\n   {link}")
             if snippet:
                 lines.append(f"   {snippet[:180]}")
+        note = result.get("note")
         if typed:
-            lead = f"I typed “{query}” into {browser} and opened the results."
+            if result.get("headless"):
+                lead = (f"I typed “{query}” into {browser}. It is running "
+                        "headless, so there is no window to show.")
+            else:
+                lead = f"I typed “{query}” into {browser}{_browser_lead(result)}."
+                if result.get("focused") is False and result.get("focus_supported"):
+                    lead += " The results are open."
         else:
-            lead = (f"I opened the search for “{query}” in {browser}. "
+            lead = (f"I opened the search for “{query}” in {browser}"
+                    f"{_browser_lead(result)}. "
                     f"I can't type inside {browser}, so I opened the results "
                     "page directly.")
+        if note:
+            lead += f" {note}"
         if not lines:
             if result.get("readable") is False:
                 lines = [f"I can't read inside {browser}, so the results are "
@@ -1676,24 +2090,43 @@ async def _browser_action(text: str, emit: Emit,
         browser = result.get("browser") or "your browser"
         title = result.get("title") or ""
         where = f"{title} in {browser}" if title and title != browser else browser
+        note = result.get("note")
+        tail = note or ""
+        if result.get("headless"):
+            tail = (tail + " The browser is running headless, so there is no "
+                    "window to show.").strip()
         return AgentReply(
-            f"Opened {where} — {result.get('url')}",
+            f"Opened {where}{_browser_lead(result)} — {result.get('url')}"
+            + (f"\n\n{tail}" if tail else ""),
             "agent: browser page",
             image=result.get("image"),
         )
     if action == "click":
+        note = result.get("note")
         return AgentReply(
             f"Clicked it. Now on {result.get('title') or result.get('url')} — "
-            f"{result.get('url')}",
+            f"{result.get('url')}" + (f"\n\n{note}" if note else ""),
             "agent: browser click",
             image=result.get("image"),
         )
     if action == "screenshot":
         return AgentReply("Here's the browser.", "agent: browser screenshot",
                           image=result.get("image"))
+    browser = result.get("browser") or "Your browser"
+    note = result.get("note")
+    if result.get("headless"):
+        lead = (f"{browser} is open, but it is running headless, so there is "
+                "no window to show.")
+    else:
+        lead = (f"{browser} is open{_browser_lead(result)}. Tell me what to "
+                "search for or which page to open.")
+        if result.get("focused") is False and result.get("focus_supported"):
+            lead += (" The window exists but the compositor did not bring it "
+                     "to the front.")
+    if note:
+        lead += f" {note}"
     return AgentReply(
-        f"{result.get('browser') or 'Your browser'} is open. Tell me what to "
-        "search for or which page to open.",
+        lead,
         "agent: browser open",
         image=result.get("image"),
     )
@@ -1909,6 +2342,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
     if reply:
         return finalize(reply)
 
+    reply = _system_action(text)
+    if reply:
+        return finalize(reply)
+
     reply = _shot_action(text)
     if reply:
         return finalize(reply)
@@ -1923,6 +2360,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = await _browser_action(text, emit, activity)
+    if reply:
+        return finalize(reply)
+
+    reply = await _window_action(text)
     if reply:
         return finalize(reply)
 
@@ -1956,6 +2397,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = _open_action(text, profile, mem, emit, activity)
+    if reply:
+        return finalize(reply)
+
+    reply = _unsupported_action(text)
     if reply:
         return finalize(reply)
 

@@ -57,8 +57,17 @@ run echo hello
 write hello to notes.txt
 save this to a file named notes.txt
 open browser and type mitsu desktop agent
-open browser and search for Rust tutorials
+open brave and search for arch linux news
 go to github.com
+go to example.com in firefox
+turn up the volume
+set the volume to 30
+pause the music
+dim the brightness
+lock the screen
+focus brave
+close brave
+battery status
 replace hello with goodbye in notes.txt
 add "print('hi')" to hello.py
 fix the greeting in app.py
@@ -74,12 +83,22 @@ fix the greeting in app.py
   names what opened. Windows and macOS fall back to their native launchers.
 - **Browser control** opens the browser you actually use: Brave, Chrome,
   Edge, Vivaldi, Opera, or Chromium from the desktop's `https` association,
-  in a maximized real window. Mitsu clicks the search box, types the query
-  with a human delay, presses Enter, reads the results, and returns the links
-  plus a screenshot. Firefox and Safari cannot be scripted; Mitsu opens the
+  in a maximized real window. A browser you name wins over the default, so
+  "open brave and search for arch linux news" drives Brave even when another
+  browser owns `https`. Mitsu clicks the search box, types the query with a
+  human delay, presses Enter, reads the results, and returns the links plus a
+  screenshot. It then asks the compositor to bring that window to the front
+  and reports whether that worked; a window that stays off-screen is not
+  described as visible. Firefox and Safari cannot be scripted; Mitsu opens the
   page in that browser and reads it with a hidden Chromium when one is
   installed, so the answer never claims to have typed where it could not.
   Playwright uses its own profile, so your tabs and logins are untouched.
+- **System controls** change the real machine and read the result back:
+  volume up/down/set/mute, play/pause/next/previous, brightness up/down/set,
+  screen lock, battery, Wi-Fi and Bluetooth status. Turning Wi-Fi or Bluetooth
+  on or off asks for approval first. A missing tool is reported by name.
+- **Windows** can be focused or closed by app name. Closing is approval-gated,
+  and closing the browser Mitsu opened closes only that browser window.
 - **Screen awareness** captures the whole virtual desktop at native
   resolution — every monitor, no shrinking — so small text is still legible.
   "what's on my screen?" sends those pixels to the vision model and discards

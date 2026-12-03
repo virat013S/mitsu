@@ -12,12 +12,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, quote_plus, urlparse
 
-from .default import default_browser, open_default
+from .default import (default_browser, find_named, open_default,
+                      open_named)
 
 _LOCK = asyncio.Lock()
 _SESSION: "BrowserSession | None" = None
@@ -39,6 +41,60 @@ _MAC_APPS = (
 
 _LINUX_NAMES = ("chromium", "chromium-browser", "google-chrome",
                 "google-chrome-stable", "brave-browser", "microsoft-edge")
+
+_LABEL_APPS = (
+    ("brave", "brave"),
+    ("vivaldi", "vivaldi"),
+    ("opera", "opera"),
+    ("edge", "edge"),
+    ("chromium", "chromium"),
+    ("chrome", "chrome"),
+    ("firefox", "firefox"),
+)
+
+
+def _app_hint(label: str) -> str:
+    low = (label or "").lower()
+    for key, hint in _LABEL_APPS:
+        if key in low:
+            return hint
+    return ""
+
+
+def _focus_result(result: dict, label: str) -> dict:
+    """Focus the window a browser action just acted on, then record the truth.
+
+    A successful launch is not the same as a visible window: niri's scrolling
+    layout can place a new Brave window in an off-screen column. ``focused``
+    records what the compositor actually did, so the reply cannot claim the
+    window is in front when it is not.
+    """
+    if not result.get("ok"):
+        return result
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        # Tests must never move the real desktop's focus.
+        result["focused"] = None
+        result["focus_supported"] = False
+        return result
+    if result.get("headless"):
+        result["focused"] = False
+        result["focus_supported"] = True
+        return result
+    title = result.get("title") or ""
+    if not label and not title:
+        result["focused"] = None
+        result["focus_supported"] = False
+        return result
+    try:
+        from ..desktop.control import focus_window
+        focus = focus_window(app=_app_hint(label), title=title)
+    except Exception as exc:
+        focus = {"ok": False, "supported": False, "error": str(exc)}
+    result["focused"] = bool(focus.get("ok"))
+    result["focus_supported"] = bool(focus.get("supported", False))
+    if not focus.get("ok") and focus.get("supported"):
+        result["focus_error"] = focus.get("error") or "could not focus the window"
+    return result
 
 
 def find_browser() -> str:
@@ -95,15 +151,27 @@ def _user_agent() -> str:
 _chromium = find_browser
 
 
-def default_target() -> dict:
+def default_target(prefer: str = "") -> dict:
     """Which browser an action should show, and whether Mitsu can drive it.
 
-    ``source`` is ``default`` when this came from the desktop's https
-    association, ``override`` for ``MITSU_BROWSER``, and ``fallback`` when no
-    default could be read. Only Chromium-family browsers expose the
-    DevTools protocol Playwright needs; Firefox and Safari are opened through
-    the OS instead of being silently replaced.
+    ``prefer`` names a specific browser ("brave", "firefox", "edge", ...).
+    ``source`` is ``named`` for that case, ``default`` when this came from the
+    desktop's https association, ``override`` for ``MITSU_BROWSER``, and
+    ``fallback`` when no default could be read. Only Chromium-family browsers
+    expose the DevTools protocol Playwright needs; Firefox and Safari are
+    opened through the OS instead of being silently replaced.
     """
+    requested = re.sub(r"\s+", " ", (prefer or "").strip().lower())
+    if requested and requested not in {"browser", "web browser", "default",
+                                       "default browser", "web"}:
+        found = find_named(requested)
+        if not found:
+            return {"exe": "", "name": requested.title(),
+                    "drivable": False, "source": "missing"}
+        return {"exe": found["exe"], "name": found["name"],
+                "drivable": bool(found.get("chromium") and found.get("exe")),
+                "note": found.get("note", ""), "source": "named"}
+
     override = os.environ.get("MITSU_BROWSER", "").strip()
     if override:
         exe = shutil.which(override) or override
@@ -156,8 +224,21 @@ class BrowserSession:
         self._context = None
         self._page = None
         self._label = ""
+        self._prefer = ""
         self._headless = os.environ.get("MITSU_BROWSER_HEADLESS", "").lower() in {
             "1", "true", "yes", "on"}
+
+    def has_page(self) -> bool:
+        return self._page is not None and not self._page.is_closed()
+
+    async def configure(self, prefer: str) -> None:
+        """Switch to a named browser, closing the old session if needed."""
+        want = (prefer or "").strip().lower()
+        if want == self._prefer:
+            return
+        if self._page is not None or self._browser is not None:
+            await self.close()
+        self._prefer = want
 
     async def _ensure(self):
         if self._page is not None and not self._page.is_closed():
@@ -171,7 +252,7 @@ class BrowserSession:
         if self._pw is None:
             self._pw = await async_playwright().start()
         if self._browser is None or not self._browser.is_connected():
-            target = default_target()
+            target = default_target(self._prefer)
             executable = target["exe"] if target["drivable"] else find_browser()
             self._label = (target["name"] if target["drivable"]
                            else Path(executable).name if executable else "Chromium")
@@ -310,6 +391,7 @@ class BrowserSession:
             "title": await page.title(),
             "query": query,
             "browser": self._label,
+            "headless": self._label.startswith("headless"),
             "typed": True,
             "results": results,
             "text": body[:12_000],
@@ -324,6 +406,7 @@ class BrowserSession:
             "url": page.url,
             "title": await page.title(),
             "browser": self._label,
+            "headless": self._label.startswith("headless"),
             "text": body[:12_000],
             "image": "data:image/png;base64," + base64.b64encode(shot).decode(),
         }
@@ -383,7 +466,8 @@ async def _read_headless(url: str) -> dict:
         return {}
 
 
-async def _default_only(action: str, *, query: str = "", url: str = "") -> dict:
+async def _default_only(action: str, *, query: str = "", url: str = "",
+                        prefer: str = "") -> dict:
     """Show the page in the user's own browser and read it separately.
 
     Firefox and Safari cannot be driven, but the user still asked to see their
@@ -391,7 +475,7 @@ async def _default_only(action: str, *, query: str = "", url: str = "") -> dict:
     from a hidden Chromium when one exists. ``readable`` says whether that
     second half worked, so the reply never pretends to have read the window.
     """
-    target = default_target()
+    target = default_target(prefer) if prefer else default_target()
     name = target["name"]
     if action == "open":
         page_url = "https://www.bing.com/"
@@ -400,7 +484,10 @@ async def _default_only(action: str, *, query: str = "", url: str = "") -> dict:
     else:
         page_url = _normalise_url(url)
 
-    opened = open_default(page_url)
+    if prefer and target.get("source") == "named":
+        opened = open_named(prefer, page_url)
+    else:
+        opened = open_default(page_url)
     if not opened.get("ok"):
         return {"ok": False,
                 "error": opened.get("error") or f"could not open {name}"}
@@ -427,22 +514,51 @@ def get_session() -> BrowserSession:
     return _SESSION
 
 
-async def run(action: str, **kwargs) -> dict:
-    """Run one browser action under a lock so two turns cannot fight."""
+def has_page() -> bool:
+    """True when Mitsu has a visible browser window it can close."""
+    return _SESSION is not None and _SESSION.has_page()
+
+
+def page_label() -> str:
+    """The browser name of the page Mitsu currently has open, if any."""
+    return _SESSION._label if _SESSION is not None and _SESSION.has_page() else ""
+
+
+async def run(action: str, prefer: str = "", **kwargs) -> dict:
+    """Run one browser action under a lock so two turns cannot fight.
+
+    ``prefer`` names a browser the user asked for ("brave", "firefox", ...).
+    It is resolved fresh each turn, so a spoken browser name is honored even
+    when it is not the desktop default.
+    """
     session = get_session()
     async with _LOCK:
         try:
+            if action == "close":
+                return await session.close()
+            await session.configure(prefer)
+            target = default_target(prefer) if prefer else default_target()
+            if target.get("source") == "missing":
+                return {"ok": False,
+                        "error": f"{target['name']} is not installed."}
             if action in {"open", "goto", "search", "type_search"}:
-                target = default_target()
                 if not target["drivable"]:
-                    # The default browser is Firefox or Safari. Show the page
-                    # in that real window; quote it from a hidden Chromium.
-                    return await _default_only(
-                        action, query=kwargs.get("query", ""),
-                        url=kwargs.get("url", ""))
+                    # Firefox or Safari: show the page in that real window;
+                    # quote it from a hidden Chromium when one exists.
+                    if prefer:
+                        result = await _default_only(
+                            action, query=kwargs.get("query", ""),
+                            url=kwargs.get("url", ""), prefer=prefer)
+                    else:
+                        result = await _default_only(
+                            action, query=kwargs.get("query", ""),
+                            url=kwargs.get("url", ""))
+                    if target.get("note"):
+                        result["note"] = target["note"]
+                    return _focus_result(
+                        result, result.get("browser") or target["name"])
             if action in {"click", "screenshot", "text"}:
-                target = default_target()
-                if not target["drivable"] and _SESSION is None:
+                if not target["drivable"] and not session.has_page():
                     return {
                         "ok": False,
                         "error": f"{target['name']} cannot be driven directly. "
@@ -450,21 +566,24 @@ async def run(action: str, **kwargs) -> dict:
                                  "there and read it separately.",
                     }
             if action == "open":
-                return await session.open(kwargs.get("url", ""))
-            if action == "goto":
-                return await session.goto(kwargs.get("url", ""))
-            if action == "search":
-                return await session.search(kwargs.get("query", ""))
-            if action == "type_search":
-                return await session.type_search(kwargs.get("query", ""))
-            if action == "click":
-                return await session.click(kwargs.get("target", ""))
-            if action == "screenshot":
-                return await session.screenshot()
-            if action == "text":
-                return await session.text()
-            if action == "close":
-                return await session.close()
-            return {"ok": False, "error": f"unknown browser action {action!r}"}
+                result = await session.open(kwargs.get("url", ""))
+            elif action == "goto":
+                result = await session.goto(kwargs.get("url", ""))
+            elif action == "search":
+                result = await session.search(kwargs.get("query", ""))
+            elif action == "type_search":
+                result = await session.type_search(kwargs.get("query", ""))
+            elif action == "click":
+                result = await session.click(kwargs.get("target", ""))
+            elif action == "screenshot":
+                result = await session.screenshot()
+            elif action == "text":
+                result = await session.text()
+            else:
+                return {"ok": False, "error": f"unknown browser action {action!r}"}
+            if target.get("note"):
+                result["note"] = target["note"]
+            return _focus_result(
+                result, result.get("browser") or target["name"])
         except Exception as exc:
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
