@@ -187,10 +187,12 @@ class BrowserSession:
                 # falling back to a headless one, and say what is missing if
                 # neither works.
                 kwargs.pop("executable_path", None)
+                self._label = "Chromium"
                 try:
                     self._browser = await self._pw.chromium.launch(**kwargs)
                 except Exception:
                     kwargs["headless"] = True
+                    self._label = "headless Chromium"
                     try:
                         self._browser = await self._pw.chromium.launch(**kwargs)
                     except Exception as exc:
