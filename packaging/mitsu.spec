@@ -4,6 +4,7 @@
 # data files, not importable modules, so they are added explicitly. Voice
 # models stay in the user data directory and are downloaded by the setup
 # screen; they are not part of the build.
+import sys
 import tomllib
 from pathlib import Path
 
@@ -16,6 +17,7 @@ VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["versi
 datas = [
     (str(ROOT / "ui"), "ui"),
     (str(ROOT / "mitsu" / "skills"), "mitsu/skills"),
+    (str(ROOT / "mitsu" / "assets"), "mitsu/assets"),
 ]
 binaries = []
 hiddenimports = collect_submodules("mitsu")
@@ -90,6 +92,8 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=(str(ROOT / "mitsu" / "assets" / "mitsu.ico")
+          if sys.platform == "win32" else None),
 )
 
 coll = COLLECT(
@@ -105,7 +109,8 @@ if __import__("sys").platform == "darwin":
     app = BUNDLE(
         coll,
         name="Mitsu.app",
-        icon=None,
+        icon=(str(ROOT / "mitsu" / "assets" / "mitsu.icns")
+              if sys.platform == "darwin" else None),
         bundle_identifier="com.mitsu.app",
         info_plist={
             "CFBundleDisplayName": "Mitsu",

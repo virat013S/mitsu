@@ -231,7 +231,9 @@
   <div class="card big">
     <h3>Add an API key</h3>
     <p id="key-why" class="meta"></p>
-    <label>Provider <select id="key-prov"></select></label>
+    <label for="key-prov-btn">Provider</label>
+    <div class="dd"><button id="key-prov-btn" class="dd-btn">…</button><div id="key-prov-list" class="dd-list hidden"></div></div>
+    <select id="key-prov" class="hidden"></select>
     <input id="key-in" type="password" placeholder="Paste the key (saved in the OS keychain)"/>
     <div class="row2"><button id="key-ok">Save key</button><button id="key-no">Close</button></div>
   </div>

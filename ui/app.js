@@ -324,7 +324,7 @@ function ddFill(id, items) {
   ddPaint(id);
 }
 document.addEventListener('click', () => document.querySelectorAll('.dd-list').forEach(l => l.classList.add('hidden')));
-ddBuild('provider'); ddBuild('model'); ddBuild('svoice');
+ddBuild('provider'); ddBuild('model'); ddBuild('svoice'); ddBuild('key-prov');
 async function refreshModels() {
   const p = $('provider').value;
   if (p === 'auto') {
@@ -379,8 +379,10 @@ function keyableProviders() {
 }
 function openKeyModal() {
   const offP = keyableProviders();
-  $('key-prov').innerHTML = offP
-    .map(p => `<option value="${p.name}">${p.name}</option>`).join('');
+  // A native <select> popup is drawn by the OS: it ignores the dark theme
+  // (white text on a light popup) and cannot animate. Reuse the themed,
+  // animated dropdown used by the other pickers.
+  ddFill('key-prov', offP.map(p => ({ v: p.name, label: p.name })));
   $('key-why').textContent = 'Add an API key to enable a provider. No key → stay on local Ollama or keyless Pollinations.';
   $('keymodal').classList.remove('hidden');
 }

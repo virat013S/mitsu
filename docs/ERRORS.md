@@ -56,6 +56,7 @@ here with the fix.
 | The Skills panel only shows `notes` and `sysinfo` | Mitsu only scanned its own `mitsu/skills` folder | It now reads `~/.config/opencode/skills` (255 skills here), `~/.config/mitsu/skills`, and `MITSU_SKILLS_DIRS`, with `SKILL.md` support. The panel has search and per-skill toggles |
 | A security skill is injected into an ordinary sentence | Matching ran on descriptions, so words like "open", "bug", or "search" matched unrelated skills | Auto-loading is limited to general document/writing/dev skills and requires a real name or alias match. Every other skill is available by name: `use the <name> skill` |
 | Loading a skill overflows a local model | All 255 skill bodies were considered for the prompt | Only the matching skill (or the one explicitly named) is loaded, capped to 2,600 characters for local models and 5,000 for hosted ones |
+| The “Add an API key” provider menu is white-on-white and does not animate | It used a native `<select>`, whose popup is drawn by the OS and ignores the dark theme | It now uses the same themed, animated dropdown as the Settings pickers. Text is visible and the list pops in |
 | `(no audio player found)` | No `paplay`, `ffplay`, or similar player is available for server TTS | Install `pipewire-audio` or `ffmpeg` |
 
 ## Desktop, security, and tasks
@@ -65,6 +66,7 @@ here with the fix.
 | `super user locked - unlock first (/su unlock)` | The unlock window expired | `/su unlock <pass phrase>`. The window is 1-30 minutes |
 | `blocked: destructive pattern (see su.log)` | The command matched the blocklist (`rm -rf /`, `mkfs`, pipe-to-shell, and similar) | Run it yourself in a terminal. Mitsu will not automate it |
 | `/api/desktop/shot` returns 500 | A permission error escaped the endpoint in an early build | It now returns 403 with the approval message. Pull the current code |
+| Mitsu shows a generic blue diamond in the application menu | The `.desktop` entry had no `Icon=` and no theme icon was installed | v1.0.13 installs the Mitsu icon into `~/.local/share/icons/hicolor` and writes `Icon=mitsu`. Re-run `mitsu autostart` after upgrading |
 | The screen request says the model cannot read images | The current model is text-only | Pull a vision-capable model (`ollama pull <vision-model>`), or switch to a provider with image support |
 | A task stays in `running` after the app restarts | The old process owned the task | Restart the task from the Activity panel. Task state is not resumed across process restarts |
 

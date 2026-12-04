@@ -81,6 +81,36 @@ def _frozen_multiprocessing() -> None:
         pass
 
 
+def _install_icon(home=None) -> str:
+    """Copy the Mitsu icon into the user's hicolor theme.
+
+    A .desktop entry without Icon= falls back to a generic blue diamond in
+    app launchers. The icon ships with the package, so installs and upgrades
+    repair the entry without a separate theme package.
+    """
+    import pathlib
+    import subprocess
+    base = ((pathlib.Path(home) if home else pathlib.Path.home())
+            / ".local" / "share" / "icons" / "hicolor")
+    assets = pathlib.Path(__file__).resolve().parent / "assets"
+    try:
+        for png in (assets / "icons").glob("mitsu-*.png"):
+            size = png.stem.rsplit("-", 1)[-1]
+            target = base / f"{size}x{size}" / "apps" / "mitsu.png"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(png.read_bytes())
+        svg = assets / "mitsu.svg"
+        if svg.exists():
+            target = base / "scalable" / "apps" / "mitsu.svg"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(svg.read_bytes())
+        subprocess.run(["gtk-update-icon-cache", "-f", "-t", str(base)],
+                       capture_output=True, timeout=10)
+    except Exception:
+        pass
+    return "mitsu"
+
+
 def main(argv: list[str] | None = None) -> None:
     import os
     _frozen_multiprocessing()
@@ -167,12 +197,16 @@ def main(argv: list[str] | None = None) -> None:
                 # Start Menu shortcut
                 smenu = (pathlib.Path(os.environ.get("APPDATA", "")) / "Microsoft"
                          / "Windows" / "Start Menu" / "Programs" / "Mitsu.lnk")
+                icon = pathlib.Path(__file__).resolve().parent / "assets" / "mitsu.ico"
+                icon_line = f"$l.IconLocation='{icon}';" if icon.exists() else ""
                 try:
                     from subprocess import run as _run
                     _run(["powershell", "-NoProfile", "-Command",
-                          f"$s=(New-Object -ComObject WScript.Shell);"
-                          f"$s.CreateShortcut('{smenu}').TargetPath='{target}';"
-                          f"$s.CreateShortcut('{smenu}').Save()"],
+                          "$s=(New-Object -ComObject WScript.Shell);"
+                          f"$l=$s.CreateShortcut('{smenu}');"
+                          f"$l.TargetPath='{target}';"
+                          f"{icon_line}"
+                          "$l.Save()"],
                          capture_output=True, timeout=20)
                 except Exception:
                     pass
@@ -209,16 +243,19 @@ def main(argv: list[str] | None = None) -> None:
             exe = shutil.which("mitsu") or "mitsu"
         except Exception:
             exe = "mitsu"
+        icon = _install_icon()
         desk = pathlib.Path("~/.config/autostart/mitsu.desktop").expanduser()
         desk.parent.mkdir(parents=True, exist_ok=True)
         desk.write_text(
             "[Desktop Entry]\nType=Application\nName=Mitsu\n"
+            f"Icon={icon}\n"
             f"Exec={exe}\n"
             "Terminal=false\nX-GNOME-Autostart-enabled=true\n")
         apps = pathlib.Path("~/.local/share/applications/mitsu.desktop").expanduser()
         apps.parent.mkdir(parents=True, exist_ok=True)
         apps.write_text(
             "[Desktop Entry]\nType=Application\nName=Mitsu\n"
+            f"Icon={icon}\n"
             "Comment=Desktop AI companion\n"
             "Categories=Utility;Development;Network;\n"
             f"Exec={exe}\n"

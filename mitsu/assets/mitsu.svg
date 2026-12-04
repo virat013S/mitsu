@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="44%" r="58%">
+      <stop offset="0" stop-color="#4c9aff" stop-opacity=".30"/>
+      <stop offset=".55" stop-color="#4c9aff" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#4c9aff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9dcdff"/>
+      <stop offset=".48" stop-color="#4c9aff"/>
+      <stop offset="1" stop-color="#2f6fd0"/>
+    </linearGradient>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="11"/>
+    </filter>
+  </defs>
+
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#0b0c0e"/>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#glow)"/>
+  <rect x="23" y="23" width="466" height="466" rx="105" fill="none"
+        stroke="#262a31" stroke-width="4"/>
+
+  <circle cx="256" cy="256" r="166" fill="none" stroke="#4c9aff"
+          stroke-opacity=".14" stroke-width="18"/>
+  <circle cx="256" cy="256" r="166" fill="none" stroke="url(#ring)"
+          stroke-width="14" stroke-linecap="round"
+          stroke-dasharray="790 253" transform="rotate(-96 256 256)"/>
+
+  <circle cx="256" cy="256" r="126" fill="none" stroke="#7db9ff"
+          stroke-opacity=".55" stroke-width="7" stroke-linecap="round"
+          stroke-dasharray="560 232" transform="rotate(122 256 256)"/>
+
+  <circle cx="256" cy="256" r="92" fill="none" stroke="#4c9aff"
+          stroke-opacity=".32" stroke-width="4"/>
+
+  <path d="M176 312V204l80 78 80-78v108" fill="none" stroke="#4c9aff"
+        stroke-opacity=".55" stroke-width="36" stroke-linecap="round"
+        stroke-linejoin="round" filter="url(#soft)"/>
+  <path d="M176 312V204l80 78 80-78v108" fill="none" stroke="#e7e7ea"
+        stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
