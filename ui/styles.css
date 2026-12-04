@@ -156,6 +156,9 @@ option{background:var(--panel);color:var(--fg)}
 }
 .dd-list div{padding:8px 10px;border-radius:5px;cursor:pointer;font-size:13px}
 .dd-list div:hover{background:var(--accent);color:#141414}
+/* The key dialog is short and scroll-clipped; let its list expand in flow
+   instead of being cut off by the card's overflow. */
+#keymodal .dd-list{position:static;margin-top:6px;max-height:280px}
 
 /* ---------- chat ---------- */
 .chat{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}

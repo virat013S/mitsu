@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mitsu"
-version = "1.0.13"
+version = "1.0.14"
 description = "Mitsu - a desktop AI companion with local voice, Ollama support, and pluggable providers"
 requires-python = ">=3.11"
 dependencies = [
