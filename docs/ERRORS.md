@@ -50,6 +50,12 @@ here with the fix.
 | `zen: free-tier keys only work inside OpenCode itself` | Zen free keys are locked to OpenCode's own client | Use a funded Zen key, or use another provider |
 | `openrouter: rate-limited (free models throttle)` | Free OpenRouter models have per-minute limits | Mitsu fails over to the next free model; the route line names it |
 | A hosted provider works in another app but not here | The key is scoped to a different API or the account has no credit | Check the provider dashboard, then paste a key with access to the chat API |
+| A correct Gemini/OpenAI key still returns 404 on every chat | The saved model came from another provider (`lfm3-omni:latest` under Gemini), or the picker chose Gemini's `models/...`-prefixed TTS entry | Mitsu now strips the `models/` prefix, filters non-chat models, replaces foreign/retired ids with a provider-safe model, probes catalog alternatives, and fails over on a 404. The route line names the model actually used |
+| The Gemini picker starts with a text-to-speech or image model | The live `/models` feed lists audio/image/embedding models first | The picker puts a verified chat catalog first and hides non-chat Gemini models. The probe records the model that actually answered |
+| Switching provider keeps the previous provider's model | The key dialog saved whatever model was selected in the old dropdown | The dialog now sends an empty model, lets the server resolve a provider-safe one, and saves what the new picker shows. Choosing a model explicitly now persists it |
+| The Skills panel only shows `notes` and `sysinfo` | Mitsu only scanned its own `mitsu/skills` folder | It now reads `~/.config/opencode/skills` (255 skills here), `~/.config/mitsu/skills`, and `MITSU_SKILLS_DIRS`, with `SKILL.md` support. The panel has search and per-skill toggles |
+| A security skill is injected into an ordinary sentence | Matching ran on descriptions, so words like "open", "bug", or "search" matched unrelated skills | Auto-loading is limited to general document/writing/dev skills and requires a real name or alias match. Every other skill is available by name: `use the <name> skill` |
+| Loading a skill overflows a local model | All 255 skill bodies were considered for the prompt | Only the matching skill (or the one explicitly named) is loaded, capped to 2,600 characters for local models and 5,000 for hosted ones |
 | `(no audio player found)` | No `paplay`, `ffplay`, or similar player is available for server TTS | Install `pipewire-audio` or `ffmpeg` |
 
 ## Desktop, security, and tasks

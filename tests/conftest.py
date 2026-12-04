@@ -12,3 +12,6 @@ from pathlib import Path
 _TMP = Path(tempfile.mkdtemp(prefix="mitsu-tests-"))
 os.environ["MITSU_DATA_DIR"] = str(_TMP)
 os.environ["MITSU_NO_NOTIFY"] = "1"
+# Do not discover the developer's real ~/.config/opencode/skills during
+# tests; individual tests point this at their own temp folder.
+os.environ["MITSU_SKILLS_DIRS"] = str(_TMP / "no-skills")

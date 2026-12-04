@@ -19,7 +19,7 @@ DEFAULTS = {
     "ollama": {"kind": "ollama", "base_url": "", "default_model": ""},
     "openai": {"kind": "openai", "default_model": "gpt-4o-mini"},
     "openrouter": {"kind": "openrouter", "default_model": "google/gemma-4-26b-a4b-it:free"},
-    "gemini": {"kind": "gemini", "default_model": ""},
+    "gemini": {"kind": "gemini", "default_model": "gemini-2.5-flash"},
     "anthropic": {"kind": "anthropic", "default_model": ""},
     "zen": {"kind": "zen", "default_model": "big-pickle"},
     "go": {"kind": "go", "default_model": "kimi-k2.7-code"},
@@ -29,6 +29,9 @@ DEFAULTS = {
 
 
 _SMART_CACHE: dict = {"provider": "", "model": "", "ts": 0.0}
+# Provider -> model that answered a real probe. Lets a correct API key work
+# even when the saved model came from another provider or was retired.
+_VERIFIED_MODEL: dict = {}
 _SMART_TTL = 15.0
 _OLLAMA_BOOT = {"tried": False, "ok": False}
 
@@ -126,6 +129,126 @@ def _pick_installed_model(models: list[str]) -> str:
     if non_qwen:
         usable = non_qwen
     return usable[0] if usable else ""
+
+
+# Models that are real chat IDs for a cloud provider. A saved model from a
+# different provider (an Ollama tag such as "lfm3-omni:latest") used to be
+# posted to Gemini/OpenAI verbatim, which returns 404 even with a valid key.
+_KIND_PREFIXES = {
+    "gemini": ("gemini", "gemma"),
+    "anthropic": ("claude",),
+    "openai": ("gpt", "o1", "o3", "o4", "chatgpt"),
+}
+
+
+def _kind_for(name: str) -> str:
+    cfg = configured_providers().get(name, {})
+    return cfg.get("kind", name)
+
+
+def _strip_model_prefix(name: str, model: str) -> str:
+    m = (model or "").strip()
+    # Gemini's OpenAI-compatible /models endpoint returns "models/<id>",
+    # but /chat/completions wants the bare id.
+    if _kind_for(name) == "gemini" and m.startswith("models/"):
+        m = m[7:]
+    return m
+
+
+def _model_ok(kind: str, model: str) -> bool:
+    """Cheap sanity check — not a live validation."""
+    m = (model or "").strip()
+    if not m or m == "auto":
+        return False
+    if kind in ("ollama", "custom", "pollinations"):
+        return True
+    if kind in ("zen", "go"):
+        # Bare IDs plus an occasional legacy vendor prefix.
+        return not (":" in m and not m.endswith(":free") and "/" not in m)
+    if kind == "openrouter":
+        return "/" in m or m.endswith(":free")
+    prefixes = _KIND_PREFIXES.get(kind)
+    if not prefixes:
+        return True
+    low = m.lower()
+    return any(low.startswith(p) for p in prefixes)
+
+
+def _default_model(name: str) -> str:
+    kind = _kind_for(name)
+    verified = _VERIFIED_MODEL.get(name, "")
+    if verified and _model_ok(kind, verified):
+        return verified
+    from .builtin import catalog
+    configured = (DEFAULTS.get(kind) or {}).get("default_model", "")
+    if configured and _model_ok(kind, configured):
+        return configured
+    for m in catalog(kind):
+        if _model_ok(kind, m.id):
+            return m.id
+    return ""
+
+
+def resolve_model(provider: str, model: str) -> str:
+    """Return a model that can actually be sent to this provider.
+
+    Explicit valid picks are preserved. Empty, "auto", foreign tags
+    ("*:latest" on a cloud provider), retired IDs and Gemini's
+    "models/<id>" form are normalized instead of failing with 404.
+    """
+    name = (provider or "").strip()
+    if not name or name == "auto":
+        return (model or "").strip()
+    kind = _kind_for(name)
+    if kind == "ollama":
+        m = (model or "").strip()
+        if m and m != "auto":
+            return m
+        return _pick_installed_model(_ollama_models()) or _default_model(name)
+    if kind == "custom":
+        return _strip_model_prefix(name, model) or ""
+    m = _strip_model_prefix(name, model)
+    if _model_ok(kind, m):
+        return m
+    fixed = _default_model(name)
+    if fixed:
+        return fixed
+    from .builtin import catalog
+    for alt in catalog(kind):
+        if _model_ok(kind, alt.id):
+            return alt.id
+    return m
+
+
+def verified_model(provider: str) -> str:
+    return _VERIFIED_MODEL.get(provider, "")
+
+
+def alternate_models(name: str, current: str) -> list[str]:
+    """Models worth trying after a 404/model-not-found response."""
+    from .builtin import catalog
+    kind = _kind_for(name)
+    ordered = [_VERIFIED_MODEL.get(name, ""),
+               _default_model(name),
+               *[m.id for m in catalog(kind)]]
+    out = []
+    for m in ordered:
+        if m and m != current and m not in out and _model_ok(kind, m):
+            out.append(m)
+    return out[:4]
+
+
+def _model_candidates(name: str, cfg: dict) -> list[str]:
+    kind = cfg.get("kind", name)
+    saved = _strip_model_prefix(name, cfg.get("default_model", ""))
+    ordered = [_VERIFIED_MODEL.get(name, ""), saved, _default_model(name)]
+    from .builtin import catalog
+    ordered += [m.id for m in catalog(kind)]
+    out = []
+    for m in ordered:
+        if m and m not in out and _model_ok(kind, m):
+            out.append(m)
+    return out
 
 
 def resolve_auto(provider: str | None, model: str | None, text: str = "",
@@ -250,19 +373,29 @@ async def _probe_one(name: str, cfg: dict) -> bool | None:
     if kind not in ("zen", "go") and cfg.get("kind", name) != "custom" \
             and not load_key(name):
         return False  # nothing to talk through
-    try:
-        p = get_provider(name)
-        model = cfg.get("default_model") or "gpt-4o-mini"
-        await _a.wait_for(p.chat([ChatMessage(role="user", content="ping")],
-                                 model), timeout=20)
-        return True  # alive (even throttled = valid key)
-    except Exception as e:
-        s = str(e).lower()
-        if any(t in s for t in _PROBE_AUTH_SIGNS):
-            return False
-        if "rate-limit" in s or "429" in s:
-            return True
-        return None
+    p = get_provider(name)
+    last_error = ""
+    # Try the saved model first, then real catalog models. A valid key plus a
+    # stale/foreign model used to look "usable" but fail on every chat.
+    for model in _model_candidates(name, cfg)[:3]:
+        try:
+            await _a.wait_for(p.chat([ChatMessage(role="user", content="ping")],
+                                     model), timeout=10)
+            _VERIFIED_MODEL[name] = model
+            return True  # alive (even throttled = valid key)
+        except Exception as e:
+            last_error = str(e)
+            s = last_error.lower()
+            if any(t in s for t in _PROBE_AUTH_SIGNS):
+                _VERIFIED_MODEL.pop(name, None)
+                return False
+            if "rate-limit" in s or "429" in s:
+                _VERIFIED_MODEL[name] = model
+                return True
+            # 404 / retired model / wrong model id → try the next one.
+    # The key may still be fine; don't hide a provider on a model-specific
+    # failure. Chat will retry the catalog before giving up.
+    return None
 
 
 async def usable_providers() -> list[dict]:
@@ -288,6 +421,10 @@ async def usable_providers() -> list[dict]:
         else:
             _PROBE_CACHE[name] = res
             row["usable"] = res
+            verified = _VERIFIED_MODEL.get(name, "")
+            if verified:
+                row["verified_model"] = verified
+                row["default_model"] = verified
     return out
 
 
@@ -304,10 +441,19 @@ def list_configured() -> list[dict]:
     for name, cfg in configured_providers().items():
         from .secrets import has_key
         kind = cfg.get("kind", name)
+        saved = cfg.get("default_model", "")
+        # Never show a model that cannot be sent to this provider. The UI
+        # picks this value, so a foreign "lfm3-omni:latest" must become a
+        # real Gemini/Anthropic/OpenAI id here.
+        model = saved
+        if kind not in ("ollama", "custom"):
+            model = resolve_model(name, saved) if saved else _default_model(name)
         out.append({
             "name": name, "kind": kind,
             "base_url": cfg.get("base_url", ""),
-            "default_model": cfg.get("default_model", ""),
+            "default_model": model,
+            "model_fixed": bool(saved and model and saved != model),
+            "verified_model": _VERIFIED_MODEL.get(name, ""),
             "has_key": True if kind in ("ollama", "pollinations") else has_key(name),
             # local brains never ask for a key — they get a "start it" action
             "local": kind == "ollama",

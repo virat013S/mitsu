@@ -439,15 +439,20 @@ $('key-ok').onclick = async () => {
   if (p && k) {
     await fetch('/api/providers', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: p.name, kind: p.kind, api_key: k, default_model: p.default_model || $('model').value })
+      body: JSON.stringify({ name: p.name, kind: p.kind, api_key: k, default_model: p.default_model || '' })
     });
     providers = await (await fetch('/api/providers?probe=1')).json();
     fillProviderDD();
     $('provider').value = p.name; ddPaint('provider');
     await refreshModels();
-    if (p.default_model) { $('model').value = p.default_model; ddPaint('model'); }
+    // The server returns a provider-safe model. Use what the picker now
+    // shows instead of echoing the model from the previous provider.
+    if (p.default_model && [...$('model').options].some(o => o.value === p.default_model)) {
+      $('model').value = p.default_model; ddPaint('model');
+    }
     profile.provider_mode = 'manual';
-    profile.default_provider = p.name; profile.default_model = p.default_model || '';
+    profile.default_provider = p.name;
+    profile.default_model = $('model').value || p.default_model || '';
     await fetch('/api/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(profile) });
     addMsg('MITSU', `Key saved — ${p.name} is in the picker if it answers (probed live).`);
   }
@@ -461,7 +466,17 @@ $('key-no').onclick = () => {
   }
   $('keymodal').classList.add('hidden');
 };
-$('model').onchange = () => $('pmodel').textContent = $('provider').value + ' / ' + $('model').value;
+$('model').onchange = async () => {
+  $('pmodel').textContent = $('provider').value + ' / ' + $('model').value;
+  // Persist an explicit model pick so a reload does not fall back to an
+  // old provider's model.
+  if ($('provider').value !== 'auto' && $('model').value) {
+    profile.provider_mode = 'manual';
+    profile.default_provider = $('provider').value;
+    profile.default_model = $('model').value;
+    await fetch('/api/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(profile) });
+  }
+};
 function connect() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
   ws.onopen = () => {
@@ -595,6 +610,15 @@ async function slash(t) {
     case 'work': case 'code':
       if (arg) sendChat('opencode ' + arg); else say('Usage: /work <task> — OpenCode does the task in your workspace.');
       break;
+    case 'skills':
+      sendChat('list skills');
+      break;
+    case 'skill': {
+      if (!arg) { say('Usage: /skill <name> <task> — loads one of the OpenCode/Mitsu skills.'); break; }
+      const [name, ...more] = arg.split(/\s+/);
+      sendChat(`use the ${name} skill ${more.join(' ')}`.trim());
+      break;
+    }
     case 'build':
       if (arg) { $('bgoal').value = arg; $('bgo').click(); } else say('Usage: /build <goal>');
       break;
@@ -992,22 +1016,34 @@ $('aadd').onclick = async () => {
     body: JSON.stringify(body) });
   loadAuto();
 };
-async function loadSkills() {
-  const r = await (await fetch('/api/skills')).json();
+let allSkills = [];
+function paintSkills() {
+  const q = ($('skq').value || '').trim().toLowerCase();
+  const list = allSkills.filter(s => !q ||
+    (s.name + ' ' + (s.summary || s.description || '')).toLowerCase().includes(q));
+  $('skcount').textContent = `· ${allSkills.length} loaded (${allSkills.filter(s => s.source === 'opencode').length} from OpenCode)`;
   $('sklist').innerHTML = '';
-  r.forEach(s => {
+  list.forEach(s => {
     const l = document.createElement('label'); l.className = 'chk';
     const c = document.createElement('input'); c.type = 'checkbox'; c.checked = s.enabled;
-    c.onchange = e => fetch('/api/skills/' + s.name, {
+    c.onchange = e => fetch('/api/skills/' + encodeURIComponent(s.name), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled: e.target.checked })
     });
     const sp = document.createElement('span');
-    sp.textContent = ` ${s.name} — ${s.description}`;
+    const tag = s.source === 'opencode' ? ' · OpenCode' : (s.source === 'user' ? ' · yours' : ' · built-in');
+    sp.textContent = ` ${s.name} — ${s.summary || s.description || ''}${tag}`;
     l.append(c, sp);
     $('sklist').appendChild(l);
   });
+  if (!list.length) $('sklist').textContent = 'No skill matches that search.';
 }
+async function loadSkills() {
+  const r = await (await fetch('/api/skills')).json();
+  allSkills = Array.isArray(r) ? r : [];
+  paintSkills();
+}
+$('skq').addEventListener('input', paintSkills);
 $('mgo').onclick = async () => {
   const r = await (await fetch('/api/memory/search?q=' + encodeURIComponent($('mq').value))).json();
   $('mout').textContent = r.map(h => `• ${h.text.slice(0, 120)}`).join('\n') || 'no matches';

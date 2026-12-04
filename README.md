@@ -156,6 +156,37 @@ name or absolute path to override that. Firefox and Safari are opened through
 the OS rather than silently replaced. If nothing usable is installed, the
 reply says so instead of pretending a window opened.
 
+## Skills
+
+Mitsu reads skills from these folders, in order:
+
+1. `$MITSU_SKILLS_DIRS` (colon-separated), when set
+2. `~/.config/mitsu/skills`
+3. `~/.config/opencode/skills`
+4. its own built-ins
+
+That means every skill installed for OpenCode is available to Mitsu with no
+copying. The Skills panel in Settings lists all of them (OpenCode, your own,
+and built-ins), with search and an on/off switch. All are enabled by default.
+
+Only the skill that matches the message is added to the prompt. Loading all
+255 OpenCode skills at once would overflow a small local model, so Mitsu does
+not do that. A clear name wins:
+
+```text
+use the pdf skill to merge these files
+/skill pptx make a five-slide deck about Arch Linux
+/skills
+```
+
+Common document and writing tasks (PDF, slides, spreadsheets, Word, diagrams,
+frontend design, code review, debugging, tests, research) are matched
+automatically. Security and reverse-engineering skills are never auto-loaded
+from an ordinary sentence; name them explicitly.
+
+`/work` already runs OpenCode in your workspace, so it sees the same skills
+there, including any helper files that live beside `SKILL.md`.
+
 ## Requirements
 
 - Python 3.11 or newer

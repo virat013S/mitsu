@@ -23,7 +23,10 @@ ENDPOINTS = {
 # are merged over these. Users can always type a custom ID (see UI).
 CATALOG = {
     "openai": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1"],
-    "gemini": ["gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-pro"],
+    # 2.5-flash is live-verified; older 2.0 IDs are retired on the
+    # OpenAI-compatible endpoint and must not be first in the picker.
+    "gemini": ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-3.8-flash",
+               "gemini-4-argon", "gemini-4-carbon", "gemini-2.5-pro"],
     "anthropic": ["claude-3-5-haiku-latest", "claude-3-5-sonnet-latest",
                   "claude-3-7-sonnet-latest"],
     "openrouter": ["google/gemma-4-26b-a4b-it:free",
@@ -78,6 +81,28 @@ def _free(i: str) -> bool:
     return i.endswith(":free") or i.endswith("-free")
 
 
+# Live /models feeds contain audio, image and embedding models that 404 or
+# return the wrong shape on /chat/completions. The picker must not offer them.
+_NON_CHAT = ("embedding", "embed-", "-embed", "rerank", "tts", "transcribe",
+             "image", "lyria", "nano-banana", "veo", "imagen", "aqa",
+             "audio", "speech")
+
+
+def normalize_id(kind: str, model_id: str) -> str:
+    """Gemini lists `models/gemini-2.5-flash`; chat wants the bare id."""
+    mid = (model_id or "").strip()
+    if kind == "gemini" and mid.startswith("models/"):
+        mid = mid[7:]
+    return mid
+
+
+def chat_capable(kind: str, model_id: str) -> bool:
+    if kind != "gemini":
+        return True
+    low = normalize_id(kind, model_id).lower()
+    return not any(token in low for token in _NON_CHAT)
+
+
 def catalog(kind: str) -> list[ModelInfo]:
     return [ModelInfo(id=m, name=m, installed=False,
                       # local models and keyless cloud cost nothing
@@ -86,11 +111,28 @@ def catalog(kind: str) -> list[ModelInfo]:
 
 
 def merge(live: list[ModelInfo], kind: str) -> list[ModelInfo]:
+    """Catalog first, then live extras.
+
+    The first entry is what the UI selects, so it must be a known chat model.
+    Live lists are useful but often lead with a TTS/image model or an ID in
+    the wrong format (Gemini's `models/` prefix).
+    """
+    cleaned: list[ModelInfo] = []
+    seen: set[str] = set()
     for m in live:
-        if not m.free and (_free(m.id) or kind in ("ollama", "pollinations")):
+        mid = normalize_id(kind, m.id)
+        if not mid or mid in seen or not chat_capable(kind, mid):
+            continue
+        seen.add(mid)
+        m.id = mid
+        if not m.name or m.name.startswith("models/"):
+            m.name = mid
+        if not m.free and (_free(mid) or kind in ("ollama", "pollinations")):
             m.free = True
-    seen = {m.id for m in live}
-    return list(live) + [m for m in catalog(kind) if m.id not in seen]
+        cleaned.append(m)
+    out = catalog(kind)
+    out_ids = {m.id for m in out}
+    return out + [m for m in cleaned if m.id not in out_ids]
 
 
 def make_openai_compat(kind: str, api_key: str = "", base_url: str = "") -> OpenAICompatProvider:

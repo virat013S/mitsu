@@ -479,6 +479,13 @@ _RECALL = re.compile(
 )
 _RECALL_X = re.compile(r"^do you remember (.+?)\??$", re.I)
 
+_SKILLS = re.compile(
+    r"^(?:/skills|list skills|show skills|what skills(?: do you have| are available)?|"
+    r"which skills(?: do you have)?|skills)\b"
+    r"\s*(?:for|about|matching|with)?\s*(.*)$",
+    re.I,
+)
+
 _CAPS = re.compile(
     r"^(?:what can you do|what are you able to do|your (?:skills|tools|capabilities)|"
     r"what kind of agent are you|are you an agent|who are you)\??$",
@@ -1202,6 +1209,35 @@ def _recall(text: str, mem: MemoryStore) -> AgentReply | None:
         return AgentReply(f"I don't have anything stored about {query!r} yet.",
                           "agent: memory miss")
     return None
+
+
+def _skills_action(text: str) -> AgentReply | None:
+    match = _SKILLS.match(text.strip().rstrip("?!. "))
+    if not match:
+        return None
+    from ..skills.loader import discover, search
+    query = (match.group(1) or "").strip(" ?")
+    everything = discover()
+    items = everything if not query else search(query, limit=40)
+    total = len(everything)
+    builtin = sum(1 for item in everything if item.get("builtin"))
+    if not items:
+        return AgentReply(
+            f"No skill matches “{query}”. I have {total} skills "
+            f"({builtin} built-in, {total - builtin} from OpenCode/your folders). "
+            "Ask “list skills” to see them.",
+            "agent: skills",)
+    head = (f"I have {total} skills ({builtin} built-in, "
+            f"{total - builtin} from OpenCode/your folders).")
+    if query:
+        head = f"{len(items)} skill(s) matching “{query}” (of {total}):"
+    lines = [f"• {item['name']} — {item.get('summary') or item['description'][:120]}"
+             for item in items[:25]]
+    more = f"\n… and {len(items) - 25} more." if len(items) > 25 else ""
+    return AgentReply(
+        head + "\n" + "\n".join(lines) + more +
+        "\n\nAsk “use skill <name> …” to load one.",
+        "agent: skills",)
 
 
 def _capabilities(text: str) -> AgentReply | None:
@@ -2327,6 +2363,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return rep
 
     reply = _recall(text, mem)
+    if reply:
+        return finalize(reply)
+
+    reply = _skills_action(text)
     if reply:
         return finalize(reply)
 

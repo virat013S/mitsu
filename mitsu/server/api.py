@@ -154,13 +154,19 @@ async def smart_defaults():
 
 @app.post("/api/providers")
 async def upsert_provider(p: ProviderIn):
+    # Never store a model that belongs to a different provider. The picker
+    # reads this value back, so "lfm3-omni:latest" under gemini would be
+    # selected and then rejected by Gemini with a 404.
+    from ..providers.registry import clear_probe, resolve_model
+    model = p.default_model
+    if p.name in configured_providers():
+        model = resolve_model(p.name, model)
     save_provider(p.name, {"kind": p.kind, "base_url": p.base_url,
-                           "default_model": p.default_model})
+                           "default_model": model})
     if p.api_key:
         save_key(p.name, p.api_key)
-    from ..providers.registry import clear_probe
     clear_probe(p.name)  # re-probe on next picker load
-    return {"ok": True}
+    return {"ok": True, "default_model": model}
 
 
 @app.delete("/api/providers/{name}/key")

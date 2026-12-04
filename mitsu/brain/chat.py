@@ -18,9 +18,30 @@ from .router import route
 # placeholders, not replies; retry once with a direct instruction.
 _PLACEHOLDERS = {"auto-ok", "auto ok", "auto_ok"}
 
+# A cloud provider answered "no such model" — a stale/foreign model id, not a
+# dead key. Try the provider's real catalog instead of failing the whole turn.
+_MODEL_FAILURE_SIGNS = ("404", "not found", "does not exist", "invalid model",
+                        "unknown model", "model_not_found", "no such model",
+                        "unsupported model")
+
+
+def _model_failure(exc: Exception) -> bool:
+    s = str(exc).lower()
+    return any(sign in s for sign in _MODEL_FAILURE_SIGNS)
+
 
 def _degenerate(text: str) -> bool:
     return (text or "").strip().lower().strip(".! ") in _PLACEHOLDERS
+
+
+def _with_skill(sys: str, text: str, local: bool) -> tuple[str, list[str]]:
+    """Load only the skill(s) this message needs, never all 255."""
+    from ..skills import loader as skills
+    block = skills.prompt_block(text, max_chars=2600 if local else 5000)
+    if not block:
+        return sys, []
+    names = re.findall(r"\[skill: ([^\]]+)\]", block)
+    return sys + "\n\n" + block, names
 
 
 def _memory_block(mem: MemoryStore, limit: int) -> str:
@@ -88,7 +109,7 @@ def _launch_target(user_text: str) -> str | None:
     return target
 
 
-async def _fallback_chat(messages, failed: str, route_reason: str):
+async def _fallback_chat(messages, failed: str, route_reason: str, why: str = ""):
     """Last resort when the chosen brain is unusable (locked/auth/dead):
     hand the turn to a brain that does answer, and say who took over."""
     from ..providers.registry import smart_default
@@ -103,8 +124,15 @@ async def _fallback_chat(messages, failed: str, route_reason: str):
     t = r.text.strip()
     if not t:
         return None
-    t += ("\n\n(_{0} didn't answer — this came from {1}/{2}. Add balance or a "
-          "key to use {0} directly.)").format(failed, d["provider"], d["model"])
+    low = (why or "").lower()
+    if "429" in low or "rate" in low or "quota" in low or "limit" in low:
+        hint = "It looks rate-limited or out of quota; wait and retry, or pick another model."
+    elif "404" in low or "not found" in low:
+        hint = "Its model id was rejected; the provider picker now corrects that."
+    else:
+        hint = "Check its key, balance, or model."
+    t += ("\n\n(_{0} didn't answer — this came from {1}/{2}. {3})"
+          .format(failed, d["provider"], d["model"], hint))
     return ChatReply(text=t, provider=d["provider"], model=d["model"],
                      route_reason=route_reason + f" (fallback → {d['provider']}/{d['model']})")
 
@@ -161,6 +189,13 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
             else:
                 model = d["model"]
         route_reason += f" (auto default → {provider_name}/{model})"
+    # A saved model can belong to another provider (the old Gemini profile
+    # held "lfm3-omni:latest"). Normalize before the request, not after a 404.
+    from ..providers.registry import resolve_model
+    resolved = resolve_model(provider_name, model)
+    if resolved and resolved != model:
+        route_reason += f" (model {model or 'empty'} → {resolved})"
+        model = resolved
     strong = any(x in model.lower() for x in (
         "qwen3.5", "qwen35", "qwen3", "llama3.3", "llama3.1", "mistral",
         "gemma3:4", "gemma3:12", "phi4", "deepseek"))
@@ -259,6 +294,9 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
     elif _happy:
         sys += " The user sounds happy: be warm and upbeat."
     local = provider_name == "ollama"
+    sys, skill_names = _with_skill(sys, user_text, local)
+    if skill_names:
+        route_reason += f" (skill: {', '.join(skill_names)})"
     hist = [ChatMessage(role=m["role"], content=m["content"])
             for m in mem.short[-4 if local else -10:]]
     memory_text = _memory_block(mem, 8 if local else 20)
@@ -272,10 +310,24 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
         try:
             res = await provider.chat(messages, model, **local_kw)
         except Exception as e:
+            res = None
+            if _model_failure(e):
+                # Retired/foreign model id: try what the provider really has.
+                from ..providers.registry import alternate_models
+                for alt in alternate_models(provider_name, model):
+                    try:
+                        res = await provider.chat(messages, alt, no_retry=True,
+                                                  **local_kw)
+                        model = alt
+                        route_reason += f" (model failover → {alt})"
+                        break
+                    except Exception:
+                        continue
+                if res is None:
+                    raise
             # free-tier throttle: walk the other free models before giving up
-            if "rate-limited" in str(e) and model.endswith(":free"):
+            elif "rate-limited" in str(e) and model.endswith(":free"):
                 from ..providers.builtin import catalog as _cat
-                res = None
                 for alt in [m.id for m in _cat(provider_name)
                             if m.free and m.id != model][:3]:
                     try:
@@ -304,7 +356,8 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
             else:
                 text = ""
         if not text:
-            alt = await _fallback_chat(slim, provider_name, route_reason)
+            alt = await _fallback_chat(slim, provider_name, route_reason,
+                                       "empty reply")
             if alt is not None and not _degenerate(alt.text):
                 return ChatReply(text=alt.text, provider=alt.provider,
                                  model=alt.model, route_reason=alt.route_reason)
@@ -318,7 +371,8 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
     except Exception as e:
         # never leave the user unanswered: if the chosen brain is dead
         # (locked/auth/conn error), hand the turn to a working one
-        res = await _fallback_chat(slim or messages, provider_name, route_reason)
+        res = await _fallback_chat(slim or messages, provider_name, route_reason,
+                                   str(e))
         if res is not None and not _degenerate(res.text):
             return ChatReply(text=res.text, provider=res.provider,
                              model=res.model, route_reason=res.route_reason)
@@ -374,6 +428,13 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
                 model = d["model"]
         route_reason += f" (auto default → {provider_name}/{model})"
 
+    requested_model = model
+    from ..providers.registry import resolve_model
+    resolved = resolve_model(provider_name, model)
+    if resolved and resolved != model:
+        route_reason += f" (model {model or 'empty'} → {resolved})"
+        model = resolved
+
     # Real work before the model. This is the path the desktop uses, so a
     # disk search or an "open ..." cannot be swallowed by the local model.
     added = mem.auto_remember(user_text)
@@ -419,6 +480,9 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
     if provider_name != "ollama":
         r = await reply(user_text, profile, mem, provider_name, model, auto_route,
                         emotion=emotion)
+        if r.model and requested_model and r.model != requested_model \
+                and "→" not in r.route_reason:
+            r.route_reason += f" (model {requested_model} → {r.model})"
         yield _message_event(r)
         return
 
@@ -431,6 +495,9 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
         sys += " The user sounds frustrated: be calm and supportive, do not argue."
     elif any(w in _low for w in ("sad","depressed","crying","lonely","upset","tired","exhausted","hurt")):
         sys += " The user sounds sad: be warm and gentle, do not argue."
+    sys, skill_names = _with_skill(sys, user_text, True)
+    if skill_names:
+        route_reason += f" (skill: {', '.join(skill_names)})"
     hist = [ChatMessage(role=m["role"], content=m["content"])
             for m in mem.short[-4:]]
     memory_text = _memory_block(mem, 8)
