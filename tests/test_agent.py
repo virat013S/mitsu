@@ -811,3 +811,148 @@ def test_answer_from_page_keeps_a_named_provider_on_its_own_model(monkeypatch):
         "can I still use it?", {"text": "Enrollment is open."}, "gemini", None))
     assert answer == "Yes."
     assert calls["model"] == "gemini-2.5-flash"
+
+
+def test_app_named_like_another_exec_keeps_its_own_entry(monkeypatch, tmp_path):
+    from mitsu.desktop import apps
+
+    monkeypatch.setenv("MITSU_APP_DIRS", str(tmp_path))
+    (tmp_path / "konsole.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Konsole\nExec=/bin/true\n")
+    (tmp_path / "anifetch.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Anifetch\n"
+        "Exec=konsole --hold -e anifetch\n")
+    apps.refresh()
+    try:
+        entry, _, _ = apps.resolve("Konsole")
+        assert entry is not None
+        assert entry.name == "Konsole"
+    finally:
+        apps.refresh()
+
+
+def test_type_action_queues_approval_with_text(monkeypatch, tmp_path):
+    from mitsu.desktop import apps
+
+    entry = apps.AppEntry(id="kate", name="Kate", exec="/bin/true",
+                          path=tmp_path / "kate.desktop")
+    monkeypatch.setattr(agent.app_tools, "resolve",
+                        lambda query: (entry, "", []))
+    reply = agent._desktop_action("type hello world into Kate")
+    assert reply is not None and reply.approval
+    assert reply.route == "agent: type approval"
+    queued = agent._PENDING[reply.approval["id"]]["args"]
+    assert queued == {"action": "type", "text": "hello world", "app": "Kate"}
+
+
+def test_key_action_queues_a_real_key_combo():
+    reply = agent._desktop_action("press ctrl+alt+t")
+    assert reply is not None and reply.approval
+    queued = agent._PENDING[reply.approval["id"]]["args"]
+    assert queued == {"action": "key", "key": "ctrl+alt+t"}
+
+
+def test_unknown_key_is_not_claimed():
+    assert agent._desktop_action("press the button in the app") is None
+
+
+def test_clipboard_copy_and_read(monkeypatch):
+    monkeypatch.setattr("mitsu.desktop.control.copy_text",
+                        lambda text: {"ok": True, "chars": len(text)})
+    copied = agent._desktop_action("copy hello there to the clipboard")
+    assert copied is not None and "copied" in copied.text.lower()
+
+    monkeypatch.setattr("mitsu.desktop.control.paste_text",
+                        lambda: {"ok": True, "text": "hello there"})
+    read = agent._desktop_action("what's on my clipboard?")
+    assert read is not None and "hello there" in read.text
+
+
+def test_make_folder_needs_approval_then_creates_it(monkeypatch, tmp_path):
+    profile = _profile(tmp_path)
+    propose = agent._file_op_action("make a folder called mitsu-test", profile)
+    assert propose is not None and propose.approval
+    assert not (tmp_path / "mitsu-test").exists()
+
+    token = "mkdir-token"
+    policy.grant(token)
+    result = asyncio.run(
+        agent.execute_pending(propose.approval["id"], token, profile))
+    assert result["ok"] is True
+    assert (tmp_path / "mitsu-test").is_dir()
+
+
+def test_move_and_trash_real_files(monkeypatch, tmp_path):
+    profile = _profile(tmp_path)
+    source = tmp_path / "draft.txt"
+    source.write_text("x")
+
+    propose = agent._file_op_action("rename draft.txt to final.txt", profile)
+    assert propose is not None and propose.approval
+    token = "move-token"
+    policy.grant(token)
+    result = asyncio.run(
+        agent.execute_pending(propose.approval["id"], token, profile))
+    assert result["ok"] is True
+    assert (tmp_path / "final.txt").exists()
+    assert not source.exists()
+
+    monkeypatch.setattr(
+        agent, "_trash_file",
+        lambda path: (path.unlink(), {"ok": True})[1])
+    propose = agent._file_op_action("delete final.txt", profile)
+    assert propose is not None and propose.approval
+    token = "trash-token"
+    policy.grant(token)
+    result = asyncio.run(
+        agent.execute_pending(propose.approval["id"], token, profile))
+    assert result["ok"] is True
+    assert not (tmp_path / "final.txt").exists()
+
+
+def test_open_file_with_named_app(monkeypatch, tmp_path):
+    from mitsu.desktop import apps
+
+    report = tmp_path / "report.txt"
+    report.write_text("x")
+    entry = apps.AppEntry(id="kate", name="Kate", exec="/bin/true",
+                          path=tmp_path / "kate.desktop")
+    monkeypatch.setattr(agent.app_tools, "resolve",
+                        lambda query: (entry, "", []))
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        agent.app_tools, "launch_with",
+        lambda app, path: calls.append((app, path)) or {"ok": True})
+    reply = asyncio.run(agent._open_action(
+        "open report.txt with Kate", _profile(tmp_path), MemoryStore(), None, []))
+    assert reply is not None
+    assert reply.route == "agent: opened with app"
+    assert calls == [("Kate", str(report))]
+
+
+def test_trash_falls_back_to_the_xdg_trash(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(agent.shutil, "which", lambda name: None)
+    victim = tmp_path / "old.txt"
+    victim.write_text("bye")
+
+    result = agent._trash_file(victim)
+    assert result["ok"] is True
+    assert not victim.exists()
+    trashed = tmp_path / ".local" / "share" / "Trash" / "files" / "old.txt"
+    assert trashed.read_text() == "bye"
+    info = tmp_path / ".local" / "share" / "Trash" / "info" / "old.txt.trashinfo"
+    assert "DeletionDate=" in info.read_text()
+
+
+def test_key_args_maps_spoken_keys_to_wtype():
+    from mitsu.desktop.control import key_args
+
+    assert key_args("enter") == ["-k", "Return"]
+    assert key_args("super") == ["-k", "Super_L"]
+    assert key_args("page down") == ["-k", "Next"]
+    assert key_args("ctrl+alt+t") == [
+        "-M", "ctrl", "-M", "alt", "-k", "t", "-m", "alt", "-m", "ctrl"]
+    assert key_args("ctrl+shift") == [
+        "-M", "ctrl", "-k", "Shift_L", "-m", "ctrl"]
+    assert key_args("not a real key name") is None

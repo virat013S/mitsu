@@ -353,7 +353,16 @@ def resolve(query: str) -> tuple[AppEntry | None, str, list[AppEntry]]:
              if want in {normalize(entry.id), normalize(entry.name),
                          normalize(_exec_name(entry))}]
     if exact:
-        exact.sort(key=lambda e: (e.nodisplay, e.name.lower()))
+        # A real name match beats an app that merely runs the same binary:
+        # "Konsole" must not resolve to an entry whose Exec is `konsole`.
+        def rank(entry: AppEntry) -> int:
+            if normalize(entry.name) == want:
+                return 0
+            if normalize(entry.id) == want:
+                return 1
+            return 2
+
+        exact.sort(key=lambda e: (rank(e), e.nodisplay, e.name.lower()))
         return exact[0], "", exact[1:6]
 
     scored = [(score, entry) for entry in apps if (score := _score(entry, raw))]
@@ -702,3 +711,43 @@ def launch(target: str, bases: list[Path] | None = None) -> dict:
         "error": f"I couldn't find an app called {raw!r}.",
         "suggestions": [entry.name for entry in alternatives][:5],
     }
+
+
+def launch_with(app_query: str, file_path: str) -> dict:
+    """Open a file in a named app instead of its default handler."""
+    raw_app = (app_query or "").strip().strip("\"'")
+    path = Path(os.path.expanduser((file_path or "").strip().strip("\"'")))
+    if not raw_app:
+        return {"ok": False, "error": "no app named"}
+    if not path.exists():
+        return {"ok": False, "error": f"{path} doesn't exist"}
+    entry, note, alternatives = resolve(raw_app)
+    if entry is None:
+        return {"ok": False,
+                "error": f"I couldn't find an app called {raw_app!r}.",
+                "suggestions": [item.name for item in alternatives][:5]}
+
+    if SYS == "darwin":
+        try:
+            cp = subprocess.run(["open", "-a", entry.name, str(path)],
+                                capture_output=True, text=True, timeout=10)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        if cp.returncode != 0:
+            err = ((cp.stderr or "") + (cp.stdout or "")).strip()
+            return {"ok": False,
+                    "error": err or f"macOS could not open {path} in {entry.name}"}
+        result = {"ok": True, "via": "open -a"}
+    else:
+        argv = _exec_argv(entry)
+        if not argv:
+            return {"ok": False,
+                    "error": f"{entry.name} has no runnable Exec line"}
+        if entry.terminal:
+            argv = _terminal_wrap(argv)
+        argv.append(str(path))
+        result = _spawn(argv)
+    result["resolved"] = f"{entry.name} with {path.name}"
+    if note:
+        result["note"] = note
+    return result

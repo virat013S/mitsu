@@ -241,6 +241,11 @@ class BrowserSession:
         self._prefer = want
 
     async def _ensure(self):
+        # Check the context before the page: right after a window closes the
+        # page can still report is_closed() == False for a moment.
+        if self._context is not None and self._context.is_closed():
+            self._context = None
+            self._page = None
         if self._page is not None and not self._page.is_closed():
             return self._page
         try:

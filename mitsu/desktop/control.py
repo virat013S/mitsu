@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -56,7 +57,13 @@ def _backend_for(action: str) -> str:
         return {"linux": "xdg-open/gtk-launch", "darwin": "open",
                 "windows": "start"}.get(SYS, "xdg-open")
     if action in ("type", "key"):
-        return shutil.which("wtype") or shutil.which("ydotool") or shutil.which("xdotool") or "none"
+        if shutil.which("wtype"):
+            return "wtype"
+        if shutil.which("ydotool"):
+            return "ydotool"
+        if shutil.which("xdotool"):
+            return "xdotool"
+        return "none"
     return "system"
 
 
@@ -365,15 +372,173 @@ def _launch(target: str) -> dict:
     return apps.launch(target)
 
 
+_KEY_ALIASES = {
+    "enter": "Return", "return": "Return", "esc": "Escape",
+    "escape": "Escape", "tab": "Tab", "space": "space",
+    "spacebar": "space", "backspace": "BackSpace", "delete": "Delete",
+    "del": "Delete", "insert": "Insert", "home": "Home", "end": "End",
+    "page up": "Prior", "pageup": "Prior", "page down": "Next",
+    "pagedown": "Next", "up": "Up", "down": "Down", "left": "Left",
+    "right": "Right", "super": "Super_L", "win": "Super_L",
+    "windows": "Super_L", "cmd": "Super_L", "command": "Super_L",
+    "meta": "Super_L", "logo": "Super_L", "ctrl": "Control_L",
+    "control": "Control_L", "alt": "Alt_L", "option": "Alt_L",
+    "shift": "Shift_L", "caps lock": "Caps_Lock", "capslock": "Caps_Lock",
+    "print screen": "Print", "printscreen": "Print", "menu": "Menu",
+    "pause": "Pause", "break": "Break", "/": "slash", "?": "question",
+    ".": "period", ",": "comma", ";": "semicolon", "'": "apostrophe",
+    "`": "grave", "-": "minus", "=": "equal", "[": "bracketleft",
+    "]": "bracketright", "\\": "backslash",
+}
+_MODIFIER_KEYS = {
+    "ctrl": "ctrl", "control": "ctrl", "alt": "alt", "option": "alt",
+    "shift": "shift", "super": "logo", "win": "logo", "windows": "logo",
+    "cmd": "logo", "command": "logo", "meta": "logo", "logo": "logo",
+}
+
+
+def _key_token(part: str) -> str | None:
+    low = part.lower()
+    if low in _KEY_ALIASES:
+        return _KEY_ALIASES[low]
+    if len(part) == 1:
+        return part
+    if re.fullmatch(r"f(?:[1-9]|1[0-9]|2[0-4])", low):
+        return low.upper()
+    return None
+
+
+def key_args(combo: str) -> list[str] | None:
+    """Turn "ctrl+alt+t" into wtype arguments, or None when unknown."""
+    raw = " ".join((combo or "").split())
+    if not raw:
+        return None
+    low = raw.lower()
+    if low in _KEY_ALIASES:
+        return ["-k", _KEY_ALIASES[low]]
+    if "+" in raw:
+        parts = [part.strip() for part in raw.split("+") if part.strip()]
+    elif " " in raw:
+        parts = raw.split()
+    else:
+        token = _key_token(raw)
+        return ["-k", token] if token else None
+    mods: list[str] = []
+    key = ""
+    for part in parts:
+        mod = _MODIFIER_KEYS.get(part.lower())
+        if mod:
+            mods.append(mod)
+            continue
+        token = _key_token(part)
+        if token is None:
+            return None
+        key = token
+    if not key:
+        if not mods:
+            return None
+        last = mods.pop()
+        key = {"ctrl": "Control_L", "alt": "Alt_L", "shift": "Shift_L",
+               "logo": "Super_L"}.get(last, last)
+    args: list[str] = []
+    for mod in mods:
+        args += ["-M", mod]
+    args += ["-k", key]
+    for mod in reversed(mods):
+        args += ["-m", mod]
+    return args
+
+
+def copy_text(text: str) -> dict:
+    """Put text on the Wayland (or X11) clipboard."""
+    commands: list[list[str]] = []
+    if shutil.which("wl-copy"):
+        commands.append(["wl-copy"])
+    if shutil.which("xclip"):
+        commands.append(["xclip", "-selection", "clipboard"])
+    if shutil.which("xsel"):
+        commands.append(["xsel", "--clipboard", "--input"])
+    if not commands:
+        return {"ok": False,
+                "error": "no clipboard tool (install wl-clipboard or xclip)"}
+    error = ""
+    for argv in commands:
+        try:
+            if argv[0] == "wl-copy":
+                # wl-copy forks and stays alive as the clipboard owner. With
+                # captured pipes, run() would wait for the daemon and time
+                # out even though the copy already succeeded.
+                cp = subprocess.run(argv, input=text, text=True,
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=5)
+            else:
+                cp = subprocess.run(argv, input=text, text=True,
+                                    capture_output=True, timeout=5)
+        except Exception as exc:
+            error = str(exc)
+            continue
+        if cp.returncode == 0:
+            return {"ok": True, "via": argv[0], "chars": len(text)}
+        error = ((cp.stderr or "") + (cp.stdout or "")).strip()
+    return {"ok": False, "error": error or "clipboard write failed"}
+
+
+def paste_text() -> dict:
+    """Read the current clipboard text."""
+    commands: list[list[str]] = []
+    if shutil.which("wl-paste"):
+        commands.append(["wl-paste", "--no-newline"])
+    if shutil.which("xclip"):
+        commands.append(["xclip", "-selection", "clipboard", "-o"])
+    if shutil.which("xsel"):
+        commands.append(["xsel", "--clipboard", "--output"])
+    if not commands:
+        return {"ok": False,
+                "error": "no clipboard tool (install wl-clipboard or xclip)"}
+    error = ""
+    for argv in commands:
+        try:
+            cp = subprocess.run(argv, capture_output=True, text=True,
+                                timeout=5)
+        except Exception as exc:
+            error = str(exc)
+            continue
+        if cp.returncode == 0:
+            return {"ok": True, "via": argv[0], "text": cp.stdout}
+        error = ((cp.stderr or "") + (cp.stdout or "")).strip()
+    return {"ok": False, "error": error or "clipboard read failed"}
+
+
 def _automation_stub(action: str, target: str, **kw) -> dict:
     backend = _backend_for(action)
     if backend in (None, "none"):
-        return {"ok": False, "error": "no automation backend (install wtype/xdotool); action not taken"}
-    if backend == "wtype":
-        args = ["wtype"] + ([target] if action == "type" else ["-k", target])
-    elif backend == "ydotool":
-        args = ["ydotool", "type", target] if action == "type" else ["ydotool", "key", target]
+        return {"ok": False,
+                "error": "no automation backend (install wtype or xdotool); "
+                         "action not taken"}
+    if action == "type":
+        if backend == "wtype":
+            args = ["wtype", "--", target]
+        elif backend == "ydotool":
+            args = ["ydotool", "type", target]
+        else:
+            args = ["xdotool", "type", "--", target]
+    elif action == "key":
+        if backend == "wtype":
+            key = key_args(target)
+            if not key:
+                return {"ok": False, "error": f"I don't know the key {target!r}."}
+            args = ["wtype", *key]
+        elif backend == "xdotool":
+            args = ["xdotool", "key", "--", target]
+        else:
+            return {"ok": False,
+                    "error": "key combinations need wtype or xdotool"}
     else:
-        args = ["xdotool", "type", target] if action == "type" else ["xdotool", "key", target]
-    cp = subprocess.run(args, capture_output=True, timeout=15)
-    return {"ok": cp.returncode == 0, "via": backend, "rc": cp.returncode}
+        return {"ok": False, "error": f"unknown desktop action {action!r}"}
+    try:
+        cp = subprocess.run(args, capture_output=True, text=True, timeout=15)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    out = ((cp.stderr or "") + (cp.stdout or "")).strip()
+    return {"ok": cp.returncode == 0, "via": backend, "rc": cp.returncode,
+            "error": "" if cp.returncode == 0 else (out or "the backend failed")}

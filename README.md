@@ -53,11 +53,21 @@ You talk to it normally. These are real actions, not suggestions:
 find hee-hee_hanush in my disk
 open brave
 open ~/Documents/resume.pdf
+open report.pdf with LibreOffice
 read ~/notes.md
 list my Downloads
 what's on my screen?
 run echo hello
 write hello to notes.txt
+type hello into Kate
+press ctrl+alt+t
+copy hello there to the clipboard
+what's on my clipboard?
+move draft.txt to Documents
+copy draft.txt to backup.txt
+rename draft.txt to final.txt
+make a folder called invoices
+delete old.txt
 save this to a file named notes.txt
 open browser and type mitsu desktop agent
 open brave and search for arch linux news
@@ -84,6 +94,16 @@ fix the greeting in app.py
   spoken phrase to `gtk-launch`. "chrome" resolves to Chromium when Chrome is
   not installed, "terminal" resolves to the terminal you have, and the reply
   names what opened. Windows and macOS fall back to their native launchers.
+  "open report.pdf with LibreOffice" starts that named app instead of the
+  default handler.
+- **Desktop input** types text into the focused window or a named app, presses
+  key combinations (`ctrl+alt+t`, `super`, `F5`, `page down`), and reads or
+  writes the clipboard. Typing and key presses need one approval; a copy or a
+  clipboard read runs directly because it changes nothing.
+- **File operations** move, copy, rename, and trash real files and create
+  folders. Each change is approval-gated. Deletions go to the XDG trash, with a
+  manual trash fallback on mounts where `gio trash` refuses (such as `/tmp`);
+  nothing is silently deleted for good.
 - **Browser control** opens the browser you actually use: Brave, Chrome,
   Edge, Vivaldi, Opera, or Chromium from the desktop's `https` association,
   in a maximized real window. A browser you name wins over the default, so

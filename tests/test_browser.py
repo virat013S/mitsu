@@ -226,3 +226,98 @@ def test_capture_b64_keeps_native_resolution(monkeypatch):
                                  "size": image.size})
     raw = base64.b64decode(see.capture_b64())
     assert Image.open(io.BytesIO(raw)).size == (2560, 1440)
+
+
+def test_session_reopens_after_the_window_is_closed():
+    import asyncio
+
+    class FakePage:
+        def __init__(self):
+            self.closed = False
+
+        def is_closed(self):
+            return self.closed
+
+    class FakeContext:
+        def __init__(self, page):
+            self.page = page
+            self.closed = False
+
+        def is_closed(self):
+            return self.closed
+
+        async def new_page(self):
+            return self.page
+
+    class FakeBrowser:
+        def __init__(self):
+            self.contexts = 0
+
+        def is_connected(self):
+            return True
+
+        async def new_context(self, **kwargs):
+            self.contexts += 1
+            return FakeContext(FakePage())
+
+    session = control.BrowserSession()
+    session._pw = object()  # already started
+    session._browser = FakeBrowser()
+    old_page = FakePage()
+    old_page.closed = True
+    old_context = FakeContext(old_page)
+    old_context.closed = True
+    session._context = old_context
+    session._page = old_page
+
+    page = asyncio.run(session._ensure())
+    assert not page.is_closed()
+    assert page is not old_page
+    assert session._browser.contexts == 1
+
+
+def test_session_reopens_when_the_context_closed_but_page_lags():
+    import asyncio
+
+    class FakePage:
+        def __init__(self):
+            self.closed = False
+
+        def is_closed(self):
+            return self.closed
+
+    class FakeContext:
+        def __init__(self, page):
+            self.page = page
+            self.closed = False
+
+        def is_closed(self):
+            return self.closed
+
+        async def new_page(self):
+            return self.page
+
+    class FakeBrowser:
+        def __init__(self):
+            self.contexts = 0
+
+        def is_connected(self):
+            return True
+
+        async def new_context(self, **kwargs):
+            self.contexts += 1
+            return FakeContext(FakePage())
+
+    session = control.BrowserSession()
+    session._pw = object()
+    session._browser = FakeBrowser()
+    old_page = FakePage()          # still reports open, as Playwright can
+    old_context = FakeContext(old_page)
+    old_context.closed = True
+    session._context = old_context
+    session._page = old_page
+
+    page = asyncio.run(session._ensure())
+    assert page is not old_page
+    assert not page.is_closed()
+    assert session._browser.contexts == 1

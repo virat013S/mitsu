@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -382,10 +383,11 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
                     "route": "agent: opencode", "activity": "OpenCode finished."}
 
         if kind == "desktop":
-            from ..desktop.control import close_window
-            if args.get("action") == "close_window":
-                result = close_window(app=str(args.get("app", "")),
-                                      title=str(args.get("title", "")))
+            from ..desktop import control as desk
+            action = str(args.get("action") or "")
+            if action == "close_window":
+                result = desk.close_window(app=str(args.get("app", "")),
+                                           title=str(args.get("title", "")))
                 if not result.get("ok"):
                     return {"ok": False,
                             "text": f"I couldn't close the window: "
@@ -400,7 +402,104 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
                                 + ", ".join(str(t) for t in titles),
                         "route": "agent: window closed",
                         "activity": "Closed the window."}
+            if action in ("type", "key", "paste"):
+                app_name = str(args.get("app") or "")
+                focus_note = ""
+                if app_name:
+                    focused = desk.focus_window(app=app_name)
+                    if not focused.get("ok"):
+                        return {"ok": False,
+                                "text": f"I couldn't bring {app_name} to the "
+                                        f"front: {focused.get('error')}",
+                                "route": "agent: focus failed",
+                                "activity": "Could not focus the app"}
+                    focus_note = f" into {app_name}"
+                if action == "type":
+                    text = str(args.get("text") or "")
+                    result = await desk.act("type", text,
+                                            granted_token=token)
+                    what = f"Typed {len(text)} character(s){focus_note}."
+                elif action == "key":
+                    combo = str(args.get("key") or "")
+                    result = await desk.act("key", combo,
+                                            granted_token=token)
+                    what = f"Pressed {combo}{focus_note}."
+                else:
+                    result = await desk.act("key", "ctrl+v",
+                                            granted_token=token)
+                    what = f"Pasted the clipboard{focus_note}."
+                if not result.get("ok"):
+                    return {"ok": False,
+                            "text": f"That didn't work: "
+                                    f"{result.get('error') or 'the backend failed'}",
+                            "route": "agent: desktop input failed",
+                            "activity": "Desktop input failed"}
+                return {"ok": True, "text": what,
+                        "route": "agent: desktop input", "activity": what}
             return {"ok": False, "text": f"Unknown desktop action: {args}",
+                    "route": "agent: unknown action", "activity": "Nothing ran"}
+
+        if kind == "file_op":
+            action = str(args.get("action") or "")
+            if action in ("move", "copy"):
+                src = Path(str(args["src"]))
+                dst = Path(str(args["dst"]))
+                if not src.exists():
+                    return {"ok": False, "text": f"{src} no longer exists.",
+                            "route": "agent: file op missing",
+                            "activity": "File missing"}
+                if args.get("into_dir"):
+                    dst = dst / src.name
+                if dst.exists() and not args.get("overwrite"):
+                    return {"ok": False,
+                            "text": f"{dst} already exists, so I left it alone.",
+                            "route": "agent: file op exists",
+                            "activity": "Destination exists"}
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if action == "move":
+                    shutil.move(str(src), str(dst))
+                    verb = "Moved"
+                else:
+                    if src.is_dir():
+                        shutil.copytree(src, dst)
+                    else:
+                        shutil.copy2(src, dst)
+                    verb = "Copied"
+                policy.log("files", f"{action} {src} -> {dst}", policy.CONFIRM)
+                return {"ok": True, "text": f"{verb} {src} to {dst}.",
+                        "route": "agent: file moved" if action == "move"
+                                 else "agent: file copied",
+                        "activity": f"{verb} the file."}
+            if action == "mkdir":
+                path = Path(str(args["path"]))
+                if path.exists():
+                    return {"ok": False, "text": f"{path} already exists.",
+                            "route": "agent: folder exists",
+                            "activity": "Folder exists"}
+                path.mkdir(parents=True)
+                policy.log("files", f"mkdir {path}", policy.CONFIRM)
+                return {"ok": True, "text": f"Created {path}.",
+                        "route": "agent: folder created",
+                        "activity": "Created the folder."}
+            if action == "trash":
+                path = Path(str(args["path"]))
+                if not path.exists():
+                    return {"ok": False, "text": f"{path} no longer exists.",
+                            "route": "agent: trash missing",
+                            "activity": "File missing"}
+                trashed = _trash_file(path)
+                if not trashed.get("ok"):
+                    return {"ok": False,
+                            "text": f"I couldn't trash {path}: "
+                                    f"{trashed.get('error')}",
+                            "route": "agent: trash failed",
+                            "activity": "Trash failed"}
+                policy.log("files", f"trash {path}", policy.CONFIRM)
+                return {"ok": True,
+                        "text": f"Moved {path} to the trash.",
+                        "route": "agent: trashed",
+                        "activity": "Moved the file to the trash."}
+            return {"ok": False, "text": f"Unknown file action: {args}",
                     "route": "agent: unknown action", "activity": "Nothing ran"}
 
         return {"ok": False, "text": f"Unknown pending action: {kind}",
@@ -682,6 +781,28 @@ _FOCUS_APP = re.compile(
     r"(?:\s+(?:window|app|application))?(?:\s+to\s+the\s+front)?|"
     r"(?:raise|show)\s+(?:the\s+|my\s+)?(.+?)(?:\s+window)?)$", re.I)
 
+_TYPE_TEXT = re.compile(r"^(?:type|type\s+out)\s+(.+)$", re.I)
+_PRESS_KEY = re.compile(
+    r"^(?:press|hit)\s+(?:the\s+)?(.+?)(?:\s+key)?$", re.I)
+_COPY_CLIP = re.compile(
+    r"^(?:copy|put)\s+(.+?)\s+(?:to|into|on)\s+(?:the\s+)?clipboard$", re.I)
+_CLIP_READ = re.compile(
+    r"^(?:what(?:'s|\s+is)\s+(?:on\s+)?(?:my\s+)?clipboard|"
+    r"read\s+(?:my\s+)?clipboard|show\s+(?:my\s+)?clipboard)$", re.I)
+_PASTE = re.compile(
+    r"^paste(?:\s+(?:it\s+)?(?:here|into\s+(?:the\s+)?(.+)))?$", re.I)
+
+_MOVE_PATH = re.compile(
+    r"^(move|rename)\s+(.+?)\s+(?:to|into)\s+(.+)$", re.I)
+_COPY_PATH = re.compile(
+    r"^(?:copy|duplicate)\s+(.+?)\s+(?:to|into)\s+(.+)$", re.I)
+_MAKE_DIR = re.compile(
+    r"^(?:make|create)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)"
+    r"(?:\s+(?:called|named)\s+(.+))?$", re.I)
+_TRASH_PATH = re.compile(
+    r"^(?:delete|remove|trash)\s+(?:the\s+)?"
+    r"(?:file\s+|folder\s+|directory\s+)?(.+)$", re.I)
+
 _UNSUPPORTED_ACTION = re.compile(
     r"^(?:(?:please|hey|hi|hello)\s+)?"
     r"(?:(?:can|could|would|will)\s+you\s+)?"
@@ -901,6 +1022,246 @@ async def _window_action(text: str) -> AgentReply | None:
     return None
 
 
+def _desktop_action(text: str) -> AgentReply | None:
+    """Type, press keys, and use the clipboard on the real desktop."""
+    cleaned = _strip_polite(text).strip().rstrip("?!. ")
+    from ..desktop import control as desk
+
+    if _CLIP_READ.fullmatch(cleaned):
+        result = desk.paste_text()
+        if not result.get("ok"):
+            return AgentReply(
+                f"I couldn't read the clipboard: {result.get('error')}",
+                "agent: clipboard failed", activity=["Clipboard read failed"])
+        body = (result.get("text") or "").strip()
+        if not body:
+            return AgentReply("Your clipboard is empty.", "agent: clipboard",
+                              activity=["Read the clipboard."])
+        return AgentReply("Here's what's on your clipboard:\n\n" + body[:4000],
+                          "agent: clipboard", activity=["Read the clipboard."])
+
+    match = _COPY_CLIP.fullmatch(cleaned)
+    if match:
+        value = match.group(1).strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        result = desk.copy_text(value)
+        if not result.get("ok"):
+            return AgentReply(f"I couldn't copy that: {result.get('error')}",
+                              "agent: clipboard failed",
+                              activity=["Clipboard write failed"])
+        return AgentReply(f"Copied {len(value)} character(s) to the clipboard.",
+                          "agent: clipboard",
+                          activity=["Copied to the clipboard."])
+
+    match = _TYPE_TEXT.fullmatch(cleaned)
+    if match:
+        body = match.group(1).strip()
+        if body.lower().startswith("of "):
+            return None
+        app_name = ""
+        split = re.match(r"^(.+?)\s+(?:into|in)\s+(?:the\s+)?(.+)$", body, re.I)
+        if split:
+            body = split.group(1).strip()
+            entry, _, _ = app_tools.resolve(split.group(2).strip())
+            if entry is not None:
+                app_name = entry.name
+        if not body:
+            return None
+        where = app_name or "the focused window"
+        approval = queue_action(
+            "desktop", {"action": "type", "text": body, "app": app_name},
+            f"type {body[:60]!r} into {where}", policy.SENSITIVE)
+        return AgentReply(
+            f"I can type that into {where}, but it needs your approval.\n\n"
+            f"Text: {body[:300]}",
+            "agent: type approval", activity=["Waiting for your approval…"],
+            approval=approval)
+
+    match = _PRESS_KEY.fullmatch(cleaned)
+    if match:
+        combo = match.group(1).strip()
+        if not desk.key_args(combo):
+            return None
+        approval = queue_action(
+            "desktop", {"action": "key", "key": combo},
+            f"press {combo}", policy.SENSITIVE)
+        return AgentReply(
+            f"I can press {combo}, but it needs your approval.",
+            "agent: key approval", activity=["Waiting for your approval…"],
+            approval=approval)
+
+    match = _PASTE.fullmatch(cleaned)
+    if match:
+        app_name = ""
+        if match.group(1):
+            entry, _, _ = app_tools.resolve(match.group(1).strip())
+            if entry is None:
+                return None
+            app_name = entry.name
+        where = app_name or "the focused window"
+        approval = queue_action(
+            "desktop", {"action": "paste", "app": app_name},
+            f"paste the clipboard into {where}", policy.SENSITIVE)
+        return AgentReply(
+            f"I can paste your clipboard into {where}, but it needs your approval.",
+            "agent: paste approval", activity=["Waiting for your approval…"],
+            approval=approval)
+    return None
+
+
+def _trash_file(path: Path) -> dict:
+    """Move a file to the XDG trash, with a manual fallback.
+
+    ``gio trash`` refuses paths on other mounts (for example /tmp), so a
+    deletion the user already approved should still land in the trash
+    instead of failing or being made permanent.
+    """
+    gio = shutil.which("gio")
+    error = ""
+    if gio:
+        try:
+            cp = subprocess.run([gio, "trash", str(path)],
+                                capture_output=True, text=True, timeout=30)
+        except Exception as exc:
+            cp = None
+            error = str(exc)
+        if cp is not None and cp.returncode == 0:
+            return {"ok": True, "via": "gio trash"}
+        if cp is not None:
+            error = ((cp.stderr or "") + (cp.stdout or "")).strip()
+
+    base = Path.home() / ".local" / "share" / "Trash"
+    files = base / "files"
+    info = base / "info"
+    try:
+        files.mkdir(parents=True, exist_ok=True)
+        info.mkdir(parents=True, exist_ok=True)
+        target = files / path.name
+        counter = 1
+        while target.exists():
+            target = files / f"{path.stem}.{counter}{path.suffix}"
+            counter += 1
+        shutil.move(str(path), str(target))
+        from urllib.parse import quote
+        stamp = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+        (info / f"{target.name}.trashinfo").write_text(
+            "[Trash Info]\n"
+            f"Path={quote(str(path))}\n"
+            f"DeletionDate={stamp}\n",
+            encoding="utf-8")
+    except Exception as exc:
+        return {"ok": False,
+                "error": error or f"could not move it to the trash: {exc}"}
+    return {"ok": True, "via": "XDG trash"}
+
+
+def _op_dest(raw: str, src: Path, profile: UserProfile) -> Path | None:
+    """Where a move/copy should land, relative to HOME or the source."""
+    value = (raw or "").strip().strip("\"'")
+    if not value:
+        return None
+    expanded = os.path.expanduser(value)
+    if os.path.isabs(expanded) or "/" in value:
+        return safe_path(expanded, profile)
+    home_candidate = Path.home() / value
+    if home_candidate.is_dir():
+        return safe_path(str(home_candidate), profile)
+    return safe_path(str(src.parent / value), profile)
+
+
+def _file_op_action(text: str, profile: UserProfile) -> AgentReply | None:
+    """Move, copy, rename, create folders, and trash real files."""
+    cleaned = _strip_polite(text).strip().rstrip("?!. ")
+
+    match = _MOVE_PATH.fullmatch(cleaned)
+    if match:
+        verb = match.group(1).lower()
+        try:
+            src = safe_path(match.group(2).strip(), profile)
+        except (OSError, PermissionError):
+            return None
+        if not src.exists():
+            return None
+        try:
+            dest = _op_dest(match.group(3).strip(), src, profile)
+        except (OSError, PermissionError):
+            return None
+        if dest is None:
+            return None
+        into_dir = bool(verb == "move" and (
+            dest.is_dir() or (not dest.exists() and not dest.suffix)))
+        label = "rename" if verb == "rename" else "move"
+        approval = queue_action(
+            "file_op",
+            {"action": "move", "src": str(src), "dst": str(dest),
+             "into_dir": into_dir},
+            f"{label} {src} to {dest}", policy.CONFIRM)
+        return AgentReply(
+            f"I can {label} {src} to {dest}, but it needs your approval.",
+            "agent: file move approval", activity=["Waiting for your approval…"],
+            approval=approval)
+
+    match = _COPY_PATH.fullmatch(cleaned)
+    if match:
+        try:
+            src = safe_path(match.group(1).strip(), profile)
+        except (OSError, PermissionError):
+            return None
+        if not src.exists():
+            return None
+        try:
+            dest = _op_dest(match.group(2).strip(), src, profile)
+        except (OSError, PermissionError):
+            return None
+        if dest is None:
+            return None
+        into_dir = bool(dest.is_dir() or (not dest.exists() and not dest.suffix))
+        approval = queue_action(
+            "file_op",
+            {"action": "copy", "src": str(src), "dst": str(dest),
+             "into_dir": into_dir},
+            f"copy {src} to {dest}", policy.CONFIRM)
+        return AgentReply(
+            f"I can copy {src} to {dest}, but it needs your approval.",
+            "agent: file copy approval", activity=["Waiting for your approval…"],
+            approval=approval)
+
+    match = _MAKE_DIR.fullmatch(cleaned)
+    if match:
+        name = (match.group(1) or "").strip()
+        if not name:
+            return None
+        try:
+            path = safe_path(name, profile)
+        except (OSError, PermissionError):
+            return None
+        approval = queue_action(
+            "file_op", {"action": "mkdir", "path": str(path)},
+            f"create folder {path}", policy.CONFIRM)
+        return AgentReply(
+            f"I can create {path}, but it needs your approval.",
+            "agent: folder approval", activity=["Waiting for your approval…"],
+            approval=approval)
+
+    match = _TRASH_PATH.fullmatch(cleaned)
+    if match:
+        try:
+            path = safe_path(match.group(1).strip(), profile)
+        except (OSError, PermissionError):
+            return None
+        if not path.exists():
+            return None
+        approval = queue_action(
+            "file_op", {"action": "trash", "path": str(path)},
+            f"move {path} to the trash", policy.CONFIRM)
+        return AgentReply(
+            f"I can move {path} to the trash, but it needs your approval.",
+            "agent: trash approval", activity=["Waiting for your approval…"],
+            approval=approval)
+    return None
+
+
 def _unsupported_action(text: str) -> AgentReply | None:
     """Never let the chat model claim an action the action layer did not run."""
     cleaned = _strip_polite(text).strip()
@@ -909,9 +1270,11 @@ def _unsupported_action(text: str) -> AgentReply | None:
     return AgentReply(
         "I don't have a built-in action for that, and I won't pretend I did it.\n\n"
         "If you know the command, say “run <command>” and I'll ask for approval. "
-        "I can also open apps, files, folders and sites; search in a real "
-        "browser; control volume, media and brightness; lock the screen; "
-        "focus or close windows; read and write files; and look at your screen.",
+        "I can also open apps, files, folders and sites; open a file in a "
+        "specific app; search in a real browser; type text and press keys; "
+        "use the clipboard; move, copy, rename, trash files and create folders; "
+        "control volume, media and brightness; lock the screen; focus or close "
+        "windows; read and write files; and look at your screen.",
         "agent: unsupported action",
         activity=["No matching action."],
     )
@@ -1267,8 +1630,10 @@ def _capabilities(text: str) -> AgentReply | None:
         return None
     return AgentReply(
         "I'm Mitsu, your desktop agent. I can:\n"
-        "• open apps, files, folders, and websites\n"
+        "• open apps, files, folders, and websites — including “open photo.png with GIMP”\n"
         "• open a real browser, type your search, and show the results\n"
+        "• type text, press keys, and use the clipboard on your desktop\n"
+        "• move, copy, rename, trash files and create folders\n"
         "• edit files directly, or draft a code change for your approval\n"
         "• find files on your disk\n"
         "• read and list files\n"
@@ -1440,6 +1805,32 @@ async def _open_action(text: str, profile: UserProfile, mem: MemoryStore,
             return await _open_url_target(url, emit, activity)
         return await _open_via_web(query, followup, provider_name, model,
                                    emit, activity)
+
+    # "open report.pdf with LibreOffice" → a named app, not the default one.
+    with_app = re.match(r"^(.+?)\s+(?:with|in|using)\s+(?:the\s+)?(.+)$",
+                        target, re.I)
+    if with_app:
+        file_part = with_app.group(1).strip()
+        file_part = re.sub(
+            r"^(?:the\s+|my\s+|a\s+|an\s+)?(?:file|folder|directory)\s+",
+            "", file_part, flags=re.I).strip()
+        app_part = with_app.group(2).strip()
+        bases = [Path(profile.workspace_dir).expanduser()] if profile.workspace_dir else []
+        file_path = app_tools.resolve_path(file_part, bases=bases)
+        entry, _, alternatives = app_tools.resolve(app_part)
+        if file_path is not None and entry is not None:
+            await _say(emit, activity, f"Opening {file_path.name} in {entry.name}…")
+            result = app_tools.launch_with(app_part, str(file_path))
+            if result.get("ok"):
+                policy.log("agent", f"open {file_path} in {entry.name}",
+                           policy.SAFE)
+                return AgentReply(
+                    f"Opening {file_path} in {entry.name}.",
+                    "agent: opened with app")
+            return AgentReply(
+                f"I couldn't open {file_path} in {entry.name}: "
+                f"{result.get('error')}",
+                "agent: open with failed")
 
     # Workspace-relative paths: resolve before handing the raw name to the
     # desktop launcher, which only knows HOME and installed apps.
@@ -2581,6 +2972,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
     if reply:
         return finalize(reply)
 
+    reply = _desktop_action(text)
+    if reply:
+        return finalize(reply)
+
     reply = _shot_action(text)
     if reply:
         return finalize(reply)
@@ -2603,6 +2998,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = await _find_action(text, profile, mem, emit, activity)
+    if reply:
+        return finalize(reply)
+
+    reply = _file_op_action(text, profile)
     if reply:
         return finalize(reply)
 
