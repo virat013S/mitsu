@@ -720,7 +720,8 @@ def test_open_followup_is_answered_from_the_page(monkeypatch, tmp_path):
                 "title": "Course", "text": "Enrollment closes in 2027."}
 
     async def fake_answer(question, page, provider, model):
-        assert "still use" in question
+        # The polite frame is stripped; the model gets the real question.
+        assert question == "if I can still use it or not."
         assert "2027" in page["text"]
         return "Yes — enrollment closes in 2027."
 
@@ -728,7 +729,31 @@ def test_open_followup_is_answered_from_the_page(monkeypatch, tmp_path):
     monkeypatch.setattr("mitsu.browser.control.run", fake_run)
     monkeypatch.setattr(agent, "_answer_from_page", fake_answer)
     reply = asyncio.run(agent._open_action(
-        "Open Air Studio course and let me know if I can still use it.",
+        "Open Air Studio course and let me know that if I can still use it or not.",
         _profile(tmp_path), MemoryStore(), None, []))
     assert reply is not None
     assert "enrollment closes in 2027" in reply.text.lower()
+
+
+def test_answer_from_page_resolves_auto_provider(monkeypatch):
+    calls: dict = {}
+
+    class FakeProvider:
+        async def chat(self, messages, model):
+            from mitsu.providers.base import ChatResult
+            calls["model"] = model
+            calls["question"] = messages[-1].content
+            return ChatResult(text="Yes.", model=model, provider="gemini")
+
+    monkeypatch.setattr("mitsu.providers.registry.smart_default",
+                        lambda: {"provider": "gemini",
+                                 "model": "gemini-2.5-flash"})
+    monkeypatch.setattr("mitsu.providers.registry.get_provider",
+                        lambda name: FakeProvider())
+    answer = asyncio.run(agent._answer_from_page(
+        "can I still use it?",
+        {"url": "https://example.com", "text": "Enrollment is open."},
+        None, None))
+    assert answer == "Yes."
+    assert calls["model"] == "gemini-2.5-flash"
+    assert "can I still use it?" in calls["question"]

@@ -1398,6 +1398,10 @@ async def _open_action(text: str, profile: UserProfile, mem: MemoryStore,
     if split:
         followup = target[split.start():].strip()
         followup = re.sub(r"^(?:and|then)\s+", "", followup, flags=re.I).strip()
+        # "let me know that if …" → "if …": the polite frame is not the question.
+        followup = re.sub(
+            r"^(?:let me know|tell me|check|see|find out|verify|confirm|report)"
+            r"\s+(?:that\s+)?", "", followup, flags=re.I).strip()
         target = target[:split.start()].strip(" ,.-")
     if not target:
         return None
@@ -1481,7 +1485,20 @@ async def _answer_from_page(question: str, page: dict,
     if not text:
         return ""
     from ..providers.base import ChatMessage
-    from ..providers.registry import get_provider
+    from ..providers.registry import get_provider, smart_default
+    # Callers may hand over "auto"/no model (the agent layer runs before the
+    # chat layer resolves it). Resolve here too, or the page read silently
+    # loses its answer.
+    if not provider_name or provider_name == "auto":
+        fallback = smart_default()
+        provider_name = fallback["provider"]
+        model = model or fallback["model"]
+    elif not model:
+        if provider_name == "ollama":
+            from ..providers.registry import _ollama_models, _pick_installed_model
+            model = _pick_installed_model(_ollama_models()) or ""
+        else:
+            model = smart_default()["model"]
     system = (
         "Answer the user's question using only the page text. If the page "
         "does not answer it, say so plainly and quote the closest relevant "
@@ -1494,10 +1511,13 @@ async def _answer_from_page(question: str, page: dict,
             f"Page URL: {page.get('url')}\n"
             f"Page text:\n{text[:8000]}")),
     ]
+    # A cold local model can take a minute to load; a cloud model should not
+    # hold the turn that long.
+    timeout = 120 if provider_name == "ollama" else 45
     try:
-        provider = get_provider(provider_name or "auto")
+        provider = get_provider(provider_name)
         res = await asyncio.wait_for(
-            provider.chat(messages, model or ""), timeout=45)
+            provider.chat(messages, model or ""), timeout=timeout)
     except Exception:
         return ""
     return (res.text or "").strip()
