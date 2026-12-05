@@ -790,3 +790,24 @@ def test_open_url_keeps_the_error_when_the_browser_fails_too(monkeypatch):
     reply = asyncio.run(agent._open_url_target(
         "https://aistudio.google.com", None, []))
     assert reply.route == "agent: open failed (https://aistudio.google.com)"
+
+
+def test_answer_from_page_keeps_a_named_provider_on_its_own_model(monkeypatch):
+    calls: dict = {}
+
+    class FakeProvider:
+        async def chat(self, messages, model):
+            from mitsu.providers.base import ChatResult
+            calls["model"] = model
+            return ChatResult(text="Yes.", model=model, provider="gemini")
+
+    # The local default must not leak into a named cloud provider.
+    monkeypatch.setattr("mitsu.providers.registry.smart_default",
+                        lambda: {"provider": "ollama",
+                                 "model": "lfm3-omni:latest"})
+    monkeypatch.setattr("mitsu.providers.registry.get_provider",
+                        lambda name: FakeProvider())
+    answer = asyncio.run(agent._answer_from_page(
+        "can I still use it?", {"text": "Enrollment is open."}, "gemini", None))
+    assert answer == "Yes."
+    assert calls["model"] == "gemini-2.5-flash"

@@ -1494,11 +1494,8 @@ async def _answer_from_page(question: str, page: dict,
         provider_name = fallback["provider"]
         model = model or fallback["model"]
     elif not model:
-        if provider_name == "ollama":
-            from ..providers.registry import _ollama_models, _pick_installed_model
-            model = _pick_installed_model(_ollama_models()) or ""
-        else:
-            model = smart_default()["model"]
+        from ..providers.registry import resolve_model
+        model = resolve_model(provider_name, "")
     system = (
         "Answer the user's question using only the page text. If the page "
         "does not answer it, say so plainly and quote the closest relevant "
