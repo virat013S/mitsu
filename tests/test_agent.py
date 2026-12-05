@@ -757,3 +757,36 @@ def test_answer_from_page_resolves_auto_provider(monkeypatch):
     assert answer == "Yes."
     assert calls["model"] == "gemini-2.5-flash"
     assert "can I still use it?" in calls["question"]
+
+
+def test_open_url_falls_back_to_browser_when_xdg_open_hangs(monkeypatch):
+    def fake_do_open(target, emit, activity, mem=None):
+        return agent.AgentReply(
+            f"Command ['/usr/bin/xdg-open', '{target}'] timed out after 10 seconds",
+            f"agent: open failed ({target})")
+
+    async def fake_run(action, **kwargs):
+        assert action == "goto"
+        assert kwargs["url"] == "https://aistudio.google.com"
+        return {"ok": True, "url": "https://aistudio.google.com",
+                "title": "AI Studio"}
+
+    monkeypatch.setattr(agent, "_do_open", fake_do_open)
+    monkeypatch.setattr("mitsu.browser.control.run", fake_run)
+    reply = asyncio.run(agent._open_url_target(
+        "https://aistudio.google.com", None, []))
+    assert reply.route == "agent: opened https://aistudio.google.com"
+
+
+def test_open_url_keeps_the_error_when_the_browser_fails_too(monkeypatch):
+    def fake_do_open(target, emit, activity, mem=None):
+        return agent.AgentReply("timed out", f"agent: open failed ({target})")
+
+    async def fake_run(action, **kwargs):
+        return {"ok": False, "error": "no browser"}
+
+    monkeypatch.setattr(agent, "_do_open", fake_do_open)
+    monkeypatch.setattr("mitsu.browser.control.run", fake_run)
+    reply = asyncio.run(agent._open_url_target(
+        "https://aistudio.google.com", None, []))
+    assert reply.route == "agent: open failed (https://aistudio.google.com)"

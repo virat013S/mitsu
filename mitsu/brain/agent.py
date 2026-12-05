@@ -1437,7 +1437,7 @@ async def _open_action(text: str, profile: UserProfile, mem: MemoryStore,
         query = browser.group(1).strip()
         url = app_tools.looks_like_url(query) or app_tools.site_url(query)
         if url:
-            return _do_open(url, emit, activity)
+            return await _open_url_target(url, emit, activity)
         return await _open_via_web(query, followup, provider_name, model,
                                    emit, activity)
 
@@ -1452,7 +1452,7 @@ async def _open_action(text: str, profile: UserProfile, mem: MemoryStore,
 
     url = app_tools.looks_like_url(target) or app_tools.site_url(target)
     if url:
-        return _do_open(url, emit, activity)
+        return await _open_url_target(url, emit, activity)
 
     reply = _do_open(target, emit, activity, mem=mem)
     if reply.route.startswith("agent: open failed") and _web_worthy(target):
@@ -1557,8 +1557,9 @@ async def _open_via_web(target: str, followup: str,
     if not best_url:
         # Last resort: open the search itself in the user's browser.
         from urllib.parse import quote_plus
-        reply = _do_open("https://www.google.com/search?q=" + quote_plus(target),
-                         emit, activity)
+        reply = await _open_url_target(
+            "https://www.google.com/search?q=" + quote_plus(target),
+            emit, activity)
         if reply.route.startswith("agent: opened"):
             reply.text = (f"I couldn't read a direct result for {target!r}, so "
                           "I opened a web search for it in your browser.")
@@ -1583,6 +1584,27 @@ async def _open_via_web(target: str, followup: str,
     opened = await browser_run("goto", url=best_url)
     if opened.get("ok"):
         return AgentReply(lead, "agent: opened web result",
+                          image=opened.get("image"))
+    return reply
+
+
+async def _open_url_target(url: str, emit: Emit,
+                           activity: list[str]) -> AgentReply:
+    """Open a URL, with a verified browser fallback.
+
+    ``xdg-open`` can hang for ten seconds when the browser is already
+    running, and the old code reported that timeout as a failure even though
+    the page was open. Drive the browser directly and check the result before
+    telling the user it did not work.
+    """
+    reply = _do_open(url, emit, activity)
+    if not reply.route.startswith("agent: open failed"):
+        return reply
+    from ..browser.control import run as browser_run
+    opened = await browser_run("goto", url=url)
+    if opened.get("ok"):
+        policy.log("agent", f"open {url}", policy.SAFE)
+        return AgentReply(f"Opening {url}.", f"agent: opened {url}",
                           image=opened.get("image"))
     return reply
 
