@@ -9,6 +9,25 @@ def test_personality_names_user():
     assert "Virat" in p
 
 
+def test_angry_personality_is_styled_but_never_abusive():
+    p = system_prompt("angry", "")
+    assert "irritable" in p
+    assert "never insult" in p
+
+
+def test_custom_personality_uses_the_users_instructions():
+    p = system_prompt("custom", "", custom_instructions="Talk like a ship computer.")
+    assert "ship computer" in p
+
+
+def test_personality_menu_includes_angry_and_custom():
+    import asyncio
+    from mitsu.server.api import personalities
+    ids = [item["id"] for item in asyncio.run(personalities())]
+    assert "angry" in ids
+    assert "custom" in ids
+
+
 def test_sudo_prefers_unprivileged(tmp_path):
     plan = plan_privilege(["pip", "install", "requests"], target=str(tmp_path))
     assert plan.mode == "unprivileged"

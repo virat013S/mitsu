@@ -72,6 +72,16 @@
         <label class="chk" title="Let Mitsu choose the best available model"><input type="checkbox" id="auto" checked/><span>Auto-route</span></label>
       </section>
 
+      <section class="card">
+        <h4>Personality</h4>
+        <label for="personality-btn">Style</label>
+        <div class="dd"><button id="personality-btn" class="dd-btn">…</button><div id="personality-list" class="dd-list hidden"></div></div>
+        <select id="personality" class="hidden"></select>
+        <div id="persona-hint" class="meta"></div>
+        <textarea id="persona-custom" class="hidden" rows="3" placeholder="Describe how Mitsu should talk. Example: dry, fast, no praise — answer first, explain after."></textarea>
+        <button id="persona-save" class="wide hidden">Save custom style</button>
+      </section>
+
       <details class="card">
         <summary>System</summary>
         <div id="sys" class="meta">…</div>
@@ -208,13 +218,10 @@
     <h2>Welcome. What should I call you?</h2>
     <p class="meta">Mitsu will remember this on this machine. You can change it later in settings.</p>
     <input id="ob-name" placeholder="Your name"/>
-    <div class="row2">
-      <select id="ob-personality">
-        <option>friendly</option><option>professional</option><option>playful</option>
-        <option>sarcastic</option><option>calm</option><option>minimal</option>
-      </select>
-      <button id="ob-go">Start</button>
-    </div>
+    <label for="ob-personality-btn">Personality</label>
+    <div class="dd"><button id="ob-personality-btn" class="dd-btn">…</button><div id="ob-personality-list" class="dd-list hidden"></div></div>
+    <select id="ob-personality" class="hidden"></select>
+    <button id="ob-go" class="wide">Start</button>
   </div>
 </div>
 

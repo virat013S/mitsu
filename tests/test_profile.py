@@ -33,3 +33,21 @@ def test_profile_schema_persists_listening_settings():
     assert p.provider_mode == "manual"
     assert p.favorite_apps == ["code"]
     assert p.talkativeness == "quiet"
+
+
+def test_profile_accepts_a_custom_persona():
+    from mitsu.server.api import ProfileIn
+    p = ProfileIn(personality="custom",
+                  custom_instructions="Answer like a ship computer.")
+    assert p.personality == "custom"
+    assert p.custom_instructions == "Answer like a ship computer."
+
+
+def test_profile_round_trips_personality_and_instructions(tmp_path, monkeypatch):
+    from mitsu.core import profile as P
+    f = tmp_path / "profile.json"
+    monkeypatch.setattr(P, "profile_path", lambda: f)
+    P.UserProfile(personality="angry", custom_instructions="grr").save()
+    loaded = P.UserProfile.load()
+    assert loaded.personality == "angry"
+    assert loaded.custom_instructions == "grr"

@@ -641,3 +641,94 @@ def test_remember_turn_leaves_normal_text_alone(monkeypatch):
     mem.remember_turn("assistant", "Nice to meet you, Mitsuki.")
     assert mem.short[0]["content"] == "my name is Mitsuki"
     assert mem.short[1]["content"] == "Nice to meet you, Mitsuki."
+
+
+def test_build_a_game_is_real_work_not_chat(monkeypatch, tmp_path):
+    profile = _profile(tmp_path)
+    monkeypatch.setattr(agent, "queue_action",
+                        lambda kind, args, summary, level: {
+                            "id": "p1", "action": kind, "summary": summary,
+                            "level": level, "args": args})
+    reply = agent._work_action(
+        "Can you build a game for Karana like Fruit Ninja right now?", profile)
+    assert reply is not None
+    assert reply.approval["action"] == "run_opencode"
+    assert "Fruit Ninja" in reply.approval["args"]["prompt"]
+    # Ordinary chat still stays chat.
+    assert agent._work_action("make a sandwich", profile) is None
+    assert agent._work_action("write a poem about rain", profile) is None
+
+
+def test_open_after_site_name_opens_the_real_site(monkeypatch, tmp_path):
+    calls: list[str] = []
+
+    def fake_do_open(target, emit, activity, mem=None):
+        calls.append(target)
+        return agent.AgentReply(f"Opening {target}.", f"agent: opened {target}")
+
+    monkeypatch.setattr(agent, "_do_open", fake_do_open)
+    reply = asyncio.run(agent._open_action(
+        "Google AI Studios, open the website now.",
+        _profile(tmp_path), MemoryStore(), None, []))
+    assert reply is not None
+    assert calls == ["https://aistudio.google.com"]
+
+
+def test_google_open_request_is_not_treated_as_a_search(monkeypatch):
+    reply = asyncio.run(agent._web_search_action(
+        "Google AI Studios, open the website now.", None, []))
+    assert reply is None
+
+
+def test_unknown_open_target_searches_and_opens_the_top_result(monkeypatch,
+                                                               tmp_path):
+    from mitsu.research.engine import Source
+
+    async def fake_search(query, limit=5):
+        assert query == "Air Studio course"
+        return [Source(title="AI Studio course", url="https://example.com/course",
+                       snippet="Enrollment is open.")]
+
+    def fake_do_open(target, emit, activity, mem=None):
+        if target.startswith("http"):
+            return agent.AgentReply(f"Opening {target}.",
+                                    f"agent: opened {target}")
+        return agent.AgentReply(
+            "I couldn't find an app called 'Air Studio course'.",
+            "agent: open failed (Air Studio course)")
+
+    monkeypatch.setattr("mitsu.research.engine.web_search", fake_search)
+    monkeypatch.setattr(agent, "_do_open", fake_do_open)
+    reply = asyncio.run(agent._open_action(
+        "Open Air Studio course and let me know that if I can still use it or not.",
+        _profile(tmp_path), MemoryStore(), None, []))
+    assert reply is not None
+    assert "top result" in reply.text
+    assert "https://example.com/course" in reply.text
+
+
+def test_open_followup_is_answered_from_the_page(monkeypatch, tmp_path):
+    from mitsu.research.engine import Source
+
+    async def fake_search(query, limit=5):
+        return [Source(title="Course", url="https://example.com/course",
+                       snippet="")]
+
+    async def fake_run(action, **kwargs):
+        assert action == "goto"
+        return {"ok": True, "url": "https://example.com/course",
+                "title": "Course", "text": "Enrollment closes in 2027."}
+
+    async def fake_answer(question, page, provider, model):
+        assert "still use" in question
+        assert "2027" in page["text"]
+        return "Yes — enrollment closes in 2027."
+
+    monkeypatch.setattr("mitsu.research.engine.web_search", fake_search)
+    monkeypatch.setattr("mitsu.browser.control.run", fake_run)
+    monkeypatch.setattr(agent, "_answer_from_page", fake_answer)
+    reply = asyncio.run(agent._open_action(
+        "Open Air Studio course and let me know if I can still use it.",
+        _profile(tmp_path), MemoryStore(), None, []))
+    assert reply is not None
+    assert "enrollment closes in 2027" in reply.text.lower()

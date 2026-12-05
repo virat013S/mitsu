@@ -75,6 +75,7 @@ class ProfileIn(BaseModel):
     language: str = "en"
     speech_rate: int = 175
     personality: str = "friendly"
+    custom_instructions: str = ""
     talkativeness: str = "normal"
     theme: str = "dark"
     default_provider: str = "auto"
@@ -118,6 +119,13 @@ async def health():
     return {"ok": True, "mode": "ONLINE" if online else "OFFLINE — LOCAL MODE",
             "online": online, "ollama": ollama_ok,
             "onboarding": not _profile.completed_onboarding}
+
+
+@app.get("/api/personalities")
+async def personalities():
+    """The picker reads one list, so the UI and the prompt cannot drift."""
+    from ..brain.personality import PRESET_INFO
+    return list(PRESET_INFO)
 
 
 @app.get("/api/profile")

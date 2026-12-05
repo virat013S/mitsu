@@ -278,7 +278,8 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
     _talk = "normal"
     if _angry or _sad:
         _talk = "quiet"
-    sys = system_prompt(profile.personality, profile.display_name, _talk)
+    sys = system_prompt(profile.personality, profile.display_name, _talk,
+                        profile.custom_instructions)
     if emotion in ("angry",) or _angry:
         sys += " The user sounds frustrated or angry: be calm, validating, and supportive. Do not argue."
     elif emotion in ("sad",) or _sad:
@@ -490,7 +491,8 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
     _talk = "normal"
     if any(w in _low for w in ("angry","furious","hate","stupid","idiot","damn","shut up","useless","sad","depressed","crying","lonely","upset","tired","exhausted","hurt")):
         _talk = "quiet"
-    sys = system_prompt(profile.personality, profile.display_name, _talk)
+    sys = system_prompt(profile.personality, profile.display_name, _talk,
+                        profile.custom_instructions)
     if any(w in _low for w in ("angry","furious","hate","stupid","idiot","damn","shut up","useless")):
         sys += " The user sounds frustrated: be calm and supportive, do not argue."
     elif any(w in _low for w in ("sad","depressed","crying","lonely","upset","tired","exhausted","hurt")):

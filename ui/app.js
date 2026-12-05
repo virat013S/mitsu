@@ -220,9 +220,10 @@ async function boot() {
   finishBoot();
   const h = await (await fetch('/api/health')).json();
   $('mode').textContent = h.mode;
-  $('net').textContent = h.ollama ? 'local' : (h.online ? 'online' : 'offline');
   profile = await (await fetch('/api/profile')).json();
   providers = await (await fetch('/api/providers?probe=1')).json();
+  paintNet();
+  await loadPersonalities();
   let defProv = profile.default_provider, defModel = profile.default_model;
   const autoMode = (profile.provider_mode || 'auto') === 'auto';
   if (!autoMode && (defProv === 'auto' || defModel === 'auto')) {
@@ -325,7 +326,70 @@ function ddFill(id, items) {
 }
 document.addEventListener('click', () => document.querySelectorAll('.dd-list').forEach(l => l.classList.add('hidden')));
 ddBuild('provider'); ddBuild('model'); ddBuild('svoice'); ddBuild('key-prov');
+ddBuild('personality'); ddBuild('ob-personality');
+// The header pill says where the brain runs: this machine or a provider.
+// Ollama being installed does not make a Gemini turn "local"; the pill
+// follows the selected provider, not the machine.
+function paintNet() {
+  const p = $('provider').value;
+  const prov = providers.find(x => x.name === p);
+  const net = $('net');
+  if (p === 'auto') {
+    net.textContent = 'auto';
+    net.title = 'Auto: local Ollama first, keyless cloud as fallback';
+    return;
+  }
+  const local = prov ? !!prov.local : p === 'ollama';
+  net.textContent = local ? 'local' : 'cloud';
+  net.title = local ? 'The model runs on this machine'
+                    : `The model runs at ${p}`;
+}
+
+// Personality is a saved profile field. The picker and the onboarding screen
+// read the same list from the server, so the labels cannot drift.
+let personalities = [];
+async function loadPersonalities() {
+  try {
+    personalities = await (await fetch('/api/personalities')).json();
+  } catch (e) {
+    personalities = [{ id: 'friendly', label: 'Friendly', hint: '' }];
+  }
+  const items = personalities.map(p => ({ v: p.id, label: p.label }));
+  ddFill('personality', items);
+  ddFill('ob-personality', items);
+  $('personality').value = profile.personality || 'friendly';
+  $('ob-personality').value = profile.personality || 'friendly';
+  ddPaint('personality'); ddPaint('ob-personality');
+  paintPersona();
+}
+function paintPersona() {
+  const id = $('personality').value || 'friendly';
+  const p = personalities.find(x => x.id === id);
+  $('persona-hint').textContent = p ? p.hint : '';
+  const custom = id === 'custom';
+  $('persona-custom').classList.toggle('hidden', !custom);
+  $('persona-save').classList.toggle('hidden', !custom);
+  if (custom) $('persona-custom').value = profile.custom_instructions || '';
+}
+async function saveProfile() {
+  await fetch('/api/profile', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(profile)
+  });
+}
+$('personality').onchange = async () => {
+  profile.personality = $('personality').value;
+  paintPersona();
+  await saveProfile();
+};
+$('persona-save').onclick = async () => {
+  profile.personality = 'custom';
+  profile.custom_instructions = $('persona-custom').value.trim();
+  await saveProfile();
+  $('persona-hint').textContent = 'Saved. Applies from the next message.';
+};
 async function refreshModels() {
+  paintNet();
   const p = $('provider').value;
   if (p === 'auto') {
     let d = { provider: 'auto', model: 'auto' };
@@ -842,6 +906,8 @@ $('ob-go').onclick = async () => {
   profile.display_name = $('ob-name').value || 'friend';
   profile.personality = $('ob-personality').value;
   profile.completed_onboarding = true;
+  $('personality').value = profile.personality;
+  ddPaint('personality'); paintPersona();
   await fetch('/api/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(profile) });
   $('onboard').classList.add('hidden');
   const g = `Hey ${profile.display_name}. What are we building today?`;

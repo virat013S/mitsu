@@ -34,6 +34,9 @@ normal app you install and run, not a character.
   codes are never stored.
 - Can look at the screen when you ask a visual question. The request is the
   permission; frames are not kept.
+- Changes personality in Settings: friendly, professional, playful, sarcastic,
+  angry, calm, minimal, or your own custom instructions. The style changes how
+  it talks, never what it is allowed to do.
 - Has short-term and long-term memory, tasks, research, file tools, and a small
   project builder.
 - Asks once before a shell command, file write, or screenshot. The approval is
@@ -187,6 +190,45 @@ from an ordinary sentence; name them explicitly.
 `/work` already runs OpenCode in your workspace, so it sees the same skills
 there, including any helper files that live beside `SKILL.md`.
 
+## Personality
+
+Settings → Personality changes how Mitsu talks. It does not change what Mitsu
+can do: the action layer, approvals, and honesty rules are the same in every
+style.
+
+- **Friendly** (default), **Professional**, **Playful**, **Sarcastic**,
+  **Angry**, **Calm**, **Minimal**.
+- **Custom** — write your own instructions, for example: "dry, fast, no praise
+  — answer first, explain after."
+
+The choice is saved in your profile and applies from the next message. You can
+also pick it on the first-run screen. Angry is a style, not abuse: Mitsu may
+grumble and be blunt, but it will not insult you, threaten you, or refuse a
+reasonable request.
+
+## Local and cloud
+
+Mitsu has two kinds of brain, and you can switch at any time in Settings →
+Model:
+
+- **Local** — Ollama on this machine. No account, no key, works offline. The
+  model is whatever you have installed.
+- **Cloud** — a hosted provider: OpenAI, OpenRouter, Gemini, Anthropic,
+  OpenCode Zen/Go, Pollinations, or any OpenAI-compatible endpoint. Cloud models
+  are larger and usually faster; a key is needed except for Pollinations.
+- **Auto** — local first. It uses Ollama when it is available and falls back to
+  keyless Pollinations when it is not. It does not spend a paid key unless you
+  pick that provider.
+
+The pill in the header shows what the current turn uses: `local`, `cloud`, or
+`auto`. It follows the provider you selected, not whether Ollama happens to be
+running. Switching takes one click and applies to the next message; there is no
+restart.
+
+Keys are probed with a small request before a provider appears in the picker,
+and are stored in the OS keychain. A provider that cannot answer is hidden
+instead of failing every turn.
+
 ## Requirements
 
 - Python 3.11 or newer
@@ -262,7 +304,9 @@ mitsu
 ```
 
 The first launch opens a short setup screen. The voice models download once.
-After that, listening and speaking work offline.
+After that, listening and speaking work offline. The installer also adds Mitsu
+to the application menu with its own icon. After an upgrade, run
+`mitsu autostart` once if the launcher still shows a cached placeholder.
 
 ## Packaged builds
 
@@ -323,12 +367,12 @@ MITSU_OLLAMA_WARM=0                # skip startup warm-up
 
 ## Hosted providers
 
-Open Settings, choose a provider, and paste a key. Mitsu probes the provider
-with a small request before adding it to the picker. A provider that cannot
-answer is hidden instead of failing every turn.
+Open Settings → Model, choose a provider, and paste a key. Mitsu probes it with
+a small request before adding it to the picker; a provider that cannot answer
+stays hidden instead of failing every turn. Keys live in the OS keychain.
 
-Auto mode stays local when Ollama is available. Picking a provider explicitly
-pins it. Switching back to auto is always one click.
+Picking a provider explicitly pins it. Switching back to auto is always one
+click. The local path is covered under [Local models](#local-models).
 
 ## Commands
 

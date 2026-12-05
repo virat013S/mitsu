@@ -431,11 +431,33 @@ def _strip_polite(text: str) -> str:
 
 _OPEN = re.compile(r"^(?:open|launch|start|boot|run)\s+(.+)$", re.I)
 _GO_TO = re.compile(r"^(?:go to|visit)\s+(.+)$", re.I)
+# "Google AI Studio, open the website now" names the thing first. Without
+# this, the "google" search verb swallows the whole sentence.
+_OPEN_AFTER = re.compile(
+    r"^(.+?)[,;:]?\s+(?:open|launch|go to|visit)\s+(?:the\s+)?"
+    r"(?:website|web site|site|page|link|it)(?:\s+(?:now|for me|please))*"
+    r"[.!]?$", re.I)
+# "open X and let me know Y" — open X, keep Y for the reply instead of
+# treating the whole sentence as an app name.
+_OPEN_FOLLOWUP = re.compile(
+    r"\s+(?:and|then)\s+(?:let me know|tell me|check|see|find out|verify|"
+    r"confirm|report)\b.*$", re.I)
 
 _WORK = re.compile(
     r"^(?:work on|work|do|fix|implement|build|refactor|edit|code|create|make|"
-    r"update|improve|optimize|debug|solve|handle)\s+(.+)$", re.I)
+    r"update|improve|optimize|debug|solve|handle|write|design|develop|"
+    r"automate|scaffold|generate|program)\s+(.+)$", re.I)
 _OPENCODE = re.compile(r"^(?:opencode|coding)\s*[:\-]?\s*(.+)$", re.I)
+
+# Things people ask an agent to build. "make a sandwich" stays chat; "make a
+# game" is real work and goes to OpenCode with one approval.
+_WORK_ARTIFACT = re.compile(
+    r"\b(?:game|app|application|website|web site|site|webpage|web page|page|"
+    r"tool|script|bot|dashboard|extension|plugin|mod|program|api|server|cli|"
+    r"scraper|crawler|automation|portfolio|landing page|clone|calculator|"
+    r"converter|downloader|tracker|editor|player|project|repo|code|function|"
+    r"class|component|feature|bug|test|readme|docs|documentation|config|"
+    r"database|schema|ui|interface)\b", re.I)
 
 _READ = re.compile(
     r"^(?:read|show|display|cat|what(?:'s| is) in|summarize|summarise|explain)"
@@ -1358,14 +1380,25 @@ def _last_found(mem: MemoryStore, index: int = 0) -> Path | None:
         return None
 
 
-def _open_action(text: str, profile: UserProfile, mem: MemoryStore,
-                 emit: Emit, activity: list[str]) -> AgentReply | None:
+async def _open_action(text: str, profile: UserProfile, mem: MemoryStore,
+                       emit: Emit, activity: list[str],
+                       provider_name: str | None = None,
+                       model: str | None = None) -> AgentReply | None:
     cleaned = _strip_polite(text)
     match = _OPEN.match(cleaned) or _GO_TO.match(cleaned)
+    if not match:
+        # "Google AI Studios, open the website now." names the target first.
+        match = _OPEN_AFTER.match(cleaned)
     if not match:
         return None
     target = match.group(1).strip()
     target = re.sub(r"\s+(?:for me|please|now|up)$", "", target, flags=re.I).strip()
+    followup = ""
+    split = _OPEN_FOLLOWUP.search(target)
+    if split:
+        followup = target[split.start():].strip()
+        followup = re.sub(r"^(?:and|then)\s+", "", followup, flags=re.I).strip()
+        target = target[:split.start()].strip(" ,.-")
     if not target:
         return None
     low = target.lower()
@@ -1393,7 +1426,7 @@ def _open_action(text: str, profile: UserProfile, mem: MemoryStore,
     if not target:
         return None
 
-    # "open X in the browser" → website or web search.
+    # "open X in the browser" → website, or search and open the top result.
     browser = re.match(r"^(.+?)\s+(?:in|on)\s+(?:the\s+)?(?:browser|web)$",
                        target, re.I)
     if browser:
@@ -1401,10 +1434,8 @@ def _open_action(text: str, profile: UserProfile, mem: MemoryStore,
         url = app_tools.looks_like_url(query) or app_tools.site_url(query)
         if url:
             return _do_open(url, emit, activity)
-        return AgentReply(
-            f"I can search the web for {query!r} or open it if you give me a URL.",
-            "agent: browser target unclear",
-        )
+        return await _open_via_web(query, followup, provider_name, model,
+                                   emit, activity)
 
     # Workspace-relative paths: resolve before handing the raw name to the
     # desktop launcher, which only knows HOME and installed apps.
@@ -1419,7 +1450,121 @@ def _open_action(text: str, profile: UserProfile, mem: MemoryStore,
     if url:
         return _do_open(url, emit, activity)
 
-    return _do_open(target, emit, activity, mem=mem)
+    reply = _do_open(target, emit, activity, mem=mem)
+    if reply.route.startswith("agent: open failed") and _web_worthy(target):
+        return await _open_via_web(target, followup, provider_name, model,
+                                   emit, activity)
+    if followup and reply.route.startswith("agent: opened"):
+        reply.text += (f"\n\nI opened it, but “{followup}” needs a look at the "
+                       "page. Say “read this page” and I'll check.")
+    return reply
+
+
+def _web_worthy(target: str) -> bool:
+    """A name that is not a path or a file, so a web search is the next step."""
+    value = (target or "").strip().strip("\"'")
+    if len(value) < 3 or any(ch in value for ch in "/\\"):
+        return False
+    if value.startswith(("~", ".")):
+        return False
+    return not bool(re.search(
+        r"\.(?:py|js|ts|tsx|jsx|rs|go|c|cpp|h|java|md|txt|json|toml|ya?ml|"
+        r"html?|css|sh|pdf|docx?|xlsx?|pptx?|png|jpe?g|gif|webp|svg|mp4|"
+        r"mkv|mp3|wav|zip|tar|gz|7z)$", value, re.I))
+
+
+async def _answer_from_page(question: str, page: dict,
+                            provider_name: str | None,
+                            model: str | None) -> str:
+    """Answer a follow-up from the page that was just opened."""
+    text = (page.get("text") or "").strip()
+    if not text:
+        return ""
+    from ..providers.base import ChatMessage
+    from ..providers.registry import get_provider
+    system = (
+        "Answer the user's question using only the page text. If the page "
+        "does not answer it, say so plainly and quote the closest relevant "
+        "line. Keep it to a few sentences."
+    )
+    messages = [
+        ChatMessage(role="system", content=system),
+        ChatMessage(role="user", content=(
+            f"Question: {question}\n\n"
+            f"Page URL: {page.get('url')}\n"
+            f"Page text:\n{text[:8000]}")),
+    ]
+    try:
+        provider = get_provider(provider_name or "auto")
+        res = await asyncio.wait_for(
+            provider.chat(messages, model or ""), timeout=45)
+    except Exception:
+        return ""
+    return (res.text or "").strip()
+
+
+async def _open_via_web(target: str, followup: str,
+                        provider_name: str | None, model: str | None,
+                        emit: Emit, activity: list[str]) -> AgentReply:
+    """No app/file matched: search for it and open the best real result."""
+    await _say(emit, activity, f"No app matches {target!r}; searching the web…")
+    from ..browser.control import run as browser_run
+    from ..research.engine import web_search
+    try:
+        sources = await asyncio.wait_for(web_search(target, limit=5), timeout=25)
+    except Exception:
+        sources = []
+    best_url = sources[0].url if sources else ""
+    best_title = sources[0].title if sources else ""
+    page: dict = {}
+    if not best_url:
+        # The plain HTTP search is often blocked. A real browser search still
+        # does the work and leaves the results on screen.
+        await _say(emit, activity, f"Searching {target!r} in the browser…")
+        found = await browser_run("type_search", query=target)
+        if found.get("ok") and found.get("results"):
+            top = found["results"][0]
+            best_url = str(top.get("url") or "")
+            best_title = str(top.get("title") or "")
+            if best_url and followup:
+                page = await browser_run("goto", url=best_url)
+        elif found.get("ok"):
+            page = found
+            best_url = str(found.get("url") or "")
+            best_title = str(found.get("title") or "")
+    elif followup:
+        page = await browser_run("goto", url=best_url)
+    if not best_url:
+        # Last resort: open the search itself in the user's browser.
+        from urllib.parse import quote_plus
+        reply = _do_open("https://www.google.com/search?q=" + quote_plus(target),
+                         emit, activity)
+        if reply.route.startswith("agent: opened"):
+            reply.text = (f"I couldn't read a direct result for {target!r}, so "
+                          "I opened a web search for it in your browser.")
+        return reply
+    lead = (f"{target!r} isn't an installed app, so I opened the top result:\n"
+            f"{best_title}\n{best_url}")
+    if followup:
+        if not page.get("ok"):
+            page = await browser_run("goto", url=best_url)
+        answer = (await _answer_from_page(followup, page, provider_name, model)
+                  if page.get("ok") else "")
+        body = f"\n\n{answer}" if answer else (
+            f"\n\nI opened the page, but I couldn't read it to answer "
+            f"“{followup}”.")
+        return AgentReply(lead + body, "agent: opened web result",
+                          image=page.get("image") if page.get("ok") else None)
+    reply = _do_open(best_url, emit, activity)
+    if reply.route.startswith("agent: opened"):
+        reply.text = lead
+        return reply
+    # xdg-open had no browser; drive one directly.
+    opened = await browser_run("goto", url=best_url)
+    if opened.get("ok"):
+        return AgentReply(lead, "agent: opened web result",
+                          image=opened.get("image"))
+    return reply
 
 
 def _do_open(target: str, emit: Emit, activity: list[str],
@@ -1647,6 +1792,14 @@ def _list_dir(path: Path, emit: Emit, activity: list[str]) -> AgentReply:
 async def _web_search_action(text: str, emit: Emit,
                              activity: list[str]) -> AgentReply | None:
     cleaned = _strip_polite(text)
+    # "Google AI Studios, open the website" is an open request, not a search
+    # for "AI Studios, open the website". A real "search for … and open …"
+    # still starts with the search verb and passes through.
+    if _OPEN_AFTER.match(cleaned) or (
+            re.search(r"\b(?:open|launch|visit|go to)\s+(?:the\s+)?"
+                      r"(?:website|web site|site|page|link|it)\b", cleaned, re.I)
+            and not re.match(r"^(?:search|look up|web search)\b", cleaned, re.I)):
+        return None
     match = _SEARCH.match(cleaned) or _SEARCH_FIND_ONLINE.match(cleaned)
     if not match:
         return None
@@ -2311,20 +2464,23 @@ def _work_action(text: str, profile: UserProfile) -> AgentReply | None:
     if not match:
         return None
     task = match.group(1).strip().strip("\"'")
+    task = re.sub(r"^(?:me|us)\s+", "", task, flags=re.I).strip()
     if len(task) < 4:
         return None
     # Avoid hijacking ordinary "make a sandwich" requests: only treat it as
-    # code work when the task mentions code-ish words or a path/extension.
+    # work when the task names a real artifact, a code-ish word, or a path.
+    # "build a game" counts even though the verb was stripped before `task`.
     codeish = bool(re.search(
         r"\b(?:code|file|function|class|bug|test|repo|project|app|script|"
         r"module|api|endpoint|server|ui|page|component|refactor|feature|"
         r"implement|fix|build|error|issue|pr|pull request|readme|docs|"
         r"documentation|config|dependency|dependencies|lint|format|typo|"
         r"style|button|form)\b", task, re.I))
+    artifact = bool(_WORK_ARTIFACT.search(cleaned))
     has_path = bool(re.search(r"[/\\.]", task)) or bool(re.search(
         r"\.(?:py|js|ts|tsx|jsx|rs|go|c|cpp|h|java|md|json|toml|yaml|yml|"
         r"html|css|sh)$", task, re.I))
-    if not explicit and not (codeish or has_path):
+    if not explicit and not (codeish or artifact or has_path):
         return None
     cwd = _work_dir(task, profile)
     model = (os.environ.get("MITSU_OPENCODE_MODEL", "").strip()
@@ -2436,7 +2592,8 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
     if reply:
         return finalize(reply)
 
-    reply = _open_action(text, profile, mem, emit, activity)
+    reply = await _open_action(text, profile, mem, emit, activity,
+                               provider_name, model)
     if reply:
         return finalize(reply)
 

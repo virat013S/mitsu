@@ -16,6 +16,7 @@ class UserProfile:
     language: str = "en"
     speech_rate: int = 175
     personality: str = "friendly"
+    custom_instructions: str = ""  # used when personality == "custom"
     talkativeness: str = "normal"  # quiet | normal | chatty
     theme: str = "dark"
     default_provider: str = "auto"  # auto = Ollama if present, else keyless cloud
