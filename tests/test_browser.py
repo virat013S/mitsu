@@ -125,7 +125,7 @@ def test_default_only_opens_default_and_does_not_claim_typing(monkeypatch):
     assert result["typed"] is False
     assert result["readable"] is False
     assert result["browser"] == "Firefox"
-    assert "bing.com/search" in opened[0]
+    assert "google.com/search" in opened[0]
 
 
 def test_run_routes_non_chromium_default_to_the_os(monkeypatch):
@@ -385,3 +385,56 @@ def test_launch_lets_the_browser_create_a_real_window():
     assert kwargs["headless"] is False
     assert "--no-startup-window" in kwargs["ignore_default_args"]
     assert "--start-maximized" in kwargs["args"]
+
+
+def test_persistent_profile_is_reused_and_its_first_tab_is_kept(monkeypatch,
+                                                               tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    class FakePage:
+        def is_closed(self):
+            return False
+
+    first = FakePage()
+    made = []
+
+    class FakeContext:
+        pages = [first]
+        browser = None
+
+        def is_closed(self):
+            return False
+
+        async def new_page(self):
+            made.append(True)
+            return FakePage()
+
+    class FakeChromium:
+        async def launch_persistent_context(self, profile, **kwargs):
+            made.append(profile)
+            assert kwargs["no_viewport"] is True
+            return FakeContext()
+
+    monkeypatch.setenv("MITSU_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(control, "default_target", lambda prefer="": {
+        "exe": "", "name": "Brave", "drivable": True, "source": "default"})
+    session = control.BrowserSession()
+    session._pw = SimpleNamespace(chromium=FakeChromium())
+
+    page = asyncio.run(session._ensure())
+    assert page is first
+    assert made[0] == str(tmp_path / "browser")
+    assert True not in made
+
+
+
+def test_brave_result_redirect_becomes_the_displayed_destination():
+    assert control._result_url(
+        "https://search.brave.com/go/v1#opaque", 
+        "github.com \u203a owner \u203a repo") == "https://github.com/owner/repo"
+
+
+def test_display_url_keeps_a_real_url_untouched():
+    assert control._display_url("https://example.com/a/b") == (
+        "https://example.com/a/b")

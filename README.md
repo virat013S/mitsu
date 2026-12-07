@@ -108,14 +108,27 @@ fix the greeting in app.py
   Edge, Vivaldi, Opera, or Chromium from the desktop's `https` association,
   in a maximized real window. A browser you name wins over the default, so
   "open brave and search for arch linux news" drives Brave even when another
-  browser owns `https`. Mitsu clicks the search box, types the query with a
-  human delay, presses Enter, reads the results, and returns the links plus a
-  screenshot. It then asks the compositor to bring that window to the front
-  and reports whether that worked; a window that stays off-screen is not
-  described as visible. Firefox and Safari cannot be scripted; Mitsu opens the
-  page in that browser and reads it with a hidden Chromium when one is
-  installed, so the answer never claims to have typed where it could not.
-  Playwright uses its own profile, so your tabs and logins are untouched.
+  browser owns `https`. A bare "open the browser" uses that browser's own
+  default search engine, read from its profile (Brave Search for Brave,
+  Google for Chrome/Chromium, and so on), not a hardcoded search host. Mitsu
+  clicks the engine's search box, types the query with a human delay, presses
+  Enter, reads the results, and returns the links plus a screenshot. It then
+  asks the compositor to bring that window to the front and reports whether
+  that worked; a window that stays off-screen is not described as visible.
+  Firefox and Safari cannot be scripted; Mitsu opens the page in that browser
+  and reads it with a hidden Chromium when one is installed, so the answer
+  never claims to have typed where it could not.
+  Mitsu keeps one dedicated browser profile (`~/.local/share/mitsu/browser`)
+  and one window across turns, so a sign-in survives a restart and repeated
+  browser requests do not spawn new Brave windows. Your own browser tabs and
+  logins are never touched.
+- **Unread Gmail** is read from that signed-in Mitsu browser: "what are my
+  unread emails? describe them" opens Gmail, collects the unread rows, and
+  describes sender, subject, snippet, and time. No Google API key or OAuth
+  client is needed. The first time, Mitsu opens Google's sign-in page and asks
+  you to sign in once in that window; the saved profile keeps the session.
+  Reading changes nothing. Sending, replying, and deleting are not performed
+  by this reader and still go through the normal approval flow.
 - **System controls** change the real machine and read the result back:
   volume up/down/set/mute, play/pause/next/previous, brightness up/down/set,
   screen lock, battery, Wi-Fi and Bluetooth status. Turning Wi-Fi or Bluetooth

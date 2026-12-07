@@ -16,10 +16,11 @@ import re
 import shutil
 import sys
 from pathlib import Path
-from urllib.parse import parse_qs, quote_plus, urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .default import (default_browser, find_named, open_default,
                       open_named)
+from .engines import default_engine, home_url, search_url
 
 _LOCK = asyncio.Lock()
 _SESSION: "BrowserSession | None" = None
@@ -162,6 +163,24 @@ def _user_agent() -> str:
             "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36")
 
 
+def _context_kwargs() -> dict:
+    return {
+        # No fixed viewport: the page uses the real window size, so a
+        # maximized browser is actually maximized.
+        "no_viewport": True,
+        "locale": "en-US",
+        "user_agent": _user_agent(),
+    }
+
+
+def _live_pages(context) -> list:
+    try:
+        return [page for page in getattr(context, "pages", [])
+                if not page.is_closed()]
+    except Exception:
+        return []
+
+
 # Kept for callers that only need the path.
 _chromium = find_browser
 
@@ -210,24 +229,52 @@ def default_target(prefer: str = "") -> dict:
 
 
 def _decode_bing(url: str) -> str:
-    """Bing wraps result links in /ck/a?u=a1<base64>. Unwrap them."""
-    if "bing.com/ck/a" not in url:
-        return url
-    try:
-        token = parse_qs(urlparse(url).query).get("u", [""])[0]
-        if token.startswith("a1"):
-            pad = "=" * (-len(token[2:]) % 4)
-            return base64.urlsafe_b64decode(token[2:] + pad).decode("utf-8", "replace")
-    except Exception:
-        pass
+    """Unwrap the redirect links search engines put in result markup."""
+    if "bing.com/ck/a" in url:
+        try:
+            token = parse_qs(urlparse(url).query).get("u", [""])[0]
+            if token.startswith("a1"):
+                pad = "=" * (-len(token[2:]) % 4)
+                return base64.urlsafe_b64decode(token[2:] + pad).decode(
+                    "utf-8", "replace")
+        except Exception:
+            return url
+    if "duckduckgo.com/l/" in url:
+        target = parse_qs(urlparse(url).query).get("uddg", [""])[0]
+        if target.startswith(("http://", "https://")):
+            return target
+    if "google.com/url" in url:
+        target = parse_qs(urlparse(url).query).get("q", [""])[0]
+        if target.startswith(("http://", "https://")):
+            return target
     return url
+
+
+def _display_url(cite: str) -> str:
+    """Turn "github.com › owner › repo" into a real link."""
+    value = (cite or "").strip()
+    if not value:
+        return ""
+    value = value.replace("›", "/").replace("\u203a", "/")
+    value = re.sub(r"\s*/\s*", "/", value)
+    value = re.sub(r"\s+", "", value)
+    if not value.startswith(("http://", "https://")):
+        value = "https://" + value
+    return value
+
+
+def _result_url(url: str, cite: str) -> str:
+    """Prefer a real destination over an engine's redirect hop."""
+    if "search.brave.com/go" in (url or ""):
+        return _display_url(cite) or url
+    return _decode_bing(url)
 
 
 def _normalise_url(value: str) -> str:
     value = (value or "").strip().strip("\"'")
     if not value:
-        return "https://www.bing.com/"
-    if not value.startswith(("http://", "https://")):
+        return "about:blank"
+    if not value.startswith(("http://", "https://", "about:")):
         value = "https://" + value
     return value
 
@@ -240,8 +287,29 @@ class BrowserSession:
         self._page = None
         self._label = ""
         self._prefer = ""
+        self._persistent = True
         self._headless = os.environ.get("MITSU_BROWSER_HEADLESS", "").lower() in {
             "1", "true", "yes", "on"}
+
+    def _profile_dir(self):
+        """The saved Mitsu browser profile, so logins survive restarts."""
+        override = os.environ.get("MITSU_BROWSER_PROFILE", "").strip()
+        if override:
+            path = Path(override).expanduser()
+        else:
+            from ..core.paths import data_dir
+            path = data_dir() / "browser"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def _engine(self) -> dict:
+        target = default_target(self._prefer)
+        return default_engine(target.get("name", ""), target.get("exe", ""))
+
+    def _alive(self) -> bool:
+        if self._context is not None and not self._context.is_closed():
+            return True
+        return bool(self._browser is not None and self._browser.is_connected())
 
     def has_page(self) -> bool:
         return self._page is not None and not self._page.is_closed()
@@ -256,11 +324,11 @@ class BrowserSession:
         want = (prefer or "").strip().lower()
         if want == self._prefer:
             return
-        if not want and self._browser is not None \
-                and self._browser.is_connected():
+        if not want and self._alive():
             self._prefer = ""
             return
-        if self._page is not None or self._browser is not None:
+        if self._page is not None or self._browser is not None \
+                or self._context is not None:
             await self.close()
         self._prefer = want
 
@@ -270,7 +338,16 @@ class BrowserSession:
         if self._context is not None and self._context.is_closed():
             self._context = None
             self._page = None
-        if self._page is not None and not self._page.is_closed():
+        if self._context is not None and not self._context.is_closed():
+            if self._page is not None and not self._page.is_closed():
+                return self._page
+            # A persistent context already has the browser's first tab; use
+            # it instead of opening a second blank window beside it.
+            pages = _live_pages(self._context)
+            self._page = pages[0] if pages else await self._context.new_page()
+            return self._page
+        if self._page is not None and not self._page.is_closed() \
+                and self._browser is not None and self._browser.is_connected():
             return self._page
         try:
             from playwright.async_api import async_playwright
@@ -286,10 +363,14 @@ class BrowserSession:
             self._label = (target["name"] if target["drivable"]
                            else Path(executable).name if executable else "Chromium")
             kwargs = _launch_kwargs(self._headless)
+            kwargs.update(_context_kwargs())
             if executable:
                 kwargs["executable_path"] = executable
             try:
-                self._browser = await self._pw.chromium.launch(**kwargs)
+                self._context = await self._pw.chromium.launch_persistent_context(
+                    str(self._profile_dir()), **kwargs)
+                self._browser = self._context.browser
+                self._persistent = True
             except Exception:
                 # A distro wrapper or an old build can refuse Playwright's
                 # flags. Retry with the browser Playwright ships before
@@ -298,29 +379,28 @@ class BrowserSession:
                 kwargs.pop("executable_path", None)
                 self._label = "Chromium"
                 try:
-                    self._browser = await self._pw.chromium.launch(**kwargs)
+                    self._context = await self._pw.chromium.launch_persistent_context(
+                        str(self._profile_dir()), **kwargs)
+                    self._browser = self._context.browser
+                    self._persistent = True
                 except Exception:
                     kwargs["headless"] = True
                     self._label = "headless Chromium"
+                    self._persistent = False
                     try:
-                        self._browser = await self._pw.chromium.launch(**kwargs)
+                        self._context = await self._pw.chromium.launch_persistent_context(
+                            str(self._profile_dir()), **kwargs)
+                        self._browser = self._context.browser
                     except Exception as exc:
                         raise RuntimeError(
                             "No usable Chromium browser was found. Install "
                             "Chrome, Chromium, Brave, or Edge, or run "
                             "`python -m playwright install chromium` and try "
                             f"again. ({exc})") from exc
-            self._context = None
-            self._page = None
         if self._context is None:
-            self._context = await self._browser.new_context(
-                # No fixed viewport: the page uses the real window size, so a
-                # maximized browser is actually maximized.
-                no_viewport=True,
-                locale="en-US",
-                user_agent=_user_agent(),
-            )
-        self._page = await self._context.new_page()
+            self._context = await self._browser.new_context(**_context_kwargs())
+        pages = _live_pages(self._context)
+        self._page = pages[0] if pages else await self._context.new_page()
         return self._page
 
     async def open(self, url: str = "") -> dict:
@@ -329,30 +409,36 @@ class BrowserSession:
         if not url and self.has_page():
             return await self._snapshot(self._page)
         page = await self._ensure()
-        target = _normalise_url(url) if url else "https://www.bing.com/"
+        engine = self._engine()
+        target = _normalise_url(url) if url else home_url(engine)
         await page.goto(target, wait_until="domcontentloaded", timeout=30_000)
         await page.wait_for_timeout(800)
-        return await self._snapshot(page)
+        result = await self._snapshot(page)
+        result["engine"] = engine.get("name", "")
+        result["search_home"] = home_url(engine)
+        return result
 
     async def goto(self, url: str) -> dict:
         page = await self._ensure()
-        await page.goto(_normalise_url(url), wait_until="domcontentloaded",
-                        timeout=30_000)
+        target = _normalise_url(url) if url else home_url(self._engine())
+        await page.goto(target, wait_until="domcontentloaded", timeout=30_000)
         await page.wait_for_timeout(1200)
         return await self._snapshot(page)
 
     async def search(self, query: str) -> dict:
         page = await self._ensure()
-        url = "https://www.bing.com/search?q=" + quote_plus(query)
+        engine = self._engine()
+        url = search_url(query, engine)
         await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
         await page.wait_for_timeout(1800)
-        return await self._results(page, query)
+        return await self._results(page, query, engine=engine)
 
     async def type_search(self, query: str) -> dict:
-        """Open Bing, click the search box, type visibly, then press Enter."""
+        """Open the default engine, type in its box, then press Enter."""
         page = await self._ensure()
-        await page.goto("https://www.bing.com/", wait_until="domcontentloaded",
-                        timeout=30_000)
+        engine = self._engine()
+        home = home_url(engine)
+        await page.goto(home, wait_until="domcontentloaded", timeout=30_000)
         await page.wait_for_timeout(800)
         box = None
         for selector in ("textarea[name='q']", "input[name='q']",
@@ -365,14 +451,22 @@ class BrowserSession:
             except Exception:
                 continue
         if box is None:
-            return {"ok": False, "error": "could not find the Bing search box"}
+            # The engine home has no box we can drive (or it is a minimal
+            # page). Use its recorded search URL, which still honors the
+            # user's default engine.
+            await page.goto(search_url(query, engine),
+                            wait_until="domcontentloaded", timeout=30_000)
+            await page.wait_for_timeout(1800)
+            result = await self._results(page, query, engine=engine)
+            result["typed"] = False
+            return result
         await box.click()
         await box.fill("")
         await box.type(query, delay=45)
         await page.wait_for_timeout(250)
         await page.keyboard.press("Enter")
         await page.wait_for_timeout(2200)
-        return await self._results(page, query)
+        return await self._results(page, query, engine=engine)
 
     async def click(self, target: str) -> dict:
         page = await self._ensure()
@@ -395,6 +489,16 @@ class BrowserSession:
         return {"ok": True, "url": page.url, "title": await page.title(),
                 "text": body[:12_000]}
 
+    async def unread_email(self, limit: int = 10) -> dict:
+        """Read unread Gmail rows from the signed-in Mitsu profile."""
+        from .email import read_unread
+        page = await self._ensure()
+        result = await read_unread(page, limit=limit)
+        result["browser"] = self._label
+        result["headless"] = self._label.startswith("headless")
+        result["persistent"] = self._persistent
+        return result
+
     async def reset_after_crash(self) -> None:
         """Drop a page the browser closed on its own and keep the session.
 
@@ -402,8 +506,7 @@ class BrowserSession:
         startup. The context is still usable, so a fresh page is enough; a
         dead context or browser is restarted from scratch.
         """
-        if self._context is not None and not self._context.is_closed() \
-                and self._browser is not None and self._browser.is_connected():
+        if self._context is not None and not self._context.is_closed():
             self._page = None
             return
         await self.close()
@@ -424,10 +527,10 @@ class BrowserSession:
             self._pw = None
         return {"ok": True}
 
-    async def _results(self, page, query: str) -> dict:
+    async def _results(self, page, query: str, engine: dict | None = None) -> dict:
         results = await _extract_results(page)
         for item in results:
-            item["url"] = _decode_bing(item.get("url", ""))
+            item["url"] = _result_url(item.get("url", ""), item.get("cite", ""))
         body = await page.inner_text("body")
         shot = await page.screenshot(type="png", full_page=False)
         return {
@@ -436,6 +539,7 @@ class BrowserSession:
             "title": await page.title(),
             "query": query,
             "browser": self._label,
+            "engine": (engine or {}).get("name", ""),
             "headless": self._label.startswith("headless"),
             "typed": True,
             "results": results,
@@ -459,16 +563,37 @@ class BrowserSession:
 
 async def _extract_results(page) -> list[dict]:
     return await page.evaluate("""() => {
+        const clean = (value) => (value || '').replace(/\\s+/g, ' ').trim();
+        const seen = new Set();
         const out = [];
-        for (const item of document.querySelectorAll('li.b_algo')) {
-            const a = item.querySelector('h2 a');
-            if (!a) continue;
-            const title = (a.innerText || '').trim();
-            const url = a.href || '';
-            const cite = (item.querySelector('cite')?.innerText || '').trim();
-            const snippet = (item.querySelector('.b_caption p')?.innerText || '').trim();
-            if (title && url) out.push({title, url, cite, snippet});
-            if (out.length >= 8) break;
+        const configs = [
+            ['li.b_algo', 'h2 a', 'h2 a', '.b_caption p', 'cite'],
+            ['div.MjjYud', 'h3', 'a', '.VwiC3b', 'cite'],
+            ['div.g', 'h3', 'a', '.VwiC3b', 'cite'],
+            ['article[data-testid="result"]', 'h2', 'a[data-testid="result-title-a"]', '.result__snippet', '.result__url'],
+            ['div.snippet', '.title', 'a', '.generic-snippet, .snippet-description, .snippet-content', '.url-wrapper, .snippet-url'],
+            ['div.result', 'h2 a', 'h2 a', '.result__snippet', '.result__url']
+        ];
+        for (const [container, titleSel, linkSel, snippetSel, urlSel] of configs) {
+            for (const item of document.querySelectorAll(container)) {
+                const a = item.querySelector(linkSel);
+                if (!a) continue;
+                const url = a.href || '';
+                if (!/^https?:/i.test(url) || seen.has(url)) continue;
+                const titleNode = item.querySelector(titleSel) || a;
+                const title = clean(titleNode.innerText || titleNode.textContent);
+                if (!title) continue;
+                const citeNode = item.querySelector(urlSel) || item.querySelector('cite');
+                const snippetNode = item.querySelector(snippetSel);
+                seen.add(url);
+                out.push({
+                    title,
+                    url,
+                    cite: clean(citeNode && citeNode.innerText),
+                    snippet: clean(snippetNode && snippetNode.innerText)
+                });
+                if (out.length >= 10) return out;
+            }
         }
         return out;
     }""")
@@ -495,7 +620,8 @@ async def _read_headless(url: str) -> dict:
                 await page.wait_for_timeout(1800)
                 results = await _extract_results(page)
                 for item in results:
-                    item["url"] = _decode_bing(item.get("url", ""))
+                    item["url"] = _result_url(item.get("url", ""),
+                                              item.get("cite", ""))
                 body = await page.inner_text("body")
                 shot = await page.screenshot(type="png", full_page=False)
                 return {
@@ -522,10 +648,11 @@ async def _default_only(action: str, *, query: str = "", url: str = "",
     """
     target = default_target(prefer) if prefer else default_target()
     name = target["name"]
+    engine = default_engine(name, target.get("exe", ""))
     if action == "open":
-        page_url = "https://www.bing.com/"
+        page_url = home_url(engine)
     elif action in ("search", "type_search"):
-        page_url = "https://www.bing.com/search?q=" + quote_plus(query)
+        page_url = search_url(query, engine)
     else:
         page_url = _normalise_url(url)
 
@@ -544,6 +671,7 @@ async def _default_only(action: str, *, query: str = "", url: str = "",
         "url": page_url,
         "title": read.get("title") or name,
         "browser": name,
+        "engine": engine.get("name", ""),
         "typed": False,
         "readable": bool(read),
         "results": read.get("results", []),
@@ -582,7 +710,7 @@ async def run(action: str, prefer: str = "", **kwargs) -> dict:
     async with _LOCK:
         result = await _run_once(session, action, prefer, **kwargs)
         retryable = action in {"open", "goto", "search", "type_search",
-                               "screenshot", "text"}
+                               "screenshot", "text", "email_unread"}
         for attempt in range(2):
             error = str(result.get("error") or "")
             crashed = ("has been closed" in error
@@ -632,6 +760,13 @@ async def _run_once(session: "BrowserSession", action: str, prefer: str,
                              "Ask me to open a page first; I will show it "
                              "there and read it separately.",
                 }
+        if action == "email_unread" and not target["drivable"]:
+            return {
+                "ok": False,
+                "error": f"{target['name']} cannot be read directly. Make a "
+                         "Chromium browser (Brave, Chrome, Edge, or Chromium) "
+                         "the default, then ask again.",
+            }
         if action == "open":
             result = await session.open(kwargs.get("url", ""))
         elif action == "goto":
@@ -640,6 +775,8 @@ async def _run_once(session: "BrowserSession", action: str, prefer: str,
             result = await session.search(kwargs.get("query", ""))
         elif action == "type_search":
             result = await session.type_search(kwargs.get("query", ""))
+        elif action == "email_unread":
+            result = await session.unread_email(limit=kwargs.get("limit", 10))
         elif action == "click":
             result = await session.click(kwargs.get("target", ""))
         elif action == "screenshot":

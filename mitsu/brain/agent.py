@@ -684,6 +684,19 @@ _BROWSER_REST_TYPE = re.compile(
 _BROWSER_REST_GO = re.compile(
     r"^(?:and\s+)?(?:go to|navigate to|visit|open)\s+(.+)$", re.I)
 
+_EMAIL_READ = re.compile(
+    r"\b(?:unread|new)\s+(?:e-?mails?|mails?|messages?|inbox)\b"
+    r"|\b(?:check|read|describe|summari[sz]e|list|show\s+me)\b[^.?!]{0,50}"
+    r"\b(?:e-?mails?|gmail|inbox)\b"
+    r"|\b(?:any|what(?:'s| is| are))\b[^.?!]{0,40}"
+    r"\b(?:unread|inbox|e-?mails?)\b",
+    re.I,
+)
+_EMAIL_WRITE = re.compile(
+    r"\b(?:send|compose|write|draft|reply|forward|delete|archive|mark)\b",
+    re.I,
+)
+
 
 def _browser_prefer(name: str) -> str:
     """Turn a spoken browser name into the name ``find_named`` understands."""
@@ -749,6 +762,10 @@ _MEDIA_NEXT = re.compile(
     r"^(?:next|skip)(?:\s+(?:the\s+)?(?:track|song|video|media))?$", re.I)
 _MEDIA_PREV = re.compile(
     r"^(?:previous|last)(?:\s+(?:the\s+)?(?:track|song|video|media))?$", re.I)
+_NOW_PLAYING = re.compile(
+    r"^(?:what(?:'s| is)\s+playing|what\s+song\s+is\s+(?:this|playing)|"
+    r"now\s+playing|current\s+(?:track|song)|what\s+music\s+is\s+playing)$",
+    re.I)
 
 _LOCK = re.compile(
     r"^(?:lock|lock\s+(?:the|my)\s+(?:screen|session|computer|desktop)|"
@@ -829,7 +846,9 @@ def _volume_reply(result: dict, activity: str) -> AgentReply:
 
 def _system_action(text: str) -> AgentReply | None:
     """Run real volume, media, brightness, lock, radio, and battery actions."""
-    cleaned = _strip_polite(text).strip().rstrip("?!. ")
+    # Trim the question mark first so "can you play music for me?" still
+    # exposes the polite suffix to _strip_polite.
+    cleaned = _strip_polite(text.strip().rstrip("?!. ")).strip().rstrip("?!. ")
     from ..desktop import system as sys_tools
 
     if _VOLUME_UP.fullmatch(cleaned):
@@ -887,9 +906,30 @@ def _system_action(text: str) -> AgentReply | None:
             return AgentReply(
                 f"I couldn't control playback: {result.get('error')}",
                 "agent: media failed", activity=["Media control failed"])
+        track = (result.get("track") or "").strip()
+        status = (result.get("status") or "").strip()
+        detail = f"{status}: {track}" if track else status
+        if result.get("launched"):
+            detail += " (opened Spotify)"
         return AgentReply(
-            f"Playback: {result.get('status')}.",
+            f"Playback: {detail}.",
             "agent: media", activity=[f"Player {media_action}."])
+
+    if _NOW_PLAYING.fullmatch(cleaned):
+        result = sys_tools.now_playing()
+        if not result.get("ok"):
+            return AgentReply(
+                f"Nothing is playing right now: {result.get('error')}",
+                "agent: media none", activity=["Checked the player."])
+        track = (result.get("track") or "").strip()
+        status = (result.get("status") or "").strip()
+        if track:
+            return AgentReply(
+                f"{track} — {status}.",
+                "agent: media now playing", activity=["Read the current track."])
+        return AgentReply(
+            f"Spotify is {status}, but no track is loaded.",
+            "agent: media now playing", activity=["Read the player status."])
 
     if _LOCK.fullmatch(cleaned):
         result = sys_tools.lock_screen()
@@ -1631,19 +1671,21 @@ def _capabilities(text: str) -> AgentReply | None:
     return AgentReply(
         "I'm Mitsu, your desktop agent. I can:\n"
         "• open apps, files, folders, and websites — including “open photo.png with GIMP”\n"
-        "• open a real browser, type your search, and show the results\n"
+        "• open a real browser on your own default search engine, type your search, and show the results\n"
+        "• play, pause, skip, and check music in your own player\n"
+        "• read your unread Gmail in the browser you sign in to once\n"
         "• type text, press keys, and use the clipboard on your desktop\n"
         "• move, copy, rename, trash files and create folders\n"
         "• edit files directly, or draft a code change for your approval\n"
         "• find files on your disk\n"
         "• read and list files\n"
         "• search the web\n"
-        "• look at your screen\n"
+        "• look at your screen, control volume, brightness, windows, battery, Wi-Fi, and Bluetooth\n"
         "• remember things automatically\n"
         "• run terminal commands and write files after you approve them\n\n"
-        "Try: “open browser and type mitsu desktop agent”, "
-        "“replace hello with goodbye in notes.txt”, “find my resume in my "
-        "disk”, “read ~/notes.md”, or “what do you remember?”",
+        "Try: “open browser and type mitsu desktop agent”, “play some music”, "
+        "“what are my unread emails?”, “replace hello with goodbye in notes.txt”, "
+        "“find my resume in my disk”, “read ~/notes.md”, or “what do you remember?”",
         "agent: capabilities",
     )
 
@@ -2563,6 +2605,64 @@ def _browser_lead(result: dict) -> str:
     return ""
 
 
+async def _email_action(text: str, emit: Emit,
+                        activity: list[str]) -> AgentReply | None:
+    """Read unread Gmail when the user asks what is in their inbox.
+
+    Reading is safe and needs no approval. Sending, replying, or deleting is
+    never done here; those words fall through to the normal approval flow.
+    """
+    if _EMAIL_WRITE.search(text) or not _EMAIL_READ.search(text):
+        return None
+    await _say(emit, activity, "Opening your Gmail inbox…")
+    from ..browser.control import run as browser_run
+    result = await browser_run("email_unread", limit=10)
+    if not result.get("ok"):
+        if result.get("needs_login"):
+            return AgentReply(
+                "Gmail is open in the Mitsu browser, but it isn't signed in "
+                "yet. Sign in once in that window — the session is saved for "
+                "next time — then ask me again and I'll read your unread mail.",
+                "agent: email sign-in",
+                activity=["Waiting for the Gmail sign-in."],
+            )
+        return AgentReply(
+            f"I couldn't read Gmail: {result.get('error') or 'unknown error'}",
+            "agent: email failed",
+            activity=["Could not read Gmail."],
+        )
+    emails = result.get("emails") or []
+    total = int(result.get("total") or len(emails))
+    if not emails:
+        return AgentReply(
+            "There are no unread emails in your Gmail inbox right now.",
+            "agent: email empty",
+            activity=["Checked Gmail: no unread mail."],
+            memory_text="Checked Gmail: no unread mail.",
+        )
+    lines: list[str] = []
+    for index, item in enumerate(emails, 1):
+        sender = (item.get("sender") or item.get("email")
+                  or "Unknown sender").strip()
+        subject = (item.get("subject") or "(no subject)").strip()
+        when = f" · {item['time']}" if item.get("time") else ""
+        lines.append(f"{index}. {sender} — {subject}{when}")
+        snippet = (item.get("snippet") or "").strip()
+        if snippet:
+            lines.append(f"   {snippet[:220]}")
+    count = f"{total} unread email{'s' if total != 1 else ''}"
+    if total > len(emails):
+        lead = (f"You have {count}. Here are the first {len(emails)}:")
+    else:
+        lead = f"You have {count}:"
+    return AgentReply(
+        lead + "\n\n" + "\n".join(lines),
+        "agent: email unread",
+        activity=["Read your Gmail inbox."],
+        memory_text=f"Checked Gmail: {count}.",
+    )
+
+
 async def _browser_action(text: str, emit: Emit,
                           activity: list[str]) -> AgentReply | None:
     cleaned = _strip_polite(text)
@@ -2665,6 +2765,7 @@ async def _browser_action(text: str, emit: Emit,
     if action == "type_search":
         results = result.get("results") or []
         browser = result.get("browser") or "the browser"
+        engine = result.get("engine") or ""
         typed = result.get("typed", True)
         lines: list[str] = []
         for index, item in enumerate(results[:6], 1):
@@ -2680,14 +2781,15 @@ async def _browser_action(text: str, emit: Emit,
                 lead = (f"I typed “{query}” into {browser}. It is running "
                         "headless, so there is no window to show.")
             else:
-                lead = f"I typed “{query}” into {browser}{_browser_lead(result)}."
+                engine_bit = f" using {engine}" if engine else ""
+                lead = (f"I typed “{query}” into {browser}{engine_bit}"
+                        f"{_browser_lead(result)}.")
                 if result.get("focused") is False and result.get("focus_supported"):
                     lead += " The results are open."
         else:
             lead = (f"I opened the search for “{query}” in {browser}"
-                    f"{_browser_lead(result)}. "
-                    f"I can't type inside {browser}, so I opened the results "
-                    "page directly.")
+                    f"{_browser_lead(result)}. Its search box was not "
+                    "available, so I opened the results page directly.")
         if note:
             lead += f" {note}"
         if not lines:
@@ -2733,12 +2835,14 @@ async def _browser_action(text: str, emit: Emit,
                           image=result.get("image"))
     browser = result.get("browser") or "Your browser"
     note = result.get("note")
+    engine = result.get("engine") or ""
     if result.get("headless"):
         lead = (f"{browser} is open, but it is running headless, so there is "
                 "no window to show.")
     else:
-        lead = (f"{browser} is open{_browser_lead(result)}. Tell me what to "
-                "search for or which page to open.")
+        where = f" on {engine}" if engine else ""
+        lead = (f"{browser} is open{where}{_browser_lead(result)}. Tell me "
+                "what to search for or which page to open.")
         if result.get("focused") is False and result.get("focus_supported"):
             lead += (" The window exists but the compositor did not bring it "
                      "to the front.")
@@ -2986,6 +3090,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = _work_action(text, profile)
+    if reply:
+        return finalize(reply)
+
+    reply = await _email_action(text, emit, activity)
     if reply:
         return finalize(reply)
 

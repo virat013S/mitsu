@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 
 def _run(argv: list[str], timeout: float = 8.0) -> tuple[int, str, str]:
@@ -160,21 +161,117 @@ def set_mute(muted: bool | None = None) -> dict:
 # media
 # ---------------------------------------------------------------------------
 
+def _playerctl():
+    return shutil.which("playerctl")
+
+
+def _players(playerctl: str) -> list[str]:
+    rc, out, err = _run([playerctl, "-l"])
+    if rc != 0 or "no players" in (out + " " + err).lower():
+        return []
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _launch_music_player() -> dict:
+    """Start the user's music app when nothing is playing yet."""
+    from . import apps
+    result = apps.launch("spotify")
+    if result.get("ok"):
+        return result
+    # The launcher is installed on some distributions without a desktop
+    # entry; try it directly before giving up.
+    launcher = shutil.which("spotify-launcher") or shutil.which("spotify")
+    if launcher:
+        try:
+            subprocess.Popen([launcher], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+            return {"ok": True, "name": "Spotify"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    return result
+
+
 def media(action: str) -> dict:
-    playerctl = shutil.which("playerctl")
+    playerctl = _playerctl()
     if not playerctl:
         return {"ok": False, "error": "playerctl is not installed"}
-    rc, out, err = _run([playerctl, "status"])
-    if rc != 0 or "no players" in (out + " " + err).lower():
+    players = _players(playerctl)
+    launched = False
+    if not players and action == "play":
+        started = _launch_music_player()
+        if not started.get("ok"):
+            return {
+                "ok": False,
+                "error": (started.get("error")
+                          or "no music app is installed and no player is running"),
+            }
+        launched = True
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            players = _players(playerctl)
+            if players:
+                break
+            time.sleep(0.5)
+    if not players:
         return {"ok": False, "error": "no media player is running"}
+
+    prefix = [playerctl, "-p", players[0]]
     if action:
-        rc, _, err = _run([playerctl, action])
+        rc, _, err = _run(prefix + [action])
+        if rc != 0:
+            rc, _, err = _run([playerctl, action])
         if rc != 0:
             return {"ok": False, "error": err or f"playerctl {action} failed"}
-    rc, out, err = _run([playerctl, "status"])
+        if action == "play":
+            # A freshly launched Spotify can accept play while still paused.
+            rc, out, _ = _run(prefix + ["status"])
+            if rc == 0 and out.strip().lower() == "paused":
+                _run(prefix + ["play-pause"])
+    expected = {"play": "playing", "pause": "paused",
+                "stop": "stopped"}.get(action)
+    status = ""
+    for _ in range(12):
+        rc, out, err = _run(prefix + ["status"])
+        if rc != 0:
+            return {"ok": False,
+                    "error": err or "could not read the player status"}
+        status = out or "Unknown"
+        if not expected or expected in status.lower():
+            break
+        # Spotify accepts the command before it updates MPRIS; read the
+        # real state a moment later instead of reporting the old one.
+        time.sleep(0.1)
+    rc2, track, _ = _run(prefix + ["metadata", "--format",
+                                   "{{artist}} — {{title}}"])
+    track = (track or "").strip(" —-")
+    return {
+        "ok": True,
+        "status": status,
+        "player": players[0],
+        "track": track,
+        "launched": launched,
+    }
+
+
+def now_playing() -> dict:
+    playerctl = _playerctl()
+    if not playerctl:
+        return {"ok": False, "error": "playerctl is not installed"}
+    players = _players(playerctl)
+    if not players:
+        return {"ok": False, "error": "no media player is running"}
+    prefix = [playerctl, "-p", players[0]]
+    rc, status, err = _run(prefix + ["status"])
     if rc != 0:
         return {"ok": False, "error": err or "could not read the player status"}
-    return {"ok": True, "status": out or "Unknown"}
+    rc2, track, _ = _run(prefix + ["metadata", "--format",
+                                   "{{artist}} — {{title}}"])
+    return {
+        "ok": True,
+        "status": status or "Unknown",
+        "player": players[0],
+        "track": (track or "").strip(" —-"),
+    }
 
 
 # ---------------------------------------------------------------------------
