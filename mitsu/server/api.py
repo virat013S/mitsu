@@ -41,7 +41,21 @@ def _ui_dir() -> Path:
 
 
 UI_DIR = _ui_dir()
-app = FastAPI(title="Mitsu")
+
+
+def _make_app() -> FastAPI:
+    """Mitsu does not emit OpenTelemetry; keep newer FastAPI builds from
+    wiring it in. Some FastAPI releases call the OpenTelemetry logging API
+    with arguments its own installed version rejects, which would turn every
+    request into a 500. Older FastAPI builds simply lack the toggle."""
+    try:
+        return FastAPI(title="Mitsu", telemetry={
+            "tracing": False, "metrics": False, "logs": False})
+    except TypeError:
+        return FastAPI(title="Mitsu")
+
+
+app = _make_app()
 
 
 @app.middleware("http")
