@@ -232,9 +232,18 @@ class BrowserSession:
         return self._page is not None and not self._page.is_closed()
 
     async def configure(self, prefer: str) -> None:
-        """Switch to a named browser, closing the old session if needed."""
+        """Switch to a named browser, without relaunching the current one.
+
+        Going back to "default" must not close the window the user is
+        already looking at. Only an explicit switch to a different browser
+        closes the old session.
+        """
         want = (prefer or "").strip().lower()
         if want == self._prefer:
+            return
+        if not want and self._browser is not None \
+                and self._browser.is_connected():
+            self._prefer = ""
             return
         if self._page is not None or self._browser is not None:
             await self.close()
@@ -301,6 +310,10 @@ class BrowserSession:
         return self._page
 
     async def open(self, url: str = "") -> dict:
+        # A bare "open the browser" reuses the window that is already open
+        # instead of spawning another Brave window.
+        if not url and self.has_page():
+            return await self._snapshot(self._page)
         page = await self._ensure()
         target = _normalise_url(url) if url else "https://www.bing.com/"
         await page.goto(target, wait_until="domcontentloaded", timeout=30_000)
@@ -367,6 +380,19 @@ class BrowserSession:
         body = await page.inner_text("body")
         return {"ok": True, "url": page.url, "title": await page.title(),
                 "text": body[:12_000]}
+
+    async def reset_after_crash(self) -> None:
+        """Drop a page the browser closed on its own and keep the session.
+
+        Brave can close the initial Playwright page while it finishes its own
+        startup. The context is still usable, so a fresh page is enough; a
+        dead context or browser is restarted from scratch.
+        """
+        if self._context is not None and not self._context.is_closed() \
+                and self._browser is not None and self._browser.is_connected():
+            self._page = None
+            return
+        await self.close()
 
     async def close(self) -> dict:
         for obj in (self._page, self._context, self._browser):
@@ -534,61 +560,83 @@ async def run(action: str, prefer: str = "", **kwargs) -> dict:
 
     ``prefer`` names a browser the user asked for ("brave", "firefox", ...).
     It is resolved fresh each turn, so a spoken browser name is honored even
-    when it is not the desktop default.
+    when it is not the desktop default. A browser can close the page it
+    handed us during its own startup; that is retried once instead of being
+    reported as a failed action.
     """
     session = get_session()
     async with _LOCK:
-        try:
-            if action == "close":
-                return await session.close()
-            await session.configure(prefer)
-            target = default_target(prefer) if prefer else default_target()
-            if target.get("source") == "missing":
-                return {"ok": False,
-                        "error": f"{target['name']} is not installed."}
-            if action in {"open", "goto", "search", "type_search"}:
-                if not target["drivable"]:
-                    # Firefox or Safari: show the page in that real window;
-                    # quote it from a hidden Chromium when one exists.
-                    if prefer:
-                        result = await _default_only(
-                            action, query=kwargs.get("query", ""),
-                            url=kwargs.get("url", ""), prefer=prefer)
-                    else:
-                        result = await _default_only(
-                            action, query=kwargs.get("query", ""),
-                            url=kwargs.get("url", ""))
-                    if target.get("note"):
-                        result["note"] = target["note"]
-                    return _focus_result(
-                        result, result.get("browser") or target["name"])
-            if action in {"click", "screenshot", "text"}:
-                if not target["drivable"] and not session.has_page():
-                    return {
-                        "ok": False,
-                        "error": f"{target['name']} cannot be driven directly. "
-                                 "Ask me to open a page first; I will show it "
-                                 "there and read it separately.",
-                    }
-            if action == "open":
-                result = await session.open(kwargs.get("url", ""))
-            elif action == "goto":
-                result = await session.goto(kwargs.get("url", ""))
-            elif action == "search":
-                result = await session.search(kwargs.get("query", ""))
-            elif action == "type_search":
-                result = await session.type_search(kwargs.get("query", ""))
-            elif action == "click":
-                result = await session.click(kwargs.get("target", ""))
-            elif action == "screenshot":
-                result = await session.screenshot()
-            elif action == "text":
-                result = await session.text()
+        result = await _run_once(session, action, prefer, **kwargs)
+        retryable = action in {"open", "goto", "search", "type_search",
+                               "screenshot", "text"}
+        for attempt in range(2):
+            error = str(result.get("error") or "")
+            crashed = ("has been closed" in error
+                       or "ERR_ABORTED" in error)
+            if (not retryable or result.get("ok") or action == "close"
+                    or not crashed):
+                break
+            if attempt == 0:
+                await session.reset_after_crash()
             else:
-                return {"ok": False, "error": f"unknown browser action {action!r}"}
-            if target.get("note"):
-                result["note"] = target["note"]
-            return _focus_result(
-                result, result.get("browser") or target["name"])
-        except Exception as exc:
-            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                await session.close()
+            result = await _run_once(session, action, prefer, **kwargs)
+        return result
+
+
+async def _run_once(session: "BrowserSession", action: str, prefer: str,
+                    **kwargs) -> dict:
+    try:
+        if action == "close":
+            return await session.close()
+        await session.configure(prefer)
+        target = default_target(prefer) if prefer else default_target()
+        if target.get("source") == "missing":
+            return {"ok": False,
+                    "error": f"{target['name']} is not installed."}
+        if action in {"open", "goto", "search", "type_search"}:
+            if not target["drivable"]:
+                # Firefox or Safari: show the page in that real window;
+                # quote it from a hidden Chromium when one exists.
+                if prefer:
+                    result = await _default_only(
+                        action, query=kwargs.get("query", ""),
+                        url=kwargs.get("url", ""), prefer=prefer)
+                else:
+                    result = await _default_only(
+                        action, query=kwargs.get("query", ""),
+                        url=kwargs.get("url", ""))
+                if target.get("note"):
+                    result["note"] = target["note"]
+                return _focus_result(
+                    result, result.get("browser") or target["name"])
+        if action in {"click", "screenshot", "text"}:
+            if not target["drivable"] and not session.has_page():
+                return {
+                    "ok": False,
+                    "error": f"{target['name']} cannot be driven directly. "
+                             "Ask me to open a page first; I will show it "
+                             "there and read it separately.",
+                }
+        if action == "open":
+            result = await session.open(kwargs.get("url", ""))
+        elif action == "goto":
+            result = await session.goto(kwargs.get("url", ""))
+        elif action == "search":
+            result = await session.search(kwargs.get("query", ""))
+        elif action == "type_search":
+            result = await session.type_search(kwargs.get("query", ""))
+        elif action == "click":
+            result = await session.click(kwargs.get("target", ""))
+        elif action == "screenshot":
+            result = await session.screenshot()
+        elif action == "text":
+            result = await session.text()
+        else:
+            return {"ok": False, "error": f"unknown browser action {action!r}"}
+        if target.get("note"):
+            result["note"] = target["note"]
+        return _focus_result(
+            result, result.get("browser") or target["name"])
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}

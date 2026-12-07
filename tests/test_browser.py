@@ -321,3 +321,56 @@ def test_session_reopens_when_the_context_closed_but_page_lags():
     assert page is not old_page
     assert not page.is_closed()
     assert session._browser.contexts == 1
+
+
+def test_default_keeps_the_open_browser_instead_of_relaunching():
+    import asyncio
+
+    class FakeBrowser:
+        def is_connected(self):
+            return True
+
+    class FakePage:
+        def is_closed(self):
+            return False
+
+    session = control.BrowserSession()
+    browser = FakeBrowser()
+    page = FakePage()
+    session._browser = browser
+    session._prefer = "brave"
+    session._page = page
+
+    asyncio.run(session.configure(""))
+    assert session._browser is browser
+    assert session._page is page
+    assert session._prefer == ""
+
+
+def test_bare_open_reuses_the_page_without_navigating():
+    import asyncio
+
+    class FakePage:
+        url = "https://example.com/"
+
+        def is_closed(self):
+            return False
+
+        async def inner_text(self, selector):
+            return "already open"
+
+        async def screenshot(self, **kwargs):
+            return b"png"
+
+        async def title(self):
+            return "Example"
+
+        async def goto(self, *args, **kwargs):
+            raise AssertionError("must not navigate")
+
+    session = control.BrowserSession()
+    session._page = FakePage()
+    result = asyncio.run(session.open())
+    assert result["ok"] is True
+    assert result["url"] == "https://example.com/"
+    assert result["text"] == "already open"
