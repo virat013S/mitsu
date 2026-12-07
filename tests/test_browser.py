@@ -374,3 +374,14 @@ def test_bare_open_reuses_the_page_without_navigating():
     assert result["ok"] is True
     assert result["url"] == "https://example.com/"
     assert result["text"] == "already open"
+
+
+def test_launch_lets_the_browser_create_a_real_window():
+    """Playwright's --no-startup-window leaves Brave running with no window.
+
+    The action then claims the browser is open while nothing is on screen.
+    """
+    kwargs = control._launch_kwargs(False)
+    assert kwargs["headless"] is False
+    assert "--no-startup-window" in kwargs["ignore_default_args"]
+    assert "--start-maximized" in kwargs["args"]

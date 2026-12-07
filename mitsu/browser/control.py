@@ -134,6 +134,21 @@ def find_browser() -> str:
     return ""
 
 
+def _launch_kwargs(headless: bool) -> dict:
+    """Playwright launch options for a browser the user can actually see.
+
+    Playwright starts Chromium with ``--no-startup-window``. Brave then
+    creates pages without ever mapping a window, so Mitsu reported "open"
+    while the desktop stayed empty. Let the browser make its first window
+    normally instead.
+    """
+    return {
+        "headless": headless,
+        "ignore_default_args": ["--no-startup-window"],
+        "args": ["--start-maximized", "--window-position=0,0"],
+    }
+
+
 def _user_agent() -> str:
     """A browser-like UA that matches the host OS, so sites serve the same
     layout a real browser on that machine would get."""
@@ -270,8 +285,7 @@ class BrowserSession:
             executable = target["exe"] if target["drivable"] else find_browser()
             self._label = (target["name"] if target["drivable"]
                            else Path(executable).name if executable else "Chromium")
-            kwargs = {"headless": self._headless,
-                      "args": ["--start-maximized", "--window-position=0,0"]}
+            kwargs = _launch_kwargs(self._headless)
             if executable:
                 kwargs["executable_path"] = executable
             try:
