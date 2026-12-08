@@ -442,7 +442,10 @@ a small request before adding it to the picker; a provider that cannot answer
 stays hidden instead of failing every turn. Keys live in the OS keychain.
 
 Picking a provider explicitly pins it. Switching back to auto is always one
-click. The local path is covered under [Local models](#local-models).
+click. If a pinned cloud provider is rate-limited, Mitsu says so and may let
+another configured cloud provider answer instead; it never silently swaps a
+cloud choice for the local Ollama model. The local path is covered under
+[Local models](#local-models).
 
 ## Commands
 

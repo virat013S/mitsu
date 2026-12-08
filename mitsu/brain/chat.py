@@ -10,7 +10,7 @@ from .memory.extract import contains_secret
 from .memory.store import MemoryStore
 from .personality import system_prompt
 from ..core.profile import UserProfile
-from ..providers.base import ChatMessage
+from ..providers.base import ChatMessage, ProviderError
 from ..providers.registry import get_provider
 from .router import route
 
@@ -26,6 +26,8 @@ _MODEL_FAILURE_SIGNS = ("404", "not found", "does not exist", "invalid model",
 
 
 def _model_failure(exc: Exception) -> bool:
+    if isinstance(exc, ProviderError) and exc.kind == "model":
+        return True
     s = str(exc).lower()
     return any(sign in s for sign in _MODEL_FAILURE_SIGNS)
 
@@ -127,32 +129,72 @@ def _launch_target(user_text: str) -> str | None:
     return target
 
 
-async def _fallback_chat(messages, failed: str, route_reason: str, why: str = ""):
+def _fallback_candidates(failed: str) -> list[tuple[str, str]]:
+    """Other cloud brains worth trying, never the local Ollama model.
+
+    A user who picked a cloud provider should not silently land on a slow
+    local model. Pollinations and Gemini are the usual keyless/configured
+    pair; the rest are included only when their key is present.
+    """
+    from ..providers.registry import list_configured
+    preferred = ("pollinations", "gemini", "openai", "openrouter",
+                 "anthropic", "custom", "zen", "go")
+    out: list[tuple[str, str]] = []
+    for row in list_configured():
+        name = row.get("name", "")
+        kind = row.get("kind", name)
+        if name == failed or kind == "ollama" or not row.get("usable", True):
+            continue
+        if kind == "custom" and not row.get("base_url"):
+            continue
+        if kind not in ("pollinations",) and not row.get("has_key"):
+            continue
+        model = (row.get("default_model") or "").strip()
+        if name and model:
+            out.append((name, model))
+    out.sort(key=lambda pair: preferred.index(pair[0])
+             if pair[0] in preferred else len(preferred))
+    return out[:2]
+
+
+async def _fallback_chat(messages, failed: str, route_reason: str, why: str = "",
+                         err: Exception | None = None):
     """Last resort when the chosen brain is unusable (locked/auth/dead):
-    hand the turn to a brain that does answer, and say who took over."""
-    from ..providers.registry import smart_default
-    d = smart_default()
-    if d["provider"] == failed:
-        return None  # no point retrying the same dead brain
-    try:
-        p = get_provider(d["provider"])
-        r = await p.chat(messages, d["model"])
-    except Exception:
-        return None
-    t = r.text.strip()
-    if not t:
-        return None
-    low = (why or "").lower()
-    if "429" in low or "rate" in low or "quota" in low or "limit" in low:
-        hint = "It looks rate-limited or out of quota; wait and retry, or pick another model."
-    elif "404" in low or "not found" in low:
-        hint = "Its model id was rejected; the provider picker now corrects that."
-    else:
-        hint = "Check its key, balance, or model."
-    t += ("\n\n(_{0} didn't answer — this came from {1}/{2}. {3})"
-          .format(failed, d["provider"], d["model"], hint))
-    return ChatReply(text=t, provider=d["provider"], model=d["model"],
-                     route_reason=route_reason + f" (fallback → {d['provider']}/{d['model']})")
+    hand the turn to another configured cloud brain, and say who took over.
+
+    Local Ollama is deliberately excluded: choosing a cloud provider must not
+    turn into a slow local answer. A rate limit is reported, not hidden.
+    """
+    kind = getattr(err, "kind", "") if isinstance(err, ProviderError) else ""
+    retry = getattr(err, "retry_after", None) if isinstance(err, ProviderError) else None
+    for name, model in _fallback_candidates(failed):
+        try:
+            p = get_provider(name)
+            r = await asyncio.wait_for(p.chat(messages, model), timeout=20)
+        except Exception:
+            continue
+        t = (r.text or "").strip()
+        if not t:
+            continue
+        low = (why or "").lower()
+        if kind in ("rate_limit", "quota") or "429" in low or "rate" in low \
+                or "quota" in low or "limit" in low:
+            wait = f" Retry in about {retry}s if you want it." if retry else ""
+            hint = ("It was rate-limited or out of quota; wait and retry, "
+                    "or pick another model." + wait)
+        elif kind == "auth" or any(s in low for s in (
+                "401", "403", "unauthorized", "forbidden", "api key", "balance")):
+            hint = "Its key or balance was rejected; update it or pick another provider."
+        elif kind == "model" or "404" in low or "not found" in low:
+            hint = "Its model id was rejected; the provider picker now corrects that."
+        else:
+            hint = "Check its key, balance, or model."
+        t += ("\n\n(_{0} didn't answer — this came from {1}/{2}. {3})"
+              .format(failed, name, model, hint))
+        return ChatReply(text=t, provider=name, model=model,
+                         route_reason=route_reason
+                         + f" (fallback → {name}/{model})")
+    return None
 
 
 @dataclass
@@ -387,15 +429,22 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
                 text = (f"{provider_name}/{model} returned an empty reply. "
                         "Try a shorter prompt or a larger model.")
     except Exception as e:
-        # never leave the user unanswered: if the chosen brain is dead
-        # (locked/auth/conn error), hand the turn to a working one
+        # Never leave the user unanswered — but never silently swap a cloud
+        # brain for the slow local one either. Another cloud may answer.
         res = await _fallback_chat(slim or messages, provider_name, route_reason,
-                                   str(e))
+                                   str(e), err=e)
         if res is not None and not _degenerate(res.text):
             return ChatReply(text=res.text, provider=res.provider,
                              model=res.model, route_reason=res.route_reason)
-        text = (f"Hmm — {provider_name}/{model} isn't reachable ({e}). "
-                "Check the provider key or try Ollama local mode.")
+        if isinstance(e, ProviderError) and e.kind in ("rate_limit", "quota"):
+            wait = (f" Retry in about {e.retry_after}s" if e.retry_after
+                    else " Wait a minute")
+            text = (f"{provider_name}/{model} is rate-limited"
+                    f"{f' ({e.message})' if e.message else ''}.{wait}, "
+                    "or pick another provider in Settings.")
+        else:
+            text = (f"Hmm — {provider_name}/{model} isn't reachable ({e}). "
+                    "Check the provider key, balance, or model.")
         return ChatReply(text=text, provider=provider_name, model=model, route_reason=route_reason)
     mem.remember_turn("user", user_text)
     mem.remember_turn("assistant", text)
