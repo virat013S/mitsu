@@ -680,7 +680,7 @@ async function startVideo() {
   if (vcStream) return;
   try {
     vcStream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
     $('vc-video').srcObject = vcStream;
     $('vc-say').textContent = 'Camera on.';
     $('vc-status').textContent = 'First look in a moment…';
@@ -732,7 +732,7 @@ async function snapVideo() {
     const secs = Math.round((Date.now() - started) / 1000);
     if (r.ok) {
       $('vc-say').textContent = r.text;
-      $('vc-status').textContent = `Looked ${secs}s ago · ${r.via || 'vision'}`;
+      $('vc-status').textContent = `Took ${secs}s · ${r.via || 'vision'}`;
       if ($('speak').checked && Date.now() - vcSpoke > 15000) {
         vcSpoke = Date.now(); speak(r.text);
       }
