@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const log = $('log'), act = $('act'), meta = $('meta');
 let profile = {}, providers = [], ws = null, wsAlive = false, rec = null;
 let streamEl = null, streamBody = null;
+let attachments = [], vcStream = null, vcTimer = null, vcBusy = false, vcSpoke = 0;
 let state = 'idle'; // idle | listening | speaking | working | error
 let lastInteract = Date.now();
 let AC = null, analyser = null, audioEl = null, synthOK = false;
@@ -617,7 +618,7 @@ function connect() {
 }
 $('form').onsubmit = e => {
   e.preventDefault();
-  const t = $('in').value.trim(); if (!t) return;
+  const t = $('in').value.trim(); if (!t && !attachments.length) return;
   if (!ws || ws.readyState !== 1) {
     addMsg('MITSU', 'Not connected — reconnecting, send again in a moment.');
     try { connect(); } catch (e) {}
@@ -626,6 +627,102 @@ $('form').onsubmit = e => {
   if (t.startsWith('/')) { $('in').value = ''; autoresize(); slash(t); return; }
   sendChat(t);
 };
+/* ---------- attachments: any image, video, or file ---------- */
+$('attach').onclick = () => $('files').click();
+$('files').onchange = async e => {
+  const files = [...(e.target.files || [])];
+  e.target.value = '';
+  for (const f of files) {
+    setState('working', 'UPLOADING');
+    try {
+      const r = await fetch('/api/upload?name=' + encodeURIComponent(f.name),
+        { method: 'POST', body: f }).then(x => x.json());
+      if (r.ok) { attachments.push(r); renderAttachments(); }
+      else addMsg('MITSU', `Upload failed: ${r.error || 'unknown error'}`);
+    } catch (err) {
+      addMsg('MITSU', 'Upload failed: ' + err.message);
+    }
+  }
+  setState('idle', 'IDLE');
+};
+function renderAttachments() {
+  const box = $('attachlist'); box.innerHTML = '';
+  attachments.forEach((a, i) => {
+    const chip = document.createElement('div');
+    chip.style.cssText = 'display:flex;align-items:center;gap:8px;padding:5px 8px;margin:4px 6px 0 0;border:1px solid var(--line);border-radius:9px;font-size:12px;background:var(--panel,rgba(255,255,255,.04))';
+    if (a.preview) {
+      const im = document.createElement('img');
+      im.src = a.preview; im.alt = '';
+      im.style.cssText = 'width:30px;height:30px;object-fit:cover;border-radius:6px';
+      chip.appendChild(im);
+    }
+    const label = document.createElement('span');
+    label.textContent = `${a.name} · ${a.kind}`;
+    chip.appendChild(label);
+    const x = document.createElement('button');
+    x.type = 'button'; x.textContent = '×'; x.title = 'Remove';
+    x.style.cssText = 'background:none;border:0;cursor:pointer;font-size:16px;line-height:1';
+    x.onclick = () => { attachments.splice(i, 1); renderAttachments(); };
+    chip.appendChild(x);
+    box.appendChild(chip);
+  });
+}
+/* ---------- video call: webcam frames, no recording ---------- */
+$('videobtn').onclick = () => $('videocall').classList.remove('hidden');
+$('vc-close').onclick = stopVideo;
+$('vc-stop').onclick = stopVideo;
+$('vc-start').onclick = startVideo;
+async function startVideo() {
+  if (vcStream) return;
+  try {
+    vcStream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    $('vc-video').srcObject = vcStream;
+    $('vc-say').textContent = 'Camera on. Let me look…';
+    setState('listening', 'WATCHING');
+    setTimeout(snapVideo, 1200);
+    vcTimer = setInterval(snapVideo, 5000);
+  } catch (e) {
+    $('vc-say').textContent = 'No camera: ' + e.message;
+  }
+}
+function stopVideo() {
+  if (vcTimer) { clearInterval(vcTimer); vcTimer = null; }
+  if (vcStream) { vcStream.getTracks().forEach(t => t.stop()); vcStream = null; }
+  $('vc-video').srcObject = null;
+  $('vc-say').textContent = 'Camera is off.';
+  setState('idle', 'IDLE');
+}
+async function snapVideo() {
+  if (!vcStream || vcBusy) return;
+  const v = $('vc-video');
+  if (!v.videoWidth) return;
+  vcBusy = true;
+  try {
+    const c = document.createElement('canvas');
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0);
+    const image = c.toDataURL('image/jpeg', 0.86);
+    const r = await fetch('/api/vision/frame', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image, provider: $('provider').value,
+                             model: $('model').value })
+    }).then(x => x.json());
+    if (r.ok) {
+      $('vc-say').textContent = r.text;
+      if ($('speak').checked && Date.now() - vcSpoke > 15000) {
+        vcSpoke = Date.now(); speak(r.text);
+      }
+    } else {
+      $('vc-say').textContent = r.error || 'I could not see that frame.';
+    }
+  } catch (e) {
+    $('vc-say').textContent = 'Vision failed: ' + e.message;
+  } finally { vcBusy = false; }
+}
+$('videocall').addEventListener('click', e => {
+  if (e.target === $('videocall')) stopVideo();
+});
 // roomy composer: auto-grows, Enter sends, Shift+Enter newline
 function autoresize() {
   const ta = $('in');
@@ -638,6 +735,12 @@ $('in').addEventListener('keydown', e => {
 });
 function sendChat(t) {
   lastInteract = Date.now();
+  t = (t || '').trim();
+  if (attachments.length) {
+    const list = attachments.map(a => `[Attached ${a.kind}: ${a.path}]`);
+    t = (t || 'Describe the attached files.') + '\n\n' + list.join('\n');
+    attachments = []; renderAttachments();
+  }
   $('in').value = '';
   const emo = lastEmotion;
   lastEmotion = null;
@@ -674,7 +777,7 @@ async function slash(t) {
       if (arg) { $('rq').value = arg; $('rgo').click(); } else say('Usage: /research <question>');
       break;
     case 'work': case 'code':
-      if (arg) sendChat('opencode ' + arg); else say('Usage: /work <task> — OpenCode does the task in your workspace.');
+      if (arg) sendChat('build ' + arg); else say('Usage: /work <task> — Mitsu builds it in your workspace.');
       break;
     case 'skills':
       sendChat('list skills');

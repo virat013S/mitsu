@@ -6,7 +6,7 @@ import json
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -342,6 +342,78 @@ async def su_disable():
 async def su_exec(body: dict):
     from ..security import su
     return su.run(body.get("command", ""), int(body.get("timeout", 30)))
+
+
+_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
+_VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+
+
+@app.post("/api/upload")
+async def upload(request: Request, name: str = "file"):
+    """Save any file the person drops into chat and return its local path."""
+    from ..core.paths import data_dir
+    raw = Path(name).name.strip() or "file"
+    suffix = Path(raw).suffix.lower()
+    folder = data_dir() / "uploads"
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / f"{uuid.uuid4().hex[:10]}-{raw}"
+    total = 0
+    with dest.open("wb") as fh:
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > 500 * 1024 * 1024:
+                fh.close()
+                dest.unlink(missing_ok=True)
+                return {"ok": False, "error": "That file is larger than 500 MB."}
+            fh.write(chunk)
+    if not total:
+        dest.unlink(missing_ok=True)
+        return {"ok": False, "error": "The file was empty."}
+    kind = ("image" if suffix in _IMAGE_SUFFIXES else
+            "video" if suffix in _VIDEO_SUFFIXES else "file")
+    preview = ""
+    if kind == "image":
+        try:
+            import base64
+            import io
+            from PIL import Image
+            im = Image.open(dest)
+            im.thumbnail((360, 360))
+            if im.mode not in ("RGB", "RGBA"):
+                im = im.convert("RGB")
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            preview = ("data:image/png;base64,"
+                       + base64.b64encode(buf.getvalue()).decode())
+        except Exception:
+            preview = ""
+    return {"ok": True, "path": str(dest), "name": raw, "kind": kind,
+            "size": total, "preview": preview}
+
+
+class FrameIn(BaseModel):
+    image: str
+    question: str = ""
+    provider: str | None = None
+    model: str | None = None
+
+
+@app.post("/api/vision/frame")
+async def vision_frame(f: FrameIn):
+    """Look at one webcam frame and describe the person's expression."""
+    from ..desktop import see
+    image = f.image.split(",", 1)[-1].strip()
+    if not image:
+        return {"ok": False, "error": "No frame arrived."}
+    question = (f.question or
+                "How do I look? Describe my expression, mood, and what you see.")
+    try:
+        result = await see.describe_images(
+            [image], question, f.provider or "auto", f.model or "auto",
+            see.FACE_SYSTEM)
+        return {"ok": True, **result}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 @app.post("/api/chat")

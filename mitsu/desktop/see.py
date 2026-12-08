@@ -87,20 +87,29 @@ def pick_vision_model(provider: str, model: str) -> tuple[str, str, str]:
     return provider, model, ""
 
 
-async def describe(question: str, provider: str, model: str) -> dict:
-    """See the screen and answer. Returns {text, via} or raises clearly."""
+SCREEN_SYSTEM = (
+    "You are looking at the user's screen. Answer briefly and concretely: "
+    "name the app/windows visible and answer their question. If you cannot "
+    "see well enough, say what you CAN see, not what you guess.")
+
+FACE_SYSTEM = (
+    "You are on a video call with the user. Look at the frame and describe "
+    "what you can actually see: their face, expression, posture, and what is "
+    "around them. Be warm and brief. Never guess an identity or a sensitive "
+    "trait. If the frame is empty or too dark, say that.")
+
+
+async def describe_images(images: list[str], question: str, provider: str,
+                          model: str, system: str = "") -> dict:
+    """Answer a question about one or more base64 images."""
     from ..providers.registry import get_provider, resolve_auto
     provider, model = resolve_auto(provider, model, question)
-    image = capture_b64()
     prov_name, use_model, note = pick_vision_model(provider, model)
-    sys = ("You are looking at the user's screen. Answer briefly and concretely: "
-           "name the app/windows visible and answer their question. If you cannot "
-           "see well enough, say what you CAN see, not what you guess.")
     from ..providers.base import ChatMessage
-    msgs = [ChatMessage(role="system", content=sys),
+    msgs = [ChatMessage(role="system", content=system or SCREEN_SYSTEM),
             ChatMessage(role="user", content=question)]
     try:
-        res = await get_provider(prov_name).chat(msgs, use_model, images=[image])
+        res = await get_provider(prov_name).chat(msgs, use_model, images=images)
     except Exception as e:
         msg = str(e)
         if "does not support" in msg or "400" in msg or "invalid" in msg.lower():
@@ -114,3 +123,65 @@ async def describe(question: str, provider: str, model: str) -> dict:
         raise RuntimeError("the model looked but said nothing — pick a "
                            "vision-capable model or rephrase.")
     return {"text": f"{text} {note}".strip(), "via": f"{prov_name}/{use_model}"}
+
+
+async def describe(question: str, provider: str, model: str) -> dict:
+    """See the screen and answer. Returns {text, via} or raises clearly."""
+    return await describe_images([capture_b64()], question, provider, model,
+                                 SCREEN_SYSTEM)
+
+
+def image_b64_from_file(path: str | Path) -> str:
+    """Read any image Pillow understands and return a normalised PNG/JPEG."""
+    import io
+    from PIL import Image
+    im = Image.open(path)
+    im.load()
+    if im.mode not in ("RGB", "L"):
+        im = im.convert("RGB")
+    buf = io.BytesIO()
+    if len(im.tobytes()) > 12_000_000:
+        im.save(buf, format="JPEG", quality=95)
+    else:
+        im.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def video_frames(path: str | Path, count: int = 4) -> list[str]:
+    """Pull evenly spaced JPEG frames out of a video with ffmpeg."""
+    import json
+    import subprocess
+    import tempfile
+    src = str(path)
+    try:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "json", src], capture_output=True, timeout=20, check=True)
+        duration = float(json.loads(probe.stdout or b"{}")["format"]["duration"])
+    except Exception:
+        duration = float(count * 2)
+    duration = max(duration, 0.5)
+    frames: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="mitsu-video-") as tmp:
+        for i in range(count):
+            at = duration * (i + 0.5) / count
+            out = Path(tmp) / f"f{i}.jpg"
+            cp = subprocess.run(
+                ["ffmpeg", "-v", "error", "-ss", f"{at:.2f}", "-i", src,
+                 "-frames:v", "1", "-q:v", "3", str(out)],
+                capture_output=True, timeout=30)
+            if cp.returncode == 0 and out.exists() and out.stat().st_size:
+                frames.append(base64.b64encode(out.read_bytes()).decode())
+    if not frames:
+        raise RuntimeError("I couldn't read any frames from that video "
+                           "(is ffmpeg installed and the file intact?)")
+    return frames
+
+
+async def describe_video(path: str | Path, question: str, provider: str,
+                         model: str) -> dict:
+    frames = video_frames(path)
+    prompt = (f"{question}\n\nThese are {len(frames)} frames from the video. "
+              "Describe what happens and answer the question.")
+    return await describe_images(frames, prompt, provider, model,
+                                 "You are watching frames from the user's video.")

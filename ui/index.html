@@ -156,11 +156,16 @@
       <form id="form" class="composer">
         <div class="composerbox">
           <textarea id="in" rows="1" placeholder="Message Mitsu…"></textarea>
+          <div id="attachlist" class="attachlist"></div>
+          <input id="files" type="file" multiple class="hidden"
+                 accept="image/*,video/*,.pdf,.txt,.md,.json,.csv,.py,.js,.ts,.tsx,.html,.css,.toml,.yaml,.yml,.log"/>
           <div class="composerbar">
             <div class="composertools">
+              <button type="button" id="attach" class="tool">Attach</button>
               <button type="button" id="mic" class="tool">Mic</button>
               <button type="button" id="always" class="tool" aria-pressed="false">Always listening</button>
               <button type="button" id="convo" class="tool" aria-pressed="false">Conversation</button>
+              <button type="button" id="videobtn" class="tool">Video call</button>
             </div>
             <div class="composersend">
               <button type="button" id="shush" class="tool">Stop voice</button>
@@ -253,6 +258,21 @@
     <input id="su-pass" type="password" placeholder="Passphrase (digest only, never stored)"/>
     <div class="row2"><button id="su-ok">Unlock</button><button id="su-no">Cancel</button></div>
     <p id="su-note" class="meta"></p>
+  </div>
+</div>
+
+<div id="videocall" class="modal hidden">
+  <div class="card big">
+    <h3>Video call</h3>
+    <p class="meta">Mitsu looks at a frame every few seconds and tells you what it sees. Nothing is recorded or saved.</p>
+    <video id="vc-video" autoplay playsinline muted
+           style="width:100%;max-height:52vh;border-radius:14px;background:#000"></video>
+    <p id="vc-say" class="meta">Camera is off.</p>
+    <div class="row2">
+      <button id="vc-start">Start camera</button>
+      <button id="vc-stop">Stop</button>
+      <button id="vc-close">Close</button>
+    </div>
   </div>
 </div>
 

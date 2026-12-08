@@ -278,6 +278,39 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
                     "activity": "; ".join(reply.activity) or "Browser ready.",
                     "image": reply.image}
 
+        if kind == "build_project":
+            goal = str(args.get("goal", "")).strip()
+            cwd = str(args.get("cwd") or Path.home() / "Mitsu Workspace")
+            if not goal:
+                return {"ok": False, "text": "There was no task to build.",
+                        "route": "agent: build empty",
+                        "activity": "No build task"}
+            try:
+                from ..agents.pipeline import build_project
+                from ..providers.registry import resolve_auto
+                from ..server import api as _api
+                prov, mod = resolve_auto(
+                    profile.default_provider, profile.default_model, goal,
+                    prefer_deep=True)
+                task, runner = await build_project(
+                    goal, cwd, profile, _api._mem, _api.tasks, prov, mod,
+                    on_event=_api.broadcast)
+                asyncio.create_task(runner())
+                return {
+                    "ok": True,
+                    "text": (f"I started building that locally in {cwd}.\n\n"
+                             f"Task {task.id} is planning, writing, and "
+                             "reviewing now. Watch Activity for each step; "
+                             "you can cancel it there."),
+                    "route": "agent: build started",
+                    "activity": f"Build task {task.id} started.",
+                }
+            except Exception as exc:
+                return {"ok": False,
+                        "text": f"I couldn't start the build: {exc}",
+                        "route": "agent: build failed",
+                        "activity": "Build failed"}
+
         if kind == "run_opencode":
             cli = shutil.which("opencode") or "/usr/lib/opencode-desktop/opencode-cli"
             if not os.path.exists(cli):
@@ -2913,6 +2946,80 @@ async def _browser_action(text: str, emit: Emit,
     )
 
 
+_ATTACHED = re.compile(r"\[Attached (image|video|file): ([^\]]+)\]", re.I)
+_TEXT_SUFFIXES = {
+    ".txt", ".md", ".markdown", ".py", ".js", ".ts", ".tsx", ".jsx", ".rs",
+    ".go", ".c", ".h", ".cpp", ".java", ".json", ".toml", ".yaml", ".yml",
+    ".html", ".css", ".sh", ".sql", ".csv", ".log", ".xml", ".ini", ".cfg",
+}
+
+
+async def _attachment_action(text: str, profile: UserProfile,
+                             provider_name: str | None, model: str | None,
+                             emit: Emit, activity: list[str]) -> AgentReply | None:
+    """Describe an image, video, or file the person attached in chat."""
+    hits = _ATTACHED.findall(text or "")
+    if not hits:
+        return None
+    question = _ATTACHED.sub("", text or "").strip() or "Describe this."
+    from ..desktop import see
+    await _say(emit, activity, "Looking at what you attached…")
+    notes: list[str] = []
+    images: list[str] = []
+    names: list[str] = []
+    for kind, raw in hits:
+        path = Path(raw).expanduser()
+        if not path.exists():
+            notes.append(f"I couldn't find {path}.")
+            continue
+        names.append(path.name)
+        suffix = path.suffix.lower()
+        try:
+            if kind.lower() == "image" or suffix in {
+                    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}:
+                images.append(see.image_b64_from_file(path))
+            elif kind.lower() == "video" or suffix in {
+                    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}:
+                result = await see.describe_video(
+                    path, question, provider_name or "auto", model or "auto")
+                notes.append(f"**{path.name}** — {result['text']}")
+            elif suffix == ".pdf":
+                import shutil as _sh
+                import subprocess as _sp
+                pdftotext = _sh.which("pdftotext")
+                if pdftotext:
+                    body = _sp.run([pdftotext, str(path), "-"],
+                                   capture_output=True, timeout=30)
+                    notes.append(f"**{path.name}** —\n" +
+                                 body.stdout.decode("utf-8", "replace")[:8000])
+                else:
+                    notes.append(f"**{path.name}** is a PDF. Install "
+                                 "`pdftotext` so I can read its text.")
+            elif suffix in _TEXT_SUFFIXES:
+                body = path.read_text(encoding="utf-8", errors="replace")
+                notes.append(f"**{path.name}** —\n{body[:12_000]}")
+            else:
+                notes.append(f"**{path.name}** — {path.stat().st_size:,} bytes, "
+                             f"type `{suffix or 'unknown'}`.")
+        except Exception as exc:
+            notes.append(f"I couldn't read **{path.name}**: {exc}")
+    if images:
+        try:
+            result = await see.describe_images(
+                images, question, provider_name or "auto", model or "auto",
+                "You are looking at an image the user attached in chat. "
+                "Answer their question from what is actually visible.")
+            label = ", ".join(names)
+            notes.insert(0, f"**{label}** — {result['text']}")
+        except Exception as exc:
+            notes.insert(0, f"I couldn't look at the image: {exc}")
+    body = "\n\n".join(n for n in notes if n)
+    return AgentReply(body or "I couldn't read the attachment.",
+                      "agent: attachment",
+                      activity=[f"Read {', '.join(names)}." if names
+                                else "Attachment not found."])
+
+
 def _strip_code_fences(text: str) -> str:
     value = (text or "").strip()
     if value.startswith("```"):
@@ -3075,17 +3182,29 @@ def _work_action(text: str, profile: UserProfile) -> AgentReply | None:
     if not explicit and not (codeish or artifact or has_path):
         return None
     cwd = _work_dir(task, profile)
-    model = (os.environ.get("MITSU_OPENCODE_MODEL", "").strip()
-             or DEFAULT_OPENCODE_MODEL)
+    if explicit:
+        model = (os.environ.get("MITSU_OPENCODE_MODEL", "").strip()
+                 or DEFAULT_OPENCODE_MODEL)
+        approval = queue_action(
+            "run_opencode", {"prompt": task, "cwd": cwd, "model": model},
+            f"run OpenCode on: {task[:80]} in {cwd}"
+            + (f" (model {model})" if model else ""), policy.SENSITIVE)
+        return AgentReply(
+            "I can do that with OpenCode, but it needs your approval.\n\n"
+            f"Task: {task}\nFolder: {cwd}\n"
+            "It runs headless in the background, not in a new window.",
+            "agent: work approval",
+            activity=["Waiting for your approval…"],
+            approval=approval,
+        )
     approval = queue_action(
-        "run_opencode", {"prompt": task, "cwd": cwd, "model": model},
-        f"run OpenCode on: {task[:80]} in {cwd}"
-        + (f" (model {model})" if model else ""), policy.SENSITIVE)
+        "build_project", {"goal": task, "cwd": cwd},
+        f"build this in {cwd}: {task[:90]}", policy.SENSITIVE)
     return AgentReply(
-        "I can do that with OpenCode, but it needs your approval.\n\n"
+        "I'll build that here with my own coding agents — no OpenCode window.\n\n"
         f"Task: {task}\nFolder: {cwd}\n"
-        "OpenCode uses its own model. If it is out of credits or too small, "
-        "I will tell you instead of pretending it worked.",
+        "I plan it, write the files, and review the result. You'll see each "
+        "step in Activity and can cancel it there.",
         "agent: work approval",
         activity=["Waiting for your approval…"],
         approval=approval,
@@ -3139,6 +3258,11 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = _shot_action(text)
+    if reply:
+        return finalize(reply)
+
+    reply = await _attachment_action(text, profile, provider_name, model,
+                                     emit, activity)
     if reply:
         return finalize(reply)
 

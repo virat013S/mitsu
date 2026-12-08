@@ -252,17 +252,19 @@ def test_name_is_saved_from_conversation(monkeypatch):
     assert any("Virat" in fact["fact"] for fact in mem.long_term)
 
 
-def test_work_action_uses_opencode_for_code_tasks(tmp_path):
+def test_work_action_builds_locally_instead_of_opening_opencode(tmp_path):
     profile = _profile(tmp_path)
-    propose = agent._work_action("fix the bug in app.py", profile)
+    propose = agent._work_action("build a dashboard for my notes", profile)
     assert propose is not None and propose.approval
-    assert propose.approval["action"] == "run_opencode"
+    assert propose.approval["action"] == "build_project"
     assert propose.approval["level"] == policy.SENSITIVE
+    assert "no OpenCode window" in propose.text
     # Plain chat is not hijacked into a coding task.
     assert agent._work_action("make a sandwich", profile) is None
-    # An explicit /work request bypasses the code-ish gate.
+    # An explicit /work request still uses OpenCode, but headless.
     explicit = agent._work_action("opencode write a haiku about code", profile)
     assert explicit is not None and explicit.approval
+    assert explicit.approval["action"] == "run_opencode"
 
 
 def test_opencode_approval_runs_and_reports_tools(monkeypatch, tmp_path):
@@ -652,8 +654,8 @@ def test_build_a_game_is_real_work_not_chat(monkeypatch, tmp_path):
     reply = agent._work_action(
         "Can you build a game for Karana like Fruit Ninja right now?", profile)
     assert reply is not None
-    assert reply.approval["action"] == "run_opencode"
-    assert "Fruit Ninja" in reply.approval["args"]["prompt"]
+    assert reply.approval["action"] == "build_project"
+    assert "Fruit Ninja" in reply.approval["args"]["goal"]
     # Ordinary chat still stays chat.
     assert agent._work_action("make a sandwich", profile) is None
     assert agent._work_action("write a poem about rain", profile) is None

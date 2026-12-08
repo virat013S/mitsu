@@ -131,6 +131,18 @@ fix the greeting in app.py
   the same profile comes back with your tabs and Gmail session intact.
   Reading changes nothing. Sending, replying, and deleting are not performed
   by this reader and still go through the normal approval flow.
+- **Attachments** take any image, video, PDF, or text/code file from the
+  paperclip in the composer. Mitsu reads text directly, sends images to a
+  vision model, and samples evenly spaced frames from videos. Files are saved
+  under `~/.local/share/mitsu/uploads` and the original is never modified.
+- **Video call** opens the webcam in a modal and sends one frame at a time to
+  the vision model, which describes your expression and surroundings. Frames
+  are not recorded or stored. It uses the same vision model as screen
+  awareness (`lfm3`/`llava`/`moondream` locally).
+- **Coding** requests that name a file are drafted and written with approval.
+  "Build me a …" now runs Mitsu's local planner/coder/reviewer pipeline in a
+  real folder instead of opening OpenCode. An explicit `/work` or `opencode …`
+  request still runs the OpenCode CLI headless.
 - **System controls** change the real machine and read the result back:
   volume up/down/set/mute, play/pause/next/previous, brightness up/down/set,
   screen lock, battery, Wi-Fi and Bluetooth status. Turning Wi-Fi or Bluetooth
