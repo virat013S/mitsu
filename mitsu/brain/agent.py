@@ -289,9 +289,14 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
                 from ..agents.pipeline import build_project
                 from ..providers.registry import resolve_auto
                 from ..server import api as _api
-                prov, mod = resolve_auto(
-                    profile.default_provider, profile.default_model, goal,
-                    prefer_deep=True)
+                want_provider = str(args.get("provider") or "").strip()
+                want_model = str(args.get("model") or "").strip()
+                if want_provider and want_model:
+                    prov, mod = want_provider, want_model
+                else:
+                    prov, mod = resolve_auto(
+                        profile.default_provider, profile.default_model, goal,
+                        prefer_deep=True)
                 task, runner = await build_project(
                     goal, cwd, profile, _api._mem, _api.tasks, prov, mod,
                     on_event=_api.broadcast)
@@ -601,7 +606,24 @@ _WORK = re.compile(
     r"^(?:work on|work|do|fix|implement|build|refactor|edit|code|create|make|"
     r"update|improve|optimize|debug|solve|handle|write|design|develop|"
     r"automate|scaffold|generate|program)\s+(.+)$", re.I)
+_WORK_WANT = re.compile(
+    r"^(?:i|we)\s+(?:want|need|would like|'d like)\s+"
+    r"(?:a|an|the|some)?\s*(.+)$", re.I)
 _OPENCODE = re.compile(r"^(?:opencode|coding)\s*[:\-]?\s*(.+)$", re.I)
+
+_AI_ASK = re.compile(
+    r"^(?:can you\s+|could you\s+|please\s+)?(?:ask|use|consult|let|have|"
+    r"delegate(?:\s+this)?\s+to|get\s+help\s+from|take\s+help\s+(?:of|from)|"
+    r"get\s+(?:a\s+)?second\s+opinion\s+from)\s+(?P<rest>.+)$", re.I)
+_AI_NAMES = re.compile(
+    r"\b(?:another\s+(?:ai|model|brain)|other\s+(?:ai|model|brain)|"
+    r"a\s+different\s+(?:ai|model|brain)|second\s+opinion|"
+    r"best\s+model|smartest\s+model|"
+    r"claude[\w.-]*|anthropic|gpt[\w.-]*|openai|chatgpt|gemini[\w.-]*|"
+    r"google|deepseek[\w.-]*|qwen[\w.-]*|kimi[\w.-]*|glm[\w.-]*|"
+    r"grok[\w.-]*|llama[\w.-]*|mistral[\w.-]*|opencode|zen|pollinations|"
+    r"ollama|local)\b",
+    re.I)
 
 # Things people ask an agent to build. "make a sandwich" stays chat; "make a
 # game" is real work and goes to OpenCode with one approval.
@@ -3155,15 +3177,36 @@ def _work_dir(task: str, profile: UserProfile) -> str:
 
 def _work_action(text: str, profile: UserProfile) -> AgentReply | None:
     cleaned = _strip_polite(text)
+    # Chat phrasing should work the same as the Build panel: "I want you to
+    # build…", "help me make…", "let's build…", and "I need a website".
+    cleaned = re.sub(
+        r"^(?:i|we)\s+(?:want|need|would like|'d like)\s+you\s+to\s+",
+        "", cleaned, flags=re.I)
+    cleaned = re.sub(
+        r"^(?:can|could|would|will)\s+you\s+(?:please\s+)?"
+        r"(?:help\s+me\s+)?", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"^help\s+me\s+(?:to\s+)?", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"^(?:let'?s|lets)\s+", "", cleaned, flags=re.I)
+    cleaned = re.sub(
+        r"^(?:we|you|i)\s+(?:should|must|need\s+to|have\s+to|can|could)\s+",
+        "", cleaned, flags=re.I)
+    cleaned = re.sub(r"^(?:i|we)\s+(?:am|are)\s+going\s+to\s+", "",
+                     cleaned, flags=re.I)
     match = _WORK.match(cleaned)
     explicit = False
     if not match:
         match = _OPENCODE.match(cleaned)
         explicit = bool(match)
     if not match:
+        # "I want a website for my portfolio" has no verb after the want.
+        want = _WORK_WANT.match(cleaned)
+        if want and _WORK_ARTIFACT.search(cleaned):
+            match = want
+    if not match:
         return None
     task = match.group(1).strip().strip("\"'")
     task = re.sub(r"^(?:me|us)\s+", "", task, flags=re.I).strip()
+    task = re.sub(r"^(?:to|that)\s+", "", task, flags=re.I).strip()
     if len(task) < 4:
         return None
     # Avoid hijacking ordinary "make a sandwich" requests: only treat it as
@@ -3209,6 +3252,315 @@ def _work_action(text: str, profile: UserProfile) -> AgentReply | None:
         activity=["Waiting for your approval…"],
         approval=approval,
     )
+
+
+_AI_FAMILIES = {
+    "claude": ("zen", "claude-sonnet-5-5", "Claude"),
+    "anthropic": ("zen", "claude-sonnet-5-5", "Claude"),
+    "gpt": ("zen", "gpt-5.5", "GPT-5.5"),
+    "chatgpt": ("zen", "gpt-5.5", "ChatGPT"),
+    "openai": ("zen", "gpt-5.5", "GPT-5.5"),
+    "gemini": ("gemini", "gemini-2.5-flash", "Gemini"),
+    "google": ("gemini", "gemini-2.5-flash", "Gemini"),
+    "deepseek": ("zen", "deepseek-v4-pro", "DeepSeek"),
+    "qwen": ("zen", "qwen3.6-plus", "Qwen"),
+    "kimi": ("zen", "kimi-k2.7-code", "Kimi"),
+    "glm": ("zen", "glm-5.3", "GLM"),
+    "grok": ("zen", "grok-4.7", "Grok"),
+    "llama": ("ollama", "", "Llama"),
+    "mistral": ("ollama", "", "Mistral"),
+    "local": ("ollama", "", "the local model"),
+    "ollama": ("ollama", "", "the local model"),
+    "zen": ("zen", "big-pickle", "Zen"),
+    "opencode": ("zen", "big-pickle", "Zen"),
+    "pollinations": ("pollinations", "openai", "Pollinations"),
+    "another": ("", "", "another AI"),
+    "other": ("", "", "another AI"),
+    "different": ("", "", "another AI"),
+    "second": ("", "", "another AI"),
+    "best": ("", "", "the strongest available AI"),
+    "smartest": ("", "", "the strongest available AI"),
+}
+_AI_GENERIC = {"another", "other", "different", "second", "best", "smartest"}
+_AI_FAMILY_RE = re.compile(
+    r"\b(" + "|".join(sorted(_AI_FAMILIES, key=len, reverse=True)) + r")\b",
+    re.I)
+_AI_SPECIFIC_RE = re.compile(
+    r"\b(" + "|".join(sorted(
+        (k for k in _AI_FAMILIES if k not in _AI_GENERIC),
+        key=len, reverse=True)) + r")\b",
+    re.I)
+_AI_BUILD_VERBS = re.compile(
+    r"^(?:build|create|make|write|implement|develop|design|scaffold|code|"
+    r"program|generate|draft|fix|refactor|debug|update|improve)\s+", re.I)
+
+
+def _ai_available(name: str) -> bool:
+    """True when a provider can actually answer (key present or local model)."""
+    from ..providers.registry import _ollama_models, configured_providers
+    from ..providers.secrets import has_key
+    cfg = configured_providers().get(name)
+    if not cfg:
+        return False
+    kind = cfg.get("kind", name)
+    if kind == "ollama":
+        return bool(_ollama_models())
+    if kind == "pollinations":
+        return True
+    return has_key(name)
+
+
+def _ai_fallback(exclude: set[str]) -> tuple[str, str, str]:
+    """Pick another configured brain when the named one cannot answer."""
+    order = ("gemini", "pollinations", "ollama", "openai", "anthropic",
+             "openrouter")
+    labels = {"gemini": "Gemini", "pollinations": "Pollinations",
+              "ollama": "the local model", "openai": "GPT",
+              "anthropic": "Claude", "openrouter": "OpenRouter"}
+    for name in order:
+        if name in exclude or not _ai_available(name):
+            continue
+        model = ""
+        try:
+            from ..providers.registry import list_configured
+            row = next((p for p in list_configured() if p["name"] == name), {})
+            model = row.get("default_model", "")
+        except Exception:
+            pass
+        if not model:
+            model = _AI_FAMILIES.get(name, ("", "", ""))[1]
+        if not model:
+            continue
+        return name, model, labels.get(name, name.title())
+    return "", "", ""
+
+
+def _ai_target(rest: str) -> tuple[str, str, str, str]:
+    """Split "claude to build X" into (provider, model, label, task)."""
+    # A named model beats a generic phrase: "a second opinion from grok".
+    match = _AI_SPECIFIC_RE.search(rest) or _AI_FAMILY_RE.search(rest)
+    if not match:
+        return "", "", "", ""
+    family = match.group(1).lower()
+    provider, model, label = _AI_FAMILIES[family]
+    after = rest[match.end():].strip()
+    if family in _AI_GENERIC:
+        after = re.sub(r"^(?:opinion|ai|model|brain)\b\s*", "", after,
+                       flags=re.I).strip()
+    after = re.sub(r"^(?:from|to|and|for|about|on|with|please|:\s*|-)\s*", "",
+                   after, flags=re.I)
+    if not provider:
+        # "another AI" / "a second opinion": use a real cloud brain when one
+        # is configured, never the same local model that is already talking.
+        for candidate in ("gemini", "zen", "pollinations", "openai",
+                          "anthropic", "openrouter"):
+            if _ai_available(candidate):
+                provider = candidate
+                model = _AI_FAMILIES.get(candidate, ("", "", ""))[1]
+                if not model:
+                    from ..providers.registry import list_configured
+                    row = next((p for p in list_configured()
+                                if p["name"] == candidate), {})
+                    model = row.get("default_model", "")
+                label = {
+                    "gemini": "Gemini", "zen": "Zen", "pollinations":
+                    "Pollinations", "openai": "GPT", "anthropic": "Claude",
+                    "openrouter": "OpenRouter",
+                }.get(candidate, candidate.title())
+                break
+    if not provider:
+        return "", "", "", ""
+    # A named variant wins: "claude opus", "deepseek pro", "gemini flash".
+    qualifier = ""
+    for word in ("opus", "sonnet", "haiku", "pro", "flash", "codex", "mini",
+                 "code"):
+        if re.search(rf"\b{word}\b", after, re.I):
+            qualifier = word
+            after = re.sub(rf"\b{word}\b", "", after, count=1, flags=re.I).strip()
+            break
+    if qualifier:
+        try:
+            from ..providers.builtin import catalog
+            ids = [m.id for m in catalog(provider)]
+            hits = [i for i in ids if qualifier in i.lower()]
+            if hits:
+                model = hits[0]
+        except Exception:
+            pass
+    if provider == "ollama" and not model:
+        from ..providers.registry import _ollama_models, _pick_installed_model
+        model = _pick_installed_model(_ollama_models())
+    after = re.sub(r"^(?:to|and|about|on|with|:\s*|-)\s*", "", after,
+                   flags=re.I)
+    after = re.sub(r"^(?:me|us)\s+", "", after, flags=re.I).strip()
+    return provider, model, label, after
+
+
+async def _ai_action(text: str, profile: UserProfile, mem: MemoryStore,
+                     provider_name: str | None, model: str | None,
+                     emit: Emit, activity: list[str]) -> AgentReply | None:
+    """Route "ask Claude…", "use Gemini to…", "get a second opinion" to a
+    different AI, and let that AI build when the request is a build."""
+    cleaned = _strip_polite(text)
+    match = _AI_ASK.match(cleaned)
+    if not match:
+        # "use claude to build me a landing page" — the leading "use" form.
+        direct = re.match(
+            r"^(?:use|ask|consult|delegate\s+to)\s+(.+)$", cleaned, re.I)
+        if not direct or not _AI_NAMES.search(direct.group(1)):
+            return None
+        rest = direct.group(1)
+    else:
+        rest = match.group("rest")
+    if not _AI_NAMES.search(rest):
+        return None
+    provider, model, label, task = _ai_target(rest)
+    if not provider:
+        return None
+    if not task:
+        return AgentReply(
+            f"What should I ask {label}? Say it like “ask {label.lower()} to "
+            "review this” or “use " + label.lower() + " to build a page”.",
+            f"agent: ask {provider}", activity)
+    if not _ai_available(provider):
+        return AgentReply(
+            f"{label} is not configured on this machine, so I won't fake its "
+            "answer. Add its API key in Settings, or name a model you already "
+            "have.",
+            f"agent: ask {provider} unavailable",
+            [f"{label} is not configured."])
+    build = bool(_AI_BUILD_VERBS.match(task) and _WORK_ARTIFACT.search(task))
+    if build:
+        work = _AI_BUILD_VERBS.sub("", task, count=1).strip()
+        work = re.sub(r"^(?:me|us)\s+", "", work, flags=re.I).strip()
+        work = re.sub(r"^(?:a|an|the)\s+", "", work, flags=re.I).strip() or task
+        cwd = _work_dir(task, profile)
+        approval = queue_action(
+            "build_project",
+            {"goal": work, "cwd": cwd, "provider": provider, "model": model},
+            f"build with {label} in {cwd}: {work[:90]}", policy.SENSITIVE)
+        return AgentReply(
+            f"I'll have {label} build that with my local pipeline — no "
+            "OpenCode window.\n\n"
+            f"Task: {work}\nFolder: {cwd}\n"
+            "Approve it and I'll plan, write, and review the files.",
+            "agent: delegated build approval",
+            [f"Waiting for your approval to build with {label}…"],
+            approval=approval,
+        )
+    from ..providers.base import ChatMessage
+    from ..providers.registry import get_provider
+    images: list[str] = []
+    extras: list[str] = []
+    for kind, raw in _ATTACHED.findall(task):
+        path = Path(raw).expanduser()
+        if not path.exists():
+            extras.append(f"(missing attachment: {path})")
+            continue
+        suffix = path.suffix.lower()
+        try:
+            if kind.lower() == "image" or suffix in {
+                    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}:
+                from ..desktop import see as _see
+                images.append(_see.image_b64_from_file(path))
+            elif kind.lower() == "video" or suffix in {
+                    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}:
+                from ..desktop import see as _see
+                images.extend(_see.video_frames(path)[:3])
+            elif suffix == ".pdf":
+                import shutil as _sh
+                import subprocess as _sp
+                tool = _sh.which("pdftotext")
+                if tool:
+                    body = _sp.run([tool, str(path), "-"],
+                                   capture_output=True, timeout=30)
+                    extras.append(f"{path.name}:\n" +
+                                  body.stdout.decode("utf-8", "replace")[:8000])
+                else:
+                    extras.append(f"({path.name} is a PDF; pdftotext is not "
+                                  "installed)")
+            elif suffix in _TEXT_SUFFIXES:
+                extras.append(f"{path.name}:\n" +
+                              path.read_text(encoding="utf-8",
+                                             errors="replace")[:12_000])
+            else:
+                extras.append(f"({path.name}: {path.stat().st_size:,} bytes, "
+                              f"type {suffix or 'unknown'})")
+        except Exception as exc:
+            extras.append(f"(couldn't read {path.name}: {exc})")
+    if extras:
+        task = task + "\n\nAttached content:\n\n" + "\n\n".join(extras)
+    context = []
+    for turn in mem.short[-6:]:
+        role = turn.get("role") if isinstance(turn, dict) else ""
+        content = turn.get("content") if isinstance(turn, dict) else ""
+        if role in ("user", "assistant") and content:
+            context.append(ChatMessage(role, content[:1500]))
+    messages = [
+        ChatMessage("system",
+                    f"You are {label}, answering through Mitsu at the user's "
+                    "request. Answer directly and completely; do not mention "
+                    "that you are a fallback."),
+        *context,
+        ChatMessage("user", task),
+    ]
+    await _say(emit, activity, f"Asking {label}…")
+    chat_kw: dict = {"max_tokens": 900}
+    if images:
+        chat_kw["images"] = images
+    try:
+        provider_obj = get_provider(provider)
+        result = await asyncio.wait_for(
+            provider_obj.chat(messages, model, **chat_kw), timeout=120)
+    except Exception as exc:
+        first = str(exc)[:300]
+        try:
+            from ..providers.registry import alternate_models
+            for fallback in alternate_models(provider, model)[:2]:
+                try:
+                    result = await asyncio.wait_for(
+                        provider_obj.chat(messages, fallback, **chat_kw),
+                        timeout=120)
+                    model = fallback
+                    break
+                except Exception:
+                    continue
+            else:
+                raise
+        except Exception:
+            alt_p, alt_m, alt_label = _ai_fallback({provider})
+            if alt_p:
+                try:
+                    alt_obj = get_provider(alt_p)
+                    result = await asyncio.wait_for(
+                        alt_obj.chat(messages, alt_m, **chat_kw), timeout=120)
+                    answered = (result.text or "").strip()
+                    if answered:
+                        activity.append(
+                            f"{label} failed; {alt_label} answered instead.")
+                        return AgentReply(
+                            f"**{label}** could not answer — {first}\n\n"
+                            f"**{alt_label}** ({alt_p}/{alt_m}) answered "
+                            f"instead:\n\n{answered}",
+                            f"agent: ask {alt_p} (fallback)")
+                except Exception as exc2:
+                    first += f"; {alt_label} also failed: {str(exc2)[:200]}"
+            return AgentReply(
+                f"{label} did not answer: {first}\n\n"
+                "Nothing was invented in its place. Check the key or model in "
+                "Settings and try again.",
+                f"agent: ask {provider} failed",
+                [f"{label} failed."])
+    answered = (result.text or "").strip()
+    if not answered:
+        return AgentReply(
+            f"{label} returned an empty answer ({provider}/{model}).",
+            f"agent: ask {provider} empty",
+            [f"{label} returned nothing."])
+    activity.append(f"{label} answered ({provider}/{model}).")
+    return AgentReply(
+        f"**{label}** ({provider}/{model}) —\n\n{answered}",
+        f"agent: ask {provider}")
 
 
 # ---------------------------------------------------------------------------
@@ -3258,6 +3610,11 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = _shot_action(text)
+    if reply:
+        return finalize(reply)
+
+    reply = await _ai_action(text, profile, mem, provider_name, model,
+                             emit, activity)
     if reply:
         return finalize(reply)
 

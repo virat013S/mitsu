@@ -131,6 +131,13 @@ fix the greeting in app.py
   the same profile comes back with your tabs and Gmail session intact.
   Reading changes nothing. Sending, replying, and deleting are not performed
   by this reader and still go through the normal approval flow.
+- **Other AIs on request** say "ask Claude to…", "use Gemini to…", "take
+  help of another AI", or "get a second opinion from DeepSeek". Mitsu sends
+  the request to that provider and labels the answer with the provider and
+  model. If the named model cannot answer (no key, empty balance), Mitsu says
+  so and, when another configured AI is available, labels that answer as the
+  fallback instead of pretending it came from the one you named. Saying "use
+  Gemini to build a page" runs the local build pipeline with that model.
 - **Attachments** take any image, video, PDF, or text/code file from the
   paperclip in the composer. Mitsu reads text directly, sends images to a
   vision model, and samples evenly spaced frames from videos. Files are saved
