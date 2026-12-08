@@ -57,14 +57,17 @@ def _fallback_pairs(provider: str, model: str) -> list[tuple[str, str]]:
     return pairs
 
 
-async def _ask_once(provider: str, model: str, msgs: list[ChatMessage]) -> str:
+async def _ask_once(provider: str, model: str, msgs: list[ChatMessage],
+                    max_tokens: int = 1024) -> str:
     res = await asyncio.wait_for(
-        get_provider(provider).chat(msgs, model), timeout=180)
+        get_provider(provider).chat(msgs, model, max_tokens=max_tokens),
+        timeout=180)
     return res.text
 
 
 async def _ask(agent_id: str, user_text: str, profile: UserProfile,
-               provider: str, model: str) -> tuple[str, str, str]:
+               provider: str, model: str,
+               max_tokens: int = 1024) -> tuple[str, str, str]:
     agent = get_agent(agent_id)
     sys = (f"You are Mitsu's {agent.name}. {agent.system_addendum}".strip())
     msgs = [ChatMessage(role="system", content=sys),
@@ -73,14 +76,14 @@ async def _ask(agent_id: str, user_text: str, profile: UserProfile,
     last: Exception | None = None
     for index, (prov, mod) in enumerate(attempts):
         try:
-            text = await _ask_once(prov, mod, msgs)
+            text = await _ask_once(prov, mod, msgs, max_tokens)
             return text, prov, mod
         except Exception as exc:
             last = exc
             if index == 0 and _transient(exc):
                 await asyncio.sleep(1.5)
                 try:
-                    text = await _ask_once(prov, mod, msgs)
+                    text = await _ask_once(prov, mod, msgs, max_tokens)
                     return text, prov, mod
                 except Exception as exc2:
                     last = exc2
@@ -99,15 +102,31 @@ def _files_from_answer(text: str) -> dict[str, str]:
     try:
         data = json.loads(body[start:end + 1])
     except Exception:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    clean: dict[str, str] = {}
-    for key, value in data.items():
-        rel = str(key).strip().lstrip("/")
-        if not rel or ".." in rel.split("/") or not isinstance(value, str):
+        data = None
+    if isinstance(data, dict):
+        clean: dict[str, str] = {}
+        for key, value in data.items():
+            rel = str(key).strip().lstrip("/")
+            if not rel or ".." in rel.split("/") or not isinstance(value, str):
+                continue
+            clean[rel] = value
+        if clean:
+            return clean
+    else:
+        clean = {}
+    # Truncated JSON can still contain complete file pairs. Decode each value
+    # independently so a cut-off last file does not throw away earlier ones.
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r'"([^"\n]{1,200})"\s*:\s*"', body):
+        key = match.group(1).strip().lstrip("/")
+        if not key or ".." in key.split("/"):
             continue
-        clean[rel] = value
+        try:
+            value, _ = decoder.raw_decode(body[match.end() - 1:])
+        except Exception:
+            continue
+        if isinstance(value, str):
+            clean[key] = value
     return clean
 
 
@@ -128,10 +147,11 @@ async def build_project(goal: str, dest: str, profile: UserProfile, mem: MemoryS
     task = tm.create(f"Build: {goal[:60]}", agent="coding", model=f"{provider}/{model}")
     sm = stage_models or {}
 
-    async def ask_stage(stage: str, agent_id: str, prompt: str) -> str:
+    async def ask_stage(stage: str, agent_id: str, prompt: str,
+                        max_tokens: int = 1024) -> str:
         prov, mod = sm.get(stage, (provider, model))
         text, used_prov, used_mod = await _ask(
-            agent_id, prompt, profile, prov, mod)
+            agent_id, prompt, profile, prov, mod, max_tokens)
         task.logs.append(
             f"[{stage} · {agent_id} · {used_prov}/{used_mod}] done")
         return text
@@ -153,6 +173,7 @@ async def build_project(goal: str, dest: str, profile: UserProfile, mem: MemoryS
         "landing", "dashboard", "ui")) else "python"
     base = ""
     written = False
+    written_files: dict[str, str] = {}
 
     async def scaffold():
         nonlocal base
@@ -181,28 +202,40 @@ async def build_project(goal: str, dest: str, profile: UserProfile, mem: MemoryS
                 "(for example app.py, requirements.txt, README.md) and whose "
                 "values are the complete file contents. No markdown fences, "
                 "no prose. Make real, runnable code.")
-        code = await ask_stage("implement", "coding", prompt)
+        code = await ask_stage("implement", "coding", prompt, max_tokens=4096)
         files = _files_from_answer(code)
         if files:
             for rel, content in files.items():
                 F.write(base, rel, content[:40_000], grant)
+                written_files[rel] = content
             written = True
             return f"wrote {len(files)} files"
         # Some models ignore the JSON request. Keep the work instead of
         # throwing it away: strip a fence and write the obvious entry file.
         body = re.sub(r"^```[a-zA-Z0-9_+.-]*\s*\n?", "", code.strip())
         body = re.sub(r"\n?```\s*$", "", body).strip() + "\n"
+        if body.lstrip().startswith("{") or '"index.html"' in body:
+            raise RuntimeError(
+                "the model returned malformed or truncated JSON, so no files "
+                "were written")
         if kind == "web":
             F.write(base, "index.html", body[:40_000], grant)
+            written_files["index.html"] = body
             written = True
             return "wrote index.html"
         F.write(base, "main.py", body[:40_000], grant)
+        written_files["main.py"] = body
         written = True
         return "wrote main.py"
 
     async def review():
         await emit("step", "Reviewing (reviewer)…")
-        verdict = await ask_stage("review", "debugging", f"Goal: {goal}\nReview for bugs; reply FIXED: or ISSUE: …")
+        excerpt = "\n\n".join(
+            f"--- {rel} ---\n{content[:4000]}"
+            for rel, content in written_files.items())[:14_000]
+        prompt = (f"Goal: {goal}\n\nFiles written:\n{excerpt}\n\n"
+                  "Review these files for bugs; reply FIXED: or ISSUE: …")
+        verdict = await ask_stage("review", "debugging", prompt)
         task.logs.append("REVIEW:\n" + verdict[:2000])
         return "review done"
 

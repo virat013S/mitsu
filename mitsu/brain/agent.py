@@ -3240,12 +3240,17 @@ def _work_action(text: str, profile: UserProfile) -> AgentReply | None:
             activity=["Waiting for your approval…"],
             approval=approval,
         )
+    from ..providers.registry import coding_pair
+    prov, mod = coding_pair(profile.default_provider, profile.default_model)
     approval = queue_action(
-        "build_project", {"goal": task, "cwd": cwd},
-        f"build this in {cwd}: {task[:90]}", policy.SENSITIVE)
+        "build_project", {"goal": task, "cwd": cwd, "provider": prov,
+                          "model": mod},
+        f"build this in {cwd}: {task[:90]} (with {prov}/{mod})",
+        policy.SENSITIVE)
     return AgentReply(
-        "I'll build that here with my own coding agents — no OpenCode window.\n\n"
+        f"I'll build that here with my own coding agents — no OpenCode window.\n\n"
         f"Task: {task}\nFolder: {cwd}\n"
+        f"Model: {prov}/{mod}\n"
         "I plan it, write the files, and review the result. You'll see each "
         "step in Activity and can cancel it there.",
         "agent: work approval",

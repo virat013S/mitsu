@@ -189,6 +189,52 @@ def _default_model(name: str) -> str:
     return ""
 
 
+_NON_CODE_MODEL = ("omni", "vision", "llava", "moondream", "embed", "rerank",
+                   "whisper", "tts", "guard")
+_CODE_MODEL = ("qwen", "deepseek", "code", "codestral", "llama", "mistral",
+               "gemma", "phi", "starcoder", "magicoder")
+
+
+def coding_pair(provider: str, model: str) -> tuple[str, str]:
+    """Pick a model that can actually write code.
+
+    A local vision/omni model is fine for chat but writes broken code; when
+    the user has not named a code-capable model, prefer a configured cloud
+    brain, then a local text/code model. Explicit cloud or explicit
+    code-capable local choices are respected.
+    """
+    p = (provider or "").strip()
+    m = (model or "").strip()
+    low = m.lower()
+    if p not in ("", "auto", "ollama") and m:
+        return p, resolve_model(p, m)
+    if p == "ollama" and m and not any(x in low for x in _NON_CODE_MODEL):
+        return p, resolve_model(p, m)
+
+    from .secrets import has_key
+    cfgs = configured_providers()
+    for name in ("gemini", "openai", "anthropic", "openrouter",
+                 "pollinations", "go", "zen"):
+        cfg = cfgs.get(name)
+        if not cfg:
+            continue
+        kind = cfg.get("kind", name)
+        if kind not in ("pollinations", "ollama") and not has_key(name):
+            continue
+        pick = resolve_model(name, cfg.get("default_model", "")) or _default_model(name)
+        if pick:
+            return name, pick
+
+    models = _ollama_models()
+    usable = [x for x in models
+              if x and not any(t in x.lower() for t in _NON_CODE_MODEL)
+              and not any(t in x.lower() for t in _EMBED_HINTS)]
+    preferred = [x for x in usable
+                 if any(t in x.lower() for t in _CODE_MODEL)]
+    pick = (preferred or usable or models or [""])[0]
+    return "ollama", pick
+
+
 def resolve_model(provider: str, model: str) -> str:
     """Return a model that can actually be sent to this provider.
 

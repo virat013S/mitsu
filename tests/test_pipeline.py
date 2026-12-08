@@ -21,6 +21,15 @@ def test_file_map_rejects_escapes_and_prose():
     assert _files_from_answer('{"a.txt": 3}') == {}
 
 
+def test_truncated_json_keeps_the_complete_files():
+    text = ('{"index.html": "<h1>Hi</h1>", "styles.css": "body{}", '
+            '"app.js": "con')
+    files = _files_from_answer(text)
+    assert files["index.html"] == "<h1>Hi</h1>"
+    assert files["styles.css"] == "body{}"
+    assert "app.js" not in files
+
+
 def test_transient_errors_are_recognised():
     assert pipeline._transient(RuntimeError("503 Service Unavailable"))
     assert pipeline._transient(RuntimeError("rate limit reached"))
