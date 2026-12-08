@@ -149,7 +149,10 @@ fix the greeting in app.py
 - **Coding** requests that name a file are drafted and written with approval.
   "Build me a …" now runs Mitsu's local planner/coder/reviewer pipeline in a
   real folder instead of opening OpenCode. An explicit `/work` or `opencode …`
-  request still runs the OpenCode CLI headless.
+  request still runs the OpenCode CLI headless. If the chosen model returns a
+  transient error, the pipeline retries once and then asks another configured
+  AI, logging which model did each stage; it deletes an empty scaffold rather
+  than leaving a fake project behind when nothing could be written.
 - **System controls** change the real machine and read the result back:
   volume up/down/set/mute, play/pause/next/previous, brightness up/down/set,
   screen lock, battery, Wi-Fi and Bluetooth status. Turning Wi-Fi or Bluetooth
