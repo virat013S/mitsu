@@ -5,6 +5,10 @@ Heavy work runs inside TaskManager so progress/logs/cancel all work.
 """
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
+
 from ..agents.registry import get_agent
 from ..brain.memory.store import MemoryStore
 from ..core.profile import UserProfile
@@ -21,6 +25,29 @@ async def _ask(agent_id: str, user_text: str, profile: UserProfile,
             ChatMessage(role="user", content=user_text)]
     res = await get_provider(provider).chat(msgs, model)
     return res.text
+
+
+def _files_from_answer(text: str) -> dict[str, str]:
+    """Pull a {path: content} map out of a model answer, or return {}."""
+    body = (text or "").strip()
+    body = re.sub(r"^```[a-zA-Z0-9_+.-]*\s*\n?", "", body)
+    body = re.sub(r"\n?```\s*$", "", body)
+    start, end = body.find("{"), body.rfind("}")
+    if start < 0 or end <= start:
+        return {}
+    try:
+        data = json.loads(body[start:end + 1])
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    clean: dict[str, str] = {}
+    for key, value in data.items():
+        rel = str(key).strip().lstrip("/")
+        if not rel or ".." in rel.split("/") or not isinstance(value, str):
+            continue
+        clean[rel] = value
+    return clean
 
 
 async def build_project(goal: str, dest: str, profile: UserProfile, mem: MemoryStore,
@@ -58,18 +85,52 @@ async def build_project(goal: str, dest: str, profile: UserProfile, mem: MemoryS
         mem.remember_long(f"Project plan for {goal[:80]}")
         return "plan ready"
 
+    kind = "web" if any(w in goal.lower() for w in (
+        "website", "web site", "portfolio", "react", "site", "page", "html",
+        "landing", "dashboard", "ui")) else "python"
+    base = ""
+
     async def scaffold():
+        nonlocal base
         await emit("step", "Creating project…")
         from ..workspace.projects import scaffold
-        kind = "web" if any(w in goal.lower() for w in ("website", "portfolio", "react", "site")) else "python"
-        scaffold(dest, kind, "app", grant)
-        return f"scaffolded {kind}/app"
+        name, n = "app", 2
+        while (Path(dest) / name).exists() and any((Path(dest) / name).iterdir()):
+            name, n = f"app-{n}", n + 1
+        base = scaffold(dest, kind, name, grant)
+        return f"scaffolded {kind}/{name}"
 
     async def implement():
         await emit("step", "Writing code (coding agent)…")
-        code = await ask_stage("implement", "coding", f"Goal: {goal}\nWrite the main source file content only, no prose.")
-        F.write(dest + "/app", "main.txt", code[:20000], grant)
-        return "code written"
+        if kind == "web":
+            prompt = (
+                f"Goal: {goal}\n"
+                "Return ONLY a JSON object whose keys are relative filenames "
+                "(for example index.html, styles.css, app.js) and whose values "
+                "are the complete file contents. No markdown fences, no prose. "
+                "Make a real, working page that satisfies the goal.")
+        else:
+            prompt = (
+                f"Goal: {goal}\n"
+                "Return ONLY a JSON object whose keys are relative filenames "
+                "(for example app.py, requirements.txt, README.md) and whose "
+                "values are the complete file contents. No markdown fences, "
+                "no prose. Make real, runnable code.")
+        code = await ask_stage("implement", "coding", prompt)
+        files = _files_from_answer(code)
+        if files:
+            for rel, content in files.items():
+                F.write(base, rel, content[:40_000], grant)
+            return f"wrote {len(files)} files"
+        # Some models ignore the JSON request. Keep the work instead of
+        # throwing it away: strip a fence and write the obvious entry file.
+        body = re.sub(r"^```[a-zA-Z0-9_+.-]*\s*\n?", "", code.strip())
+        body = re.sub(r"\n?```\s*$", "", body).strip() + "\n"
+        if kind == "web":
+            F.write(base, "index.html", body[:40_000], grant)
+            return "wrote index.html"
+        F.write(base, "main.py", body[:40_000], grant)
+        return "wrote main.py"
 
     async def review():
         await emit("step", "Reviewing (reviewer)…")
