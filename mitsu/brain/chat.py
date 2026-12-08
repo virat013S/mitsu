@@ -34,6 +34,24 @@ def _degenerate(text: str) -> bool:
     return (text or "").strip().lower().strip(".! ") in _PLACEHOLDERS
 
 
+# Action/approval proposals are UI state, not conversation. Feeding them back
+# into a small model makes it parrot "I'll build that..." on unrelated chat.
+_ACTION_ECHO = re.compile(
+    r"(?:no OpenCode window|Waiting for your approval|Approve it and I'll|"
+    r"I'll build that here with my own coding agents|"
+    r"Watch Activity for each step|I started building that)", re.I)
+
+
+def _history(mem: MemoryStore, local: bool) -> list[ChatMessage]:
+    turns = []
+    for m in mem.short[-4 if local else -10:]:
+        if (m.get("role") == "assistant"
+                and _ACTION_ECHO.search(m.get("content", ""))):
+            continue
+        turns.append(ChatMessage(role=m["role"], content=m["content"]))
+    return turns
+
+
 def _with_skill(sys: str, text: str, local: bool) -> tuple[str, list[str]]:
     """Load only the skill(s) this message needs, never all 255."""
     from ..skills import loader as skills
@@ -298,8 +316,7 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
     sys, skill_names = _with_skill(sys, user_text, local)
     if skill_names:
         route_reason += f" (skill: {', '.join(skill_names)})"
-    hist = [ChatMessage(role=m["role"], content=m["content"])
-            for m in mem.short[-4 if local else -10:]]
+    hist = _history(mem, local)
     memory_text = _memory_block(mem, 8 if local else 20)
     longterm = [ChatMessage(role="system", content=memory_text)] if memory_text else []
     messages = [ChatMessage(role="system", content=sys), *longterm,
@@ -500,8 +517,7 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
     sys, skill_names = _with_skill(sys, user_text, True)
     if skill_names:
         route_reason += f" (skill: {', '.join(skill_names)})"
-    hist = [ChatMessage(role=m["role"], content=m["content"])
-            for m in mem.short[-4:]]
+    hist = _history(mem, True)
     memory_text = _memory_block(mem, 8)
     longterm = [ChatMessage(role="system", content=memory_text)] if memory_text else []
     messages = [ChatMessage(role="system", content=sys), *longterm,

@@ -3401,6 +3401,7 @@ async def _ai_action(text: str, profile: UserProfile, mem: MemoryStore,
                      emit: Emit, activity: list[str]) -> AgentReply | None:
     """Route "ask Claude…", "use Gemini to…", "get a second opinion" to a
     different AI, and let that AI build when the request is a build."""
+    text = " ".join((text or "").split())
     cleaned = _strip_polite(text)
     match = _AI_ASK.match(cleaned)
     if not match:
