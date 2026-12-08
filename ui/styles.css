@@ -228,6 +228,15 @@ option{background:var(--panel);color:var(--fg)}
 }
 .tool:hover{background:var(--panel2);border-color:var(--line);color:var(--fg)}
 .tool.on{border-color:var(--accent);color:var(--accent);background:rgba(76,154,255,.08)}
+.tool.iconbtn{
+  width:30px;height:30px;padding:0;display:inline-flex;
+  align-items:center;justify-content:center;
+}
+.tool.iconbtn svg{
+  width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+.tool.iconbtn:hover{color:var(--fg)}
 .send{
   background:var(--accent);color:#141414;border:1px solid var(--accent);
   padding:8px 16px;font-weight:600;border-radius:7px;
@@ -321,6 +330,7 @@ body.show-sidebar .scrim,body.show-activity .scrim{display:block}
   .composer{padding:8px 12px 10px}
   .composerbar{gap:6px}
   .composertools .tool,.composersend .tool{font-size:11px;padding:6px 7px}
+  .composertools .tool.iconbtn{padding:0}
   .hint{display:none}
   .card.big{padding:18px}
   .row2{flex-direction:column}

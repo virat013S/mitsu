@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Mitsu</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='5.5' fill='none' stroke='%234c9aff' stroke-width='1.8'/></svg>"/>
-<link rel="stylesheet" href="/ui/styles.css?v=20261128d"/>
+<link rel="stylesheet" href="/ui/styles.css?v=20261208a"/>
 </head>
 <body class="booting">
 <div id="boot">
@@ -161,11 +161,17 @@
                  accept="image/*,video/*,.pdf,.txt,.md,.json,.csv,.py,.js,.ts,.tsx,.html,.css,.toml,.yaml,.yml,.log"/>
           <div class="composerbar">
             <div class="composertools">
-              <button type="button" id="attach" class="tool">Attach</button>
+              <button type="button" id="attach" class="tool iconbtn"
+                      title="Attach a file" aria-label="Attach a file">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+              </button>
               <button type="button" id="mic" class="tool">Mic</button>
               <button type="button" id="always" class="tool" aria-pressed="false">Always listening</button>
               <button type="button" id="convo" class="tool" aria-pressed="false">Conversation</button>
-              <button type="button" id="videobtn" class="tool">Video call</button>
+              <button type="button" id="videobtn" class="tool iconbtn"
+                      title="Video call" aria-label="Video call">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+              </button>
             </div>
             <div class="composersend">
               <button type="button" id="shush" class="tool">Stop voice</button>
@@ -324,6 +330,6 @@ find hee-hee_hanush in my disk</div>
 </div>
 
 <div id="pet" class="pet hidden"><span id="pface"></span><span id="pmsg"></span></div>
-<script src="/ui/app.js?v=20261208d"></script>
+<script src="/ui/app.js?v=20261208e"></script>
 </body>
 </html>
