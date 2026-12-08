@@ -292,7 +292,8 @@ instead of failing every turn.
 
 - Python 3.11 or newer
 - A microphone and speakers for voice (typing works without them)
-- Linux is the main target. Windows and macOS are built and tested too.
+- Linux is the main development target. Tagged releases also ship Windows x64
+  and macOS arm64 builds. macOS x64 is supported from source only.
 - Ollama is optional. Without it, Mitsu falls back to keyless Pollinations.
 
 ## Operating systems
@@ -313,11 +314,15 @@ CI build. "Works" means Mitsu does it itself; no manual step beyond installing.
 | Login autostart | .desktop | .desktop | HKCU Run | LaunchAgent | LaunchAgent |
 | Whisper listening | yes | yes | yes | yes | yes |
 | Piper speech | yes | **no** | yes | **needs Rosetta** | yes |
+| Packaged build | yes | no | yes | yes | no |
 
-Every tagged release runs `--help`, `doctor`, and a live `/api/health` plus UI
-check on each of the three runners, so the first five rows are proven on real
-Windows and macOS machines. The rows below them are covered by unit tests
-(`tests/test_browser.py`, `tests/test_full.py`) rather than a GUI runner.
+Every tagged release launches the packaged app with `--help`, runs `doctor`,
+and starts its server to check `/api/health` and the UI on Linux x64, Windows
+x64, and macOS arm64. That proves the server and web UI start on those
+systems. The native window, tray, desktop integrations, microphone, camera,
+and browser takeover are implemented per platform and covered by unit tests,
+but the headless CI smoke does not open a window or use a device. Check those
+once on the target machine.
 
 The two gaps are Piper's own release matrix, not Mitsu: upstream ships
 `piper_linux_x86_64` and `piper_macos_x64` only. On Linux arm64 (Raspberry Pi,
@@ -372,9 +377,15 @@ to the application menu with its own icon. After an upgrade, run
 Tagged releases include portable builds made by GitHub Actions:
 
 - Linux x64: unpack the `.tar.gz`, then run `mitsu/mitsu`.
-- Windows x64: unpack the `.zip`, then run `mitsu/mitsu.exe`.
-- macOS arm64: unzip `Mitsu.app`, then open it. The first launch may need
-  right-click -> Open because the build is not notarized.
+- Windows x64: unpack the `.zip`, then run `mitsu/mitsu.exe`. If SmartScreen
+  warns, choose **More info -> Run anyway**. Windows 10/11 include WebView2;
+  older images need the Evergreen runtime.
+- macOS arm64: unzip `Mitsu.app`, then open it. The first launch needs
+  right-click -> Open (or System Settings -> Privacy & Security -> Open
+  Anyway) because the build is unsigned and not notarized. Grant
+  Microphone, Camera, Screen Recording, and Accessibility when macOS asks;
+  without them voice, the video call, screenshots, or window control stay off.
+  The zip is Apple Silicon only — Intel Macs use the source install.
 
 The packaged builds carry Python and the runtime dependencies, so they do not
 need a separate Python install. They use the same `~/.local/share/mitsu` data
