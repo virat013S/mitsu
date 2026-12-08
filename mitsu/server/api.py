@@ -410,7 +410,7 @@ async def vision_frame(f: FrameIn):
     try:
         result = await see.describe_images(
             [image], question, f.provider or "auto", f.model or "auto",
-            see.FACE_SYSTEM)
+            see.FACE_SYSTEM, max_tokens=140, timeout=90.0)
         return {"ok": True, **result}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

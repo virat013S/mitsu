@@ -672,53 +672,83 @@ $('videobtn').onclick = () => $('videocall').classList.remove('hidden');
 $('vc-close').onclick = stopVideo;
 $('vc-stop').onclick = stopVideo;
 $('vc-start').onclick = startVideo;
+function scheduleLook(ms) {
+  if (vcTimer) clearTimeout(vcTimer);
+  vcTimer = setTimeout(snapVideo, ms);
+}
 async function startVideo() {
   if (vcStream) return;
   try {
     vcStream = await navigator.mediaDevices.getUserMedia({
       video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
     $('vc-video').srcObject = vcStream;
-    $('vc-say').textContent = 'Camera on. Let me look…';
+    $('vc-say').textContent = 'Camera on.';
+    $('vc-status').textContent = 'First look in a moment…';
     setState('listening', 'WATCHING');
-    setTimeout(snapVideo, 1200);
-    vcTimer = setInterval(snapVideo, 5000);
+    scheduleLook(1200);
   } catch (e) {
-    $('vc-say').textContent = 'No camera: ' + e.message;
+    $('vc-say').textContent = 'Camera is off.';
+    $('vc-status').textContent = 'No camera: ' + e.message;
   }
 }
 function stopVideo() {
-  if (vcTimer) { clearInterval(vcTimer); vcTimer = null; }
+  if (vcTimer) { clearTimeout(vcTimer); vcTimer = null; }
   if (vcStream) { vcStream.getTracks().forEach(t => t.stop()); vcStream = null; }
   $('vc-video').srcObject = null;
   $('vc-say').textContent = 'Camera is off.';
+  $('vc-status').textContent = '';
   setState('idle', 'IDLE');
 }
 async function snapVideo() {
-  if (!vcStream || vcBusy) return;
+  if (!vcStream) return;
+  if (vcBusy) { scheduleLook(1500); return; }
   const v = $('vc-video');
-  if (!v.videoWidth) return;
+  if (!v.videoWidth) { scheduleLook(1500); return; }
   vcBusy = true;
+  const started = Date.now();
+  let wait = 7000;
   try {
+    // A local vision model is much faster on a small frame, and a face is
+    // still perfectly readable at 384px. Sending 1280x720 made one look
+    // take minutes.
+    const scale = Math.min(1, 384 / Math.max(v.videoWidth, v.videoHeight));
     const c = document.createElement('canvas');
-    c.width = v.videoWidth; c.height = v.videoHeight;
-    c.getContext('2d').drawImage(v, 0, 0);
-    const image = c.toDataURL('image/jpeg', 0.86);
-    const r = await fetch('/api/vision/frame', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ image, provider: $('provider').value,
-                             model: $('model').value })
-    }).then(x => x.json());
+    c.width = Math.round(v.videoWidth * scale);
+    c.height = Math.round(v.videoHeight * scale);
+    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    const image = c.toDataURL('image/jpeg', 0.8);
+    $('vc-status').textContent = 'Looking…';
+    const ctl = new AbortController();
+    const killer = setTimeout(() => ctl.abort(), 110000);
+    let r;
+    try {
+      r = await fetch('/api/vision/frame', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image, provider: $('provider').value,
+                               model: $('model').value }),
+        signal: ctl.signal
+      }).then(x => x.json());
+    } finally { clearTimeout(killer); }
+    const secs = Math.round((Date.now() - started) / 1000);
     if (r.ok) {
       $('vc-say').textContent = r.text;
+      $('vc-status').textContent = `Looked ${secs}s ago · ${r.via || 'vision'}`;
       if ($('speak').checked && Date.now() - vcSpoke > 15000) {
         vcSpoke = Date.now(); speak(r.text);
       }
     } else {
-      $('vc-say').textContent = r.error || 'I could not see that frame.';
+      $('vc-status').textContent = r.error || 'I could not see that frame.';
+      wait = 15000;
     }
   } catch (e) {
-    $('vc-say').textContent = 'Vision failed: ' + e.message;
-  } finally { vcBusy = false; }
+    $('vc-status').textContent = e.name === 'AbortError'
+      ? 'That look timed out. I will keep trying.'
+      : 'Vision failed: ' + e.message;
+    wait = 15000;
+  } finally {
+    vcBusy = false;
+    if (vcStream) scheduleLook(wait);
+  }
 }
 $('videocall').addEventListener('click', e => {
   if (e.target === $('videocall')) stopVideo();

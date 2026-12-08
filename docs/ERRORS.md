@@ -68,6 +68,7 @@ here with the fix.
 | `/api/desktop/shot` returns 500 | A permission error escaped the endpoint in an early build | It now returns 403 with the approval message. Pull the current code |
 | Mitsu shows a generic blue diamond in the application menu | The `.desktop` entry had no `Icon=` and no theme icon was installed | v1.0.13 installs the Mitsu icon into `~/.local/share/icons/hicolor` and writes `Icon=mitsu`. Re-run `mitsu autostart` after upgrading |
 | The screen request says the model cannot read images | The current model is text-only | Pull a vision-capable model (`ollama pull <vision-model>`), or switch to a provider with image support |
+| The video call sits on “Looking…” for minutes | The webcam sent 1280×720 frames and the local model generated up to 256 tokens, so one look could take minutes | v1.0.33 sends a 384px frame, caps the answer at 140 tokens, and both client and server time out with an error. The first look is slower while the model loads |
 | A task stays in `running` after the app restarts | The old process owned the task | Restart the task from the Activity panel. Task state is not resumed across process restarts |
 
 ## Agent actions, disk search, and memory

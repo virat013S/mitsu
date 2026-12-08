@@ -142,10 +142,12 @@ fix the greeting in app.py
   paperclip in the composer. Mitsu reads text directly, sends images to a
   vision model, and samples evenly spaced frames from videos. Files are saved
   under `~/.local/share/mitsu/uploads` and the original is never modified.
-- **Video call** opens the webcam in a modal and sends one frame at a time to
-  the vision model, which describes your expression and surroundings. Frames
-  are not recorded or stored. It uses the same vision model as screen
-  awareness (`lfm3`/`llava`/`moondream` locally).
+- **Video call** opens the webcam in a modal and sends one small (384px)
+  frame at a time to the vision model, which describes your expression and
+  surroundings. Frames are not recorded or stored. It uses the same vision
+  model as screen awareness (`lfm3`/`llava`/`moondream` locally). The first
+  look can take longer while the local model loads; later looks are much
+  faster, and every request has a hard timeout with a readable error.
 - **Coding** requests that name a file are drafted and written with approval.
   "Build me a …" now runs Mitsu's local planner/coder/reviewer pipeline in a
   real folder instead of opening OpenCode. An explicit `/work` or `opencode …`

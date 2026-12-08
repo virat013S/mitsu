@@ -38,6 +38,48 @@ def test_describe_happy_path(monkeypatch):
     assert p.got == ("moondream", ["B64IMG"])
 
 
+def test_describe_passes_a_token_cap(monkeypatch):
+    import mitsu.desktop.see as SM
+    import mitsu.providers.registry as R
+
+    class P:
+        kw = None
+
+        async def chat(self, messages, model, **kw):
+            self.kw = kw
+            return ChatResult(text="You look calm.", model=model, provider="t")
+
+    p = P()
+    monkeypatch.setattr(R, "get_provider", lambda name: p)
+    monkeypatch.setattr(R, "resolve_auto", lambda prov, model, text="": ("ollama", "m"))
+    monkeypatch.setattr(SM, "pick_vision_model", lambda prov, model: (prov, model, ""))
+    r = asyncio.run(SM.describe_images(
+        ["B64"], "How do I look?", "auto", "auto", max_tokens=140))
+    assert r["text"] == "You look calm."
+    assert p.kw["max_tokens"] == 140
+
+
+def test_describe_times_out_with_a_clear_error(monkeypatch):
+    import mitsu.desktop.see as SM
+    import mitsu.providers.registry as R
+
+    class Slow:
+        async def chat(self, messages, model, **kw):
+            await asyncio.sleep(5)
+            return ChatResult(text="late", model=model, provider="t")
+
+    monkeypatch.setattr(R, "get_provider", lambda name: Slow())
+    monkeypatch.setattr(R, "resolve_auto", lambda prov, model, text="": ("ollama", "slowvision"))
+    monkeypatch.setattr(SM, "pick_vision_model", lambda prov, model: (prov, model, ""))
+    try:
+        asyncio.run(SM.describe_images(["B64"], "look", "auto", "auto",
+                                       timeout=0.01))
+    except RuntimeError as e:
+        assert "took longer" in str(e)
+    else:
+        raise AssertionError("expected a timeout error")
+
+
 def test_describe_no_vision_model_clear(monkeypatch):
     import mitsu.desktop.see as SM
     monkeypatch.setattr(SM, "capture_b64", lambda max_side=1280: "B64IMG")

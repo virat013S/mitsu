@@ -100,8 +100,15 @@ FACE_SYSTEM = (
 
 
 async def describe_images(images: list[str], question: str, provider: str,
-                          model: str, system: str = "") -> dict:
-    """Answer a question about one or more base64 images."""
+                          model: str, system: str = "",
+                          max_tokens: int = 320, timeout: float = 120.0) -> dict:
+    """Answer a question about one or more base64 images.
+
+    Small local vision models can take a long time on a large frame, and a
+    cloud call occasionally stalls. A hard timeout turns that into a clear
+    answer instead of leaving the caller waiting forever.
+    """
+    import asyncio as _aio
     from ..providers.registry import get_provider, resolve_auto
     provider, model = resolve_auto(provider, model, question)
     prov_name, use_model, note = pick_vision_model(provider, model)
@@ -109,7 +116,16 @@ async def describe_images(images: list[str], question: str, provider: str,
     msgs = [ChatMessage(role="system", content=system or SCREEN_SYSTEM),
             ChatMessage(role="user", content=question)]
     try:
-        res = await get_provider(prov_name).chat(msgs, use_model, images=images)
+        res = await _aio.wait_for(
+            get_provider(prov_name).chat(msgs, use_model, images=images,
+                                         max_tokens=max_tokens),
+            timeout=timeout)
+    except _aio.TimeoutError:
+        raise RuntimeError(
+            f"the vision model ({use_model}) took longer than "
+            f"{int(timeout)}s. Local vision can be slow on a big frame; the "
+            f"camera now sends smaller frames, so try again or pick Gemini in "
+            f"Settings.")
     except Exception as e:
         msg = str(e)
         if "does not support" in msg or "400" in msg or "invalid" in msg.lower():

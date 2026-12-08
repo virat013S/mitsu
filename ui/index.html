@@ -264,10 +264,11 @@
 <div id="videocall" class="modal hidden">
   <div class="card big">
     <h3>Video call</h3>
-    <p class="meta">Mitsu looks at a frame every few seconds and tells you what it sees. Nothing is recorded or saved.</p>
+    <p class="meta">Mitsu looks at a small frame every few seconds and tells you what it sees. Frames are processed by the model picked in Settings and are never saved.</p>
     <video id="vc-video" autoplay playsinline muted
            style="width:100%;max-height:52vh;border-radius:14px;background:#000"></video>
     <p id="vc-say" class="meta">Camera is off.</p>
+    <p id="vc-status" class="meta"></p>
     <div class="row2">
       <button id="vc-start">Start camera</button>
       <button id="vc-stop">Stop</button>
@@ -323,6 +324,6 @@ find hee-hee_hanush in my disk</div>
 </div>
 
 <div id="pet" class="pet hidden"><span id="pface"></span><span id="pmsg"></span></div>
-<script src="/ui/app.js?v=20261208b"></script>
+<script src="/ui/app.js?v=20261208c"></script>
 </body>
 </html>
