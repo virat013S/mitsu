@@ -83,6 +83,11 @@ def _template_from(data: dict) -> dict:
         return {}
     name = str(template.get("short_name") or template.get("name")
                or "Search").strip()
+    host = urlparse(url).netloc.lower()
+    if "search.brave.com" in host:
+        name = "Brave Search"
+    elif host.startswith("www.google.") or host.startswith("google."):
+        name = "Google"
     home = str(template.get("new_tab_url") or "").strip()
     if not home.startswith(("http://", "https://")):
         parsed = urlparse(url)

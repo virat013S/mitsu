@@ -21,9 +21,20 @@ from urllib.parse import parse_qs, urlparse
 from .default import (default_browser, find_named, open_default,
                       open_named)
 from .engines import default_engine, home_url, search_url
+from . import profile as profile_mod
 
 _LOCK = asyncio.Lock()
 _SESSION: "BrowserSession | None" = None
+
+
+class ProfileBusy(RuntimeError):
+    """The user's real browser profile is open in another process."""
+
+    def __init__(self, pid: int, profile, browser: str):
+        super().__init__(f"{browser} is already open with this profile")
+        self.pid = pid
+        self.profile = str(profile)
+        self.browser = browser
 
 
 _WIN_TAILS = (
@@ -142,11 +153,21 @@ def _launch_kwargs(headless: bool) -> dict:
     creates pages without ever mapping a window, so Mitsu reported "open"
     while the desktop stayed empty. Let the browser make its first window
     normally instead.
+
+    It also defaults to ``--password-store=basic``, which cannot decrypt a
+    real Brave profile's v11 cookies; the user would be signed out of every
+    site. Use the desktop keyring and keep the user's extensions, so the
+    window really is their browser.
     """
+    ignored = ["--no-startup-window", "--disable-extensions"]
+    args = ["--start-maximized", "--window-position=0,0"]
+    if sys.platform.startswith("linux"):
+        ignored += ["--password-store=basic", "--use-mock-keychain"]
+        args.append("--password-store=gnome-libsecret")
     return {
         "headless": headless,
-        "ignore_default_args": ["--no-startup-window"],
-        "args": ["--start-maximized", "--window-position=0,0"],
+        "ignore_default_args": ignored,
+        "args": args,
     }
 
 
@@ -288,19 +309,15 @@ class BrowserSession:
         self._label = ""
         self._prefer = ""
         self._persistent = True
+        self._restore_session = False
         self._headless = os.environ.get("MITSU_BROWSER_HEADLESS", "").lower() in {
             "1", "true", "yes", "on"}
 
     def _profile_dir(self):
-        """The saved Mitsu browser profile, so logins survive restarts."""
-        override = os.environ.get("MITSU_BROWSER_PROFILE", "").strip()
-        if override:
-            path = Path(override).expanduser()
-        else:
-            from ..core.paths import data_dir
-            path = data_dir() / "browser"
-        path.mkdir(parents=True, exist_ok=True)
-        return path
+        """The profile the person already uses, with all their logins."""
+        target = default_target(self._prefer)
+        return profile_mod.profile_dir(target.get("name", ""),
+                                       target.get("exe", ""))
 
     def _engine(self) -> dict:
         target = default_target(self._prefer)
@@ -342,9 +359,16 @@ class BrowserSession:
             if self._page is not None and not self._page.is_closed():
                 return self._page
             # A persistent context already has the browser's first tab; use
-            # it instead of opening a second blank window beside it.
+            # it instead of opening a second blank window beside it. When
+            # the previous session restored real tabs, open a fresh tab for
+            # Mitsu instead of hijacking one of the user's.
             pages = _live_pages(self._context)
-            self._page = pages[0] if pages else await self._context.new_page()
+            blank = next((p for p in pages
+                          if (p.url or "") in ("", "about:blank")), None)
+            if blank is not None:
+                self._page = blank
+            else:
+                self._page = await self._context.new_page()
             return self._page
         if self._page is not None and not self._page.is_closed() \
                 and self._browser is not None and self._browser.is_connected():
@@ -362,15 +386,22 @@ class BrowserSession:
             executable = target["exe"] if target["drivable"] else find_browser()
             self._label = (target["name"] if target["drivable"]
                            else Path(executable).name if executable else "Chromium")
+            profile = self._profile_dir()
+            owner = profile_mod.lock_pid(profile)
+            if owner is not None:
+                raise ProfileBusy(owner, profile, self._label)
             kwargs = _launch_kwargs(self._headless)
+            if self._restore_session:
+                kwargs["args"] = kwargs["args"] + ["--restore-last-session"]
             kwargs.update(_context_kwargs())
             if executable:
                 kwargs["executable_path"] = executable
             try:
                 self._context = await self._pw.chromium.launch_persistent_context(
-                    str(self._profile_dir()), **kwargs)
+                    str(profile), **kwargs)
                 self._browser = self._context.browser
                 self._persistent = True
+                self._restore_session = False
             except Exception:
                 # A distro wrapper or an old build can refuse Playwright's
                 # flags. Retry with the browser Playwright ships before
@@ -380,16 +411,17 @@ class BrowserSession:
                 self._label = "Chromium"
                 try:
                     self._context = await self._pw.chromium.launch_persistent_context(
-                        str(self._profile_dir()), **kwargs)
+                        str(profile), **kwargs)
                     self._browser = self._context.browser
                     self._persistent = True
+                    self._restore_session = False
                 except Exception:
                     kwargs["headless"] = True
                     self._label = "headless Chromium"
                     self._persistent = False
                     try:
                         self._context = await self._pw.chromium.launch_persistent_context(
-                            str(self._profile_dir()), **kwargs)
+                            str(profile), **kwargs)
                         self._browser = self._context.browser
                     except Exception as exc:
                         raise RuntimeError(
@@ -726,6 +758,29 @@ async def run(action: str, prefer: str = "", **kwargs) -> dict:
         return result
 
 
+async def takeover(pid: int) -> dict:
+    """Close the browser that owns the profile, after the user approves.
+
+    The next launch uses the same profile and asks Chromium to restore the
+    previous session, so the person keeps their tabs and logins.
+    """
+    session = get_session()
+    await session.close()
+    if not pid:
+        session._restore_session = True
+        return {"ok": True}
+    stopped = await asyncio.to_thread(profile_mod.stop, int(pid))
+    if not stopped:
+        return {
+            "ok": False,
+            "error": ("The browser did not close. Close it yourself and ask "
+                      "me again; I won't force-kill a browser with your tabs "
+                      "in it."),
+        }
+    session._restore_session = True
+    return {"ok": True}
+
+
 async def _run_once(session: "BrowserSession", action: str, prefer: str,
                     **kwargs) -> dict:
     try:
@@ -789,5 +844,16 @@ async def _run_once(session: "BrowserSession", action: str, prefer: str,
             result["note"] = target["note"]
         return _focus_result(
             result, result.get("browser") or target["name"])
+    except ProfileBusy as exc:
+        return {
+            "ok": False,
+            "blocked": "profile_busy",
+            "pid": exc.pid,
+            "profile": exc.profile,
+            "browser": exc.browser,
+            "error": (f"{exc.browser} is already open with your own "
+                      "profile, and Chromium allows one process per "
+                      "profile."),
+        }
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}

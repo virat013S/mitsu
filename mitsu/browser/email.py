@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import time
+from urllib.parse import urlparse
 
 GMAIL_INBOX = "https://mail.google.com/mail/u/0/#inbox"
+GMAIL_SIGNIN = (
+    "https://accounts.google.com/ServiceLogin?service=mail"
+    "&continue=https://mail.google.com/mail/u/0/")
 
 _LOGIN_MARKERS = (
     "input[type='email']",
@@ -53,11 +57,17 @@ _EXTRACT = """(limit) => {
 
 
 def _looks_signed_out(url: str, body: str) -> bool:
-    if "accounts.google.com" in (url or ""):
+    host = (urlparse(url or "").hostname or "").lower()
+    if host == "mail.google.com":
+        return False
+    if host.endswith("google.com"):
+        # A fresh profile lands on the Gmail marketing page or Google's
+        # account chooser; both mean there is no inbox to read.
         return True
     text = (body or "").lower()
-    return ("sign in" in text and "use your google account" in text) \
-        or "choose an account" in text and "to continue to gmail" in text
+    return ("use your google account" in text
+            or "choose an account" in text
+            or ("sign in" in text and "create an account" in text))
 
 
 async def _login_visible(page) -> bool:
@@ -85,6 +95,24 @@ async def read_unread(page, limit: int = 10) -> dict:
     except Exception:
         # A slow Gmail load is not fatal if the inbox is already usable.
         pass
+    host = (urlparse(page.url or "").hostname or "").lower()
+    if host and host != "mail.google.com" and host.endswith("google.com"):
+        # Signed out: mail.google.com bounces to Google Workspace's Gmail
+        # page. Open the real sign-in form so the user can sign in in the
+        # visible window instead of staring at a marketing page.
+        if host in {"workspace.google.com", "www.google.com", "google.com"}:
+            try:
+                await page.goto(GMAIL_SIGNIN, wait_until="domcontentloaded",
+                                timeout=45_000)
+            except Exception:
+                pass
+        return {
+            "ok": False,
+            "needs_login": True,
+            "url": page.url,
+            "title": await _safe_title(page),
+            "error": "Gmail is not signed in.",
+        }
     deadline = time.monotonic() + 25
     data: dict = {}
     while time.monotonic() < deadline:

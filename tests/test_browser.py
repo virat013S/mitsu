@@ -417,6 +417,7 @@ def test_persistent_profile_is_reused_and_its_first_tab_is_kept(monkeypatch,
             return FakeContext()
 
     monkeypatch.setenv("MITSU_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MITSU_BROWSER_PROFILE", str(tmp_path / "browser"))
     monkeypatch.setattr(control, "default_target", lambda prefer="": {
         "exe": "", "name": "Brave", "drivable": True, "source": "default"})
     session = control.BrowserSession()
@@ -438,3 +439,27 @@ def test_brave_result_redirect_becomes_the_displayed_destination():
 def test_display_url_keeps_a_real_url_untouched():
     assert control._display_url("https://example.com/a/b") == (
         "https://example.com/a/b")
+
+
+def test_busy_real_profile_asks_before_closing_brave(monkeypatch):
+    import asyncio
+    from mitsu.brain import agent
+
+    async def busy(action, **kwargs):
+        return {"ok": False, "blocked": "profile_busy", "pid": 4242,
+                "browser": "Brave", "profile": "/home/u/.config/Brave",
+                "error": "Brave is already open with your own profile."}
+
+    monkeypatch.setattr(control, "run", busy)
+    reply = asyncio.run(agent._browser_action("open the browser", None, []))
+    assert reply is not None
+    assert reply.approval is not None
+    assert reply.approval["action"] == "browser_takeover"
+    assert "your own profile" in reply.text
+
+
+def test_launch_uses_the_real_keyring_and_keeps_extensions():
+    kwargs = control._launch_kwargs(False)
+    assert "--disable-extensions" in kwargs["ignore_default_args"]
+    assert "--password-store=basic" in kwargs["ignore_default_args"]
+    assert "--password-store=gnome-libsecret" in kwargs["args"]

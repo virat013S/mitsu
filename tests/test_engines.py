@@ -25,7 +25,7 @@ def test_reads_brave_search_from_preferences(monkeypatch, tmp_path):
     _write_prefs(tmp_path, "BraveSoftware/Brave-Browser",
                  "https://search.brave.com/search?q={searchTerms}")
     result = engines.default_engine("Brave", "/opt/brave-bin/brave")
-    assert result["name"] == "Brave"
+    assert result["name"] == "Brave Search"
     assert result["home"] == "https://search.brave.com/"
     assert engines.search_url("hello world", result) == (
         "https://search.brave.com/search?q=hello+world")

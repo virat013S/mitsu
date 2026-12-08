@@ -256,6 +256,28 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
                     "route": "agent: screenshot", "activity": "Screenshot taken.",
                     "image": result.get("data_url")}
 
+        if kind == "browser_takeover":
+            from ..browser.control import takeover
+            stopped = await takeover(int(args.get("pid") or 0))
+            if not stopped.get("ok"):
+                return {"ok": False, "text": stopped.get("error")
+                        or "The browser did not close.",
+                        "route": "agent: browser restart failed",
+                        "activity": "Browser restart failed"}
+            text = str(args.get("text") or "")
+            if args.get("action") == "email_unread":
+                reply = await _email_action(text, None, [])
+            else:
+                reply = await _browser_action(text, None, [])
+            if reply is None:
+                return {"ok": True,
+                        "text": "Browser restarted with your own profile.",
+                        "route": "agent: browser restarted",
+                        "activity": "Browser restarted."}
+            return {"ok": True, "text": reply.text, "route": reply.route,
+                    "activity": "; ".join(reply.activity) or "Browser ready.",
+                    "image": reply.image}
+
         if kind == "run_opencode":
             cli = shutil.which("opencode") or "/usr/lib/opencode-desktop/opencode-cli"
             if not os.path.exists(cli):
@@ -2605,6 +2627,31 @@ def _browser_lead(result: dict) -> str:
     return ""
 
 
+def _busy_approval(result: dict, text: str, action: str,
+                   args: dict) -> AgentReply | None:
+    """The real profile is open elsewhere: ask once to restart it."""
+    if result.get("blocked") != "profile_busy":
+        return None
+    browser = result.get("browser") or "your browser"
+    approval = queue_action(
+        "browser_takeover",
+        {"pid": result.get("pid"), "text": text,
+         "action": action, "args": args},
+        f"close and reopen {browser} with your own profile",
+        policy.CONFIRM)
+    return AgentReply(
+        f"{browser} is already open with your own profile, so I can't drive "
+        "it without closing that process first — Chromium only allows one "
+        "process per profile.\n\n"
+        f"If you approve, I'll close {browser}, reopen it with the same "
+        "profile, ask it to restore your tabs, and continue. Your bookmarks, "
+        "extensions, and signed-in sites — including Gmail — stay yours.",
+        "agent: browser approval",
+        activity=["Waiting for your approval…"],
+        approval=approval,
+    )
+
+
 async def _email_action(text: str, emit: Emit,
                         activity: list[str]) -> AgentReply | None:
     """Read unread Gmail when the user asks what is in their inbox.
@@ -2617,6 +2664,9 @@ async def _email_action(text: str, emit: Emit,
     await _say(emit, activity, "Opening your Gmail inbox…")
     from ..browser.control import run as browser_run
     result = await browser_run("email_unread", limit=10)
+    busy = _busy_approval(result, text, "email_unread", {"limit": 10})
+    if busy:
+        return busy
     if not result.get("ok"):
         if result.get("needs_login"):
             return AgentReply(
@@ -2756,6 +2806,14 @@ async def _browser_action(text: str, emit: Emit,
         result = await browser_run("screenshot")
 
     if not result.get("ok"):
+        busy = _busy_approval(result, text, action, {
+            "prefer": prefer,
+            **({"url": url} if action == "goto" else {}),
+            **({"query": query} if action == "type_search" else {}),
+            **({"target": target} if action == "click" else {}),
+        })
+        if busy:
+            return busy
         return AgentReply(
             f"The browser couldn't do that: {result.get('error') or 'unknown error'}",
             "agent: browser failed",

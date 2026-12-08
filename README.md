@@ -118,15 +118,17 @@ fix the greeting in app.py
   Firefox and Safari cannot be scripted; Mitsu opens the page in that browser
   and reads it with a hidden Chromium when one is installed, so the answer
   never claims to have typed where it could not.
-  Mitsu keeps one dedicated browser profile (`~/.local/share/mitsu/browser`)
-  and one window across turns, so a sign-in survives a restart and repeated
-  browser requests do not spawn new Brave windows. Your own browser tabs and
-  logins are never touched.
-- **Unread Gmail** is read from that signed-in Mitsu browser: "what are my
+  Mitsu keeps one browser window across turns. It drives the profile you
+  already use — your bookmarks, extensions, and signed-in sites — rather than
+  a lookalike profile with none of them. Chromium allows one process per
+  profile, so when your browser is already open Mitsu asks once before
+  closing and reopening it, and asks it to restore your tabs. Your own
+  browsing is never silently taken over.
+- **Unread Gmail** is read from your own browser profile: "what are my
   unread emails? describe them" opens Gmail, collects the unread rows, and
   describes sender, subject, snippet, and time. No Google API key or OAuth
-  client is needed. The first time, Mitsu opens Google's sign-in page and asks
-  you to sign in once in that window; the saved profile keeps the session.
+  client is needed. If Chromium is already open, approve its one restart and
+  the same profile comes back with your tabs and Gmail session intact.
   Reading changes nothing. Sending, replying, and deleting are not performed
   by this reader and still go through the normal approval flow.
 - **System controls** change the real machine and read the result back:

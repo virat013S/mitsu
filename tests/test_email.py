@@ -66,3 +66,25 @@ def test_sending_mail_is_not_treated_as_reading(monkeypatch):
 def test_email_action_does_not_hijack_normal_chat():
     assert asyncio.run(agent._email_action(
         "email is a good way to reach people", None, [])) is None
+
+
+def test_gmail_marketing_page_counts_as_signed_out():
+    from mitsu.browser import email
+    assert email._looks_signed_out(
+        "https://workspace.google.com/intl/en-US/gmail/",
+        "Gmail | For work | Sign in | Create an account") is True
+    assert email._looks_signed_out(
+        "https://mail.google.com/mail/u/0/#inbox", "Inbox") is False
+
+
+def test_busy_real_profile_asks_before_reading_gmail(monkeypatch):
+    async def busy(action, **kwargs):
+        return {"ok": False, "blocked": "profile_busy", "pid": 4242,
+                "browser": "Brave", "error": "Brave is already open."}
+
+    monkeypatch.setattr(control, "run", busy)
+    reply = asyncio.run(agent._email_action(
+        "what are my unread emails", None, []))
+    assert reply is not None
+    assert reply.approval is not None
+    assert reply.approval["action"] == "browser_takeover"
