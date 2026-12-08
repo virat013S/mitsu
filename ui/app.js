@@ -868,6 +868,12 @@ $('mdoctor').onclick = async () => {
 };
 $('shush').onclick = stopVoice;
 $('mic').onclick = async () => {
+  // Server STT also estimates vocal tone (happy/sad/angry/calm), so prefer
+  // it whenever whisper and a recorder are actually available.
+  try {
+    const st = await (await fetch('/api/stt/status')).json();
+    if (st.available) { serverListen(false); return; }
+  } catch (e) {}
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (SR) {
     if (rec) { rec.stop(); rec = null; setState('idle'); return; }
@@ -1025,7 +1031,9 @@ function addImg(who, url) {
   const d = document.createElement('div'); d.className = 'msg';
   const w = document.createElement('div'); w.className = 'who'; w.textContent = who;
   const img = document.createElement('img');
-  img.src = url; img.style.cssText = 'max-width:100%;border:1px solid var(--line);border-radius:8px';
+  img.src = url; img.title = 'Click to open at full resolution';
+  img.style.cssText = 'max-width:100%;border:1px solid var(--line);border-radius:8px;cursor:zoom-in';
+  img.onclick = () => window.open(url, '_blank', 'noopener');
   d.append(w, img); log.appendChild(d); log.scrollTop = log.scrollHeight;
 }
 $('shot').onclick = async () => {
