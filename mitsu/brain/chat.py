@@ -167,10 +167,19 @@ async def _fallback_chat(messages, failed: str, route_reason: str, why: str = ""
     """
     kind = getattr(err, "kind", "") if isinstance(err, ProviderError) else ""
     retry = getattr(err, "retry_after", None) if isinstance(err, ProviderError) else None
+    # A fallback is a rescue, not a second full-length wait. Cap the first
+    # alternate at 9 s and the whole rescue at 12 s, so one overloaded
+    # endpoint cannot turn a clear rate-limit message into a 20 s freeze.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 12
     for name, model in _fallback_candidates(failed):
+        left = deadline - loop.time()
+        if left <= 0:
+            break
         try:
             p = get_provider(name)
-            r = await asyncio.wait_for(p.chat(messages, model), timeout=20)
+            r = await asyncio.wait_for(p.chat(messages, model),
+                                       timeout=min(9.0, left))
         except Exception:
             continue
         t = (r.text or "").strip()

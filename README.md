@@ -442,9 +442,13 @@ a small request before adding it to the picker; a provider that cannot answer
 stays hidden instead of failing every turn. Keys live in the OS keychain.
 
 Picking a provider explicitly pins it. Switching back to auto is always one
-click. If a pinned cloud provider is rate-limited, Mitsu says so and may let
-another configured cloud provider answer instead; it never silently swaps a
-cloud choice for the local Ollama model. The local path is covered under
+click. If a pinned cloud provider is rate-limited or out of balance, Mitsu says
+which provider failed, why, and how long to wait before retrying. It may let
+another configured cloud provider answer instead, and the reply is labelled
+with the provider that actually answered. That alternate gets a short deadline
+(9 seconds for the first substitute, 12 seconds overall), so one slow second
+choice cannot stall the turn. Mitsu never silently swaps a cloud choice for the
+local Ollama model. The local path is covered under
 [Local models](#local-models).
 
 ## Commands

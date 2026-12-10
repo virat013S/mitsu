@@ -6,18 +6,6 @@ let streamEl = null, streamBody = null;
 let attachments = [], vcStream = null, vcTimer = null, vcBusy = false, vcSpoke = 0;
 let state = 'idle'; // idle | listening | speaking | working | error
 let lastInteract = Date.now();
-let waitTimer = null;
-function clearWait() { if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; } }
-function watchWait(prov, mod) {
-  // A cloud call can queue for several seconds. Say which brain is being
-  // waited on so the HUD never looks like it silently went local.
-  clearWait();
-  const label = prov === 'auto' ? 'auto' : prov + (mod && mod !== 'auto' ? '/' + mod : '');
-  waitTimer = setTimeout(() => {
-    if (state === 'working') act.textContent = `${label} — waiting for the model…`;
-    waitTimer = null;
-  }, 2500);
-}
 let AC = null, analyser = null, audioEl = null, synthOK = false;
 
 /* ---------- reactor ---------- */
@@ -571,15 +559,8 @@ function connect() {
   ws.onerror = () => { try { ws.close(); } catch (e) {} };
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
-    if (m.type === 'activity') {
-      // "Thinking…" is the server's generic placeholder; keep the watch timer
-      // alive so it can name the provider after a few seconds. Real work
-      // lines replace it immediately.
-      if (!/^(Thinking|Working on it)…$/.test(m.text || '')) clearWait();
-      act.textContent = m.text; setState('working', 'WORKING');
-    }
+    if (m.type === 'activity') { act.textContent = m.text; setState('working', 'WORKING'); }
     if (m.type === 'delta') {
-      clearWait();
       if (!streamEl) {
         streamEl = addMsg('MITSU', '', '…');
         streamBody = streamEl.querySelector('.who + div');
@@ -589,7 +570,6 @@ function connect() {
       setState('working', 'REPLYING');
     }
     if (m.type === 'message') {
-      clearWait();
       if (streamEl) {
         streamBody.textContent = m.text || streamBody.textContent;
         streamEl.querySelector('.who').textContent =
@@ -611,7 +591,7 @@ function connect() {
         }, 600);
       }
     }
-    if (m.type === 'idle') { clearWait(); act.textContent = 'Idle'; if (state === 'working') setState('idle'); }
+    if (m.type === 'idle') { act.textContent = 'Idle'; if (state === 'working') setState('idle'); }
     if (m.type === 'notify') {
       $('alerts').textContent = `${m.title}: ${m.body}\n` + $('alerts').textContent;
       speak(`${m.title}. ${m.body}`);
@@ -797,16 +777,13 @@ function sendChat(t) {
   autoresize();
   streamEl = null; streamBody = null;
   stopVoice(); addMsg('You', t); setState('working', 'THINKING');
-  const selProv = $('provider').value, selMod = $('model').value;
-  watchWait(selProv, selMod);
   try {
     ws.send(JSON.stringify({
-      type: 'chat', text: t, provider: selProv,
-      model: selMod, auto_route: $('auto').checked, speak: $('speak').checked,
+      type: 'chat', text: t, provider: $('provider').value,
+      model: $('model').value, auto_route: $('auto').checked, speak: $('speak').checked,
       emotion: emo
     }));
   } catch (e) {
-    clearWait();
     addMsg('MITSU', 'Send failed (disconnected) — reconnecting, try again.');
     try { connect(); } catch (e2) {}
     setState('idle');
