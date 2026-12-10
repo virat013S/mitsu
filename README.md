@@ -138,6 +138,9 @@ fix the greeting in app.py
   so and, when another configured AI is available, labels that answer as the
   fallback instead of pretending it came from the one you named. Saying "use
   Gemini to build a page" runs the local build pipeline with that model.
+- **Reconnects keep the answer.** If the window's connection drops while a
+  reply is being written, Mitsu finishes it and holds it for two minutes; the
+  answer appears when the window reconnects instead of vanishing.
 - **Attachments** take any image, video, PDF, or text/code file from the
   paperclip in the composer. Mitsu reads text directly, sends images to a
   vision model, and samples evenly spaced frames from videos. Files are saved

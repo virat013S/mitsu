@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const log = $('log'), act = $('act'), meta = $('meta');
 let profile = {}, providers = [], ws = null, wsAlive = false, rec = null;
 let streamEl = null, streamBody = null;
+let resumePending = false, lastMitsu = '';
 let attachments = [], vcStream = null, vcTimer = null, vcBusy = false, vcSpoke = 0;
 let state = 'idle'; // idle | listening | speaking | working | error
 let lastInteract = Date.now();
@@ -549,9 +550,14 @@ function connect() {
   ws.onopen = () => {
     wsAlive = true;
     if (act.textContent.startsWith('Disconnected')) act.textContent = 'Idle';
+    if (resumePending) {
+      resumePending = false;
+      try { ws.send(JSON.stringify({ type: 'chat.resume' })); } catch (e) {}
+    }
   };
   ws.onclose = () => {
     wsAlive = false;
+    if (state === 'working') resumePending = true;
     act.textContent = 'Disconnected — reconnecting…';
     setState('idle');
     setTimeout(() => { connect(); }, 3000);
@@ -570,17 +576,21 @@ function connect() {
       setState('working', 'REPLYING');
     }
     if (m.type === 'message') {
-      if (streamEl) {
-        streamBody.textContent = m.text || streamBody.textContent;
-        streamEl.querySelector('.who').textContent =
-          'MITSU' + (m.provider && m.model ? ` ${m.provider}/${m.model}` : '');
-        streamEl = null; streamBody = null;
-      } else {
-        addMsg('MITSU', m.text, `${m.provider}/${m.model}`);
+      const repeat = m._replay && m.text === lastMitsu;
+      if (!repeat) {
+        if (streamEl) {
+          streamBody.textContent = m.text || streamBody.textContent;
+          streamEl.querySelector('.who').textContent =
+            'MITSU' + (m.provider && m.model ? ` ${m.provider}/${m.model}` : '');
+          streamEl = null; streamBody = null;
+        } else {
+          addMsg('MITSU', m.text, `${m.provider}/${m.model}`);
+        }
+        if (m.image) addImg('MITSU ▣', m.image);
+        if (m.approval) askAgentApproval(m.approval);
+        meta.textContent = `model ${m.model} · ${m.route || ''}`;
+        lastMitsu = m.text || '';
       }
-      if (m.image) addImg('MITSU ▣', m.image);
-      if (m.approval) askAgentApproval(m.approval);
-      meta.textContent = `model ${m.model} · ${m.route || ''}`;
     }
     if (m.type === 'speak') {
       speak(m.text);
@@ -776,6 +786,7 @@ function sendChat(t) {
   lastEmotion = null;
   autoresize();
   streamEl = null; streamBody = null;
+  lastMitsu = '\u0000';
   stopVoice(); addMsg('You', t); setState('working', 'THINKING');
   try {
     ws.send(JSON.stringify({

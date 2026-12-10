@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from pathlib import Path
 
@@ -430,11 +431,23 @@ async def chat(c: ChatIn):
     return out
 
 
+_last_reply: dict | None = None  # answered, but the socket closed before it landed
+
+
+async def _send(ws: WebSocket, payload: dict) -> bool:
+    """Send one frame; a closed browser is a false, not an exception."""
+    try:
+        await ws.send_text(json.dumps(payload))
+        return True
+    except Exception:
+        return False
+
+
 @app.websocket("/ws/chat")
 async def ws_chat(ws: WebSocket):
     await ws.accept()
     connected.add(ws)
-    global _sudo_password_provider
+    global _sudo_password_provider, _last_reply
     loop = asyncio.get_running_loop()
     pending: dict[str, asyncio.Future] = {}
     approval_speak: dict[str, bool] = {}
@@ -491,9 +504,17 @@ async def ws_chat(ws: WebSocket):
                                                    "lang": _profile.language}))
                 await ws.send_text(json.dumps({"type": "idle"}))
                 continue
+            if msg.get("type") == "chat.resume":
+                held, _last_reply = _last_reply, None
+                if held and time.time() - held["ts"] < 120:
+                    await _send(ws, {**held["message"], "_replay": True})
+                await _send(ws, {"type": "idle"})
+                continue
             if msg.get("type") == "chat":
-                await ws.send_text(json.dumps({"type": "activity", "text": "Thinking…"}))
+                if not await _send(ws, {"type": "activity", "text": "Thinking…"}):
+                    break
                 final = None
+                dropped = False
                 try:
                     async for ev in reply_stream(msg.get("text", ""), _profile, _mem,
                                                  msg.get("provider"), msg.get("model"),
@@ -504,18 +525,32 @@ async def ws_chat(ws: WebSocket):
                             approval = ev.get("approval")
                             if approval and approval.get("id"):
                                 approval_speak[str(approval["id"])] = msg.get("speak", True)
-                        await ws.send_text(json.dumps(ev))
+                        if dropped:
+                            continue
+                        if not await _send(ws, ev):
+                            dropped = True
                 except Exception as e:
                     final = {"text": f"The local model stopped mid-reply ({e}). Try again.",
                              "provider": msg.get("provider") or "ollama",
                              "model": msg.get("model") or ""}
-                    await ws.send_text(json.dumps({"type": "message", **final}))
+                    if not await _send(ws, {"type": "message", **final}):
+                        dropped = True
+                speak = None
                 if msg.get("speak", True) and final and final.get("text"):
-                    await ws.send_text(json.dumps({"type": "speak", "text": final["text"],
-                                                   "voice": _profile.voice,
-                                                   "rate": _profile.speech_rate,
-                                                   "lang": _profile.language}))
-                await ws.send_text(json.dumps({"type": "idle"}))
+                    speak = {"type": "speak", "text": final["text"],
+                             "voice": _profile.voice,
+                             "rate": _profile.speech_rate,
+                             "lang": _profile.language}
+                if final:
+                    _last_reply = {"ts": time.time(),
+                                   "message": {"type": "message", **final},
+                                   "speak": speak}
+                if dropped:
+                    break
+                if speak and not await _send(ws, speak):
+                    break
+                if not await _send(ws, {"type": "idle"}):
+                    break
     except WebSocketDisconnect:
         connected.discard(ws)
     finally:
