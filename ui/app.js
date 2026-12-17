@@ -565,7 +565,11 @@ function connect() {
   ws.onerror = () => { try { ws.close(); } catch (e) {} };
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
-    if (m.type === 'activity') { act.textContent = m.text; setState('working', 'WORKING'); }
+    if (m.type === 'activity') {
+      act.textContent = m.text;
+      if (m.task) refreshTasks();
+      else setState('working', 'WORKING');
+    }
     if (m.type === 'delta') {
       if (!streamEl) {
         streamEl = addMsg('MITSU', '', '…');
@@ -1105,27 +1109,88 @@ $('rgo').onclick = async () => {
     } else $('rout').textContent = r.logs.slice(-1)[0] || 'Working…';
   }, 1500);
 };
+let buildWatch = null;
 $('bgo').onclick = async () => {
-  const r = await (await fetch('/api/build', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ goal: $('bgoal').value, dest: $('bdest').value || profile.workspace_dir || '/tmp/opencode/mitsuwork' })
-  })).json();
-  $('bout').textContent = 'task ' + r.task_id; speak('Build started. Watch the activity feed.');
+  const goal = ($('bgoal').value || '').trim();
+  if (!goal) { $('bout').textContent = 'Type what to build first.'; $('bgoal').focus(); return; }
+  $('bgo').disabled = true;
+  $('bout').textContent = 'Starting the coding agent…';
+  try {
+    const dest = ($('bdest').value || '').trim() || profile.workspace_dir || '';
+    const res = await fetch('/api/build', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goal, dest })
+    });
+    const r = await res.json();
+    if (!res.ok || !r.task_id) throw new Error(r.detail || r.error || 'could not start');
+    $('bout').textContent = `task ${r.task_id} · starting…`;
+    speak('Build started. Watch the activity feed.');
+    refreshTasks();
+    watchBuild(r.task_id);
+  } catch (e) {
+    $('bgo').disabled = false;
+    $('bout').textContent = 'Build failed to start: ' + (e.message || e);
+  }
 };
+function watchBuild(id) {
+  if (buildWatch) clearInterval(buildWatch);
+  const tick = async () => {
+    try {
+      const all = await (await fetch('/api/tasks')).json();
+      const t = all.find(x => x.id === id);
+      if (!t) return;
+      const pct = Math.round((t.progress || 0) * 100);
+      const logs = t.logs || [];
+      const last = logs.slice(-1)[0] || '';
+      if (['completed', 'failed', 'cancelled'].includes(t.status)) {
+        clearInterval(buildWatch); buildWatch = null;
+        $('bgo').disabled = false;
+        const out = t.status === 'completed' ? (t.output || 'Build complete.') : (t.output || last || t.status);
+        $('bout').textContent = `task ${id} · ${t.status}` + (out ? `\n${out}` : '');
+        refreshTasks();
+      } else {
+        $('bout').textContent = `task ${id} · ${t.status} · ${pct}%` + (last ? `\n${last}` : '');
+      }
+    } catch (e) {}
+  };
+  tick();
+  buildWatch = setInterval(tick, 1200);
+}
 async function refreshTasks() {
   try {
     const r = await (await fetch('/api/tasks')).json();
     const box = $('tasks'); box.innerHTML = '';
     if (!r.length) box.textContent = 'none';
-    r.slice(-6).forEach(t => {
+    r.slice(-8).reverse().forEach(t => {
       const d = document.createElement('div');
-      d.textContent = `${t.id} ${t.name.slice(0, 24)} [${t.status}] ${Math.round(t.progress * 100)}% `;
+      d.className = 'taskrow';
+      const head = document.createElement('div');
+      head.className = 'taskline';
+      const label = document.createElement('span');
+      label.textContent = `${t.id} ${(t.name || '').slice(0, 40)} [${t.status}] ${Math.round((t.progress || 0) * 100)}%`;
+      label.title = (t.logs || []).slice(-12).join('\n');
+      head.appendChild(label);
       [['cancel', '✕'], ['pause', '⏸'], ['resume', '▶']].forEach(([a, ic]) => {
         const b = document.createElement('button');
         b.className = 'tbtn'; b.textContent = ic; b.title = a;
+        b.disabled = (a === 'pause' && ['completed', 'failed', 'cancelled'].includes(t.status));
         b.onclick = () => fetch(`/api/tasks/${t.id}/${a}`, { method: 'POST' }).then(refreshTasks);
-        d.appendChild(b);
+        head.appendChild(b);
       });
+      d.appendChild(head);
+      const bar = document.createElement('div');
+      bar.className = 'progress';
+      const fill = document.createElement('i');
+      fill.style.width = Math.max(0, Math.min(100, Math.round((t.progress || 0) * 100))) + '%';
+      bar.appendChild(fill);
+      d.appendChild(bar);
+      const last = (t.logs || []).slice(-1)[0] || '';
+      if (last) {
+        const sub = document.createElement('div');
+        sub.className = 'meta tasksub';
+        sub.textContent = last.slice(0, 160);
+        d.appendChild(sub);
+      }
       box.appendChild(d);
     });
   } catch (e) {}

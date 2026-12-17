@@ -304,9 +304,10 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
                 return {
                     "ok": True,
                     "text": (f"I started building that locally in {cwd}.\n\n"
-                             f"Task {task.id} is planning, writing, and "
-                             "reviewing now. Watch Activity for each step; "
-                             "you can cancel it there."),
+                             f"Task {task.id} is inspecting, writing, "
+                             "testing, and fixing the project now. Watch "
+                             "Activity for each step; you can pause or "
+                             "cancel it there."),
                     "route": "agent: build started",
                     "activity": f"Build task {task.id} started.",
                 }
@@ -3248,11 +3249,12 @@ def _work_action(text: str, profile: UserProfile) -> AgentReply | None:
         f"build this in {cwd}: {task[:90]} (with {prov}/{mod})",
         policy.SENSITIVE)
     return AgentReply(
-        f"I'll build that here with my own coding agents — no OpenCode window.\n\n"
+        f"I'll build that here with my own coding agent — no OpenCode window.\n\n"
         f"Task: {task}\nFolder: {cwd}\n"
         f"Model: {prov}/{mod}\n"
-        "I plan it, write the files, and review the result. You'll see each "
-        "step in Activity and can cancel it there.",
+        "I inspect the folder, write the files, run checks, fix what fails, "
+        "and only finish once the project verifies. You'll see each step in "
+        "Activity and can pause or cancel it there.",
         "agent: work approval",
         activity=["Waiting for your approval…"],
         approval=approval,
@@ -3446,10 +3448,11 @@ async def _ai_action(text: str, profile: UserProfile, mem: MemoryStore,
             {"goal": work, "cwd": cwd, "provider": provider, "model": model},
             f"build with {label} in {cwd}: {work[:90]}", policy.SENSITIVE)
         return AgentReply(
-            f"I'll have {label} build that with my local pipeline — no "
+            f"I'll have {label} build that with my local coding agent — no "
             "OpenCode window.\n\n"
             f"Task: {work}\nFolder: {cwd}\n"
-            "Approve it and I'll plan, write, and review the files.",
+            "Approve it and I'll inspect, write, test, and fix the files "
+            "until the project verifies.",
             "agent: delegated build approval",
             [f"Waiting for your approval to build with {label}…"],
             approval=approval,

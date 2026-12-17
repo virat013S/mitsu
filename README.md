@@ -37,8 +37,8 @@ normal app you install and run, not a character.
 - Changes personality in Settings: friendly, professional, playful, sarcastic,
   angry, calm, minimal, or your own custom instructions. The style changes how
   it talks, never what it is allowed to do.
-- Has short-term and long-term memory, tasks, research, file tools, and a small
-  project builder.
+- Has short-term and long-term memory, tasks, research, file tools, and a
+  multi-step coding agent that builds projects in a real folder.
 - Asks once before a shell command, file write, or screenshot. The approval is
   a one-shot token; there is no silent execution.
 - Has a separate superuser console for commands that need it. It is locked
@@ -152,12 +152,15 @@ fix the greeting in app.py
   look can take longer while the local model loads; later looks are much
   faster, and every request has a hard timeout with a readable error.
 - **Coding** requests that name a file are drafted and written with approval.
-  "Build me a …" now runs Mitsu's local planner/coder/reviewer pipeline in a
-  real folder instead of opening OpenCode. An explicit `/work` or `opencode …`
-  request still runs the OpenCode CLI headless. If the chosen model returns a
-  transient error, the pipeline retries once and then asks another configured
-  AI, logging which model did each stage; it deletes an empty scaffold rather
-  than leaving a fake project behind when nothing could be written.
+  "Build me a …" starts Mitsu's own coding agent in a real folder instead of
+  opening OpenCode. It works in the same loop a developer does: list and read
+  files, write or edit them, run project commands, see the output, fix what
+  fails, and pass an independent syntax check before it finishes. Every step
+  appears live in Activity and the task log, and you can pause or cancel it
+  there. If a provider is busy, it retries and falls back to another configured
+  model, logging which model answered; if nothing could be written, the empty
+  starter folder is removed rather than left behind as a fake project. An
+  explicit `/work` or `opencode …` request still runs the OpenCode CLI headless.
 - **System controls** change the real machine and read the result back:
   volume up/down/set/mute, play/pause/next/previous, brightness up/down/set,
   screen lock, battery, Wi-Fi and Bluetooth status. Turning Wi-Fi or Bluetooth
@@ -198,7 +201,34 @@ complete new file, shows you a preview, and writes it only after you approve.
 The previous file is kept as `<name>.mitsu.bak`, so a bad draft is easy to
 undo. This is ordinary Mitsu work; OpenCode is not required.
 
-OpenCode is still available when you want a full agent loop for a larger task:
+### Building a project
+
+Ask in plain language, type it in the Build panel, or call `POST /api/build`:
+
+```text
+build me a pomodoro timer web app
+build a python cli calculator with tests
+```
+
+Mitsu creates a new folder under your workspace (`~/Mitsu Workspace` by
+default, or the folder you give it) and runs its coding agent there. The agent
+has a small set of tools — list files, read, write, edit, search, run a command,
+finish — and sees the result of each call before choosing the next one. It
+reads the starter scaffold, replaces the placeholder files, runs syntax checks,
+and if anything fails it gets the exact error and fixes it. Syntax verification
+runs in-process for Python and through Node for JavaScript; a project cannot be
+marked complete while checks fail. Workspace paths are confined to the project
+folder, `.git` and path escapes are refused, destructive system commands are
+blocked, and the write grant is revoked when the build ends.
+
+Each build is a normal task: progress, current step and output appear in the
+Tasks list, the Build panel updates live, and pause, resume, or cancel work at
+any time. If the selected provider is rate-limited or unreachable, Mitsu tries
+a transient retry, then another configured model, and records the switch in the
+task log. A cancelled or failed build that wrote nothing removes its empty
+folder.
+
+OpenCode is still available when you want its own agent loop:
 
 ```text
 /work add a docstring to greet.py and run the tests

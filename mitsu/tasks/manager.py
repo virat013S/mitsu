@@ -40,6 +40,15 @@ class TaskManager:
     def get(self, tid: str) -> Task | None:
         return self.tasks.get(tid)
 
+    def is_cancelled(self, tid: str) -> bool:
+        if tid in self._cancel:
+            return True
+        task = self.tasks.get(tid)
+        return bool(task and task.status == "cancelled")
+
+    def is_paused(self, tid: str) -> bool:
+        return tid in self._pause
+
     def list(self) -> list[dict]:
         return [asdict(t) for t in self.tasks.values()]
 

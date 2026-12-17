@@ -1,13 +1,15 @@
-"""Multi-agent pipeline: planner → coder → reviewer → fixer.
+"""Coding pipeline: iterative tool-loop agent with independent verification.
 
-Each stage records which agent+model did it so the UI can show attribution.
-Heavy work runs inside TaskManager so progress/logs/cancel all work.
+The agent inspects → writes → runs → fixes until the goal is done and
+verified. Heavy work runs inside TaskManager so progress/logs/cancel/pause
+all work.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import re
+import time
 from pathlib import Path
 
 from ..agents.registry import get_agent
@@ -132,121 +134,91 @@ def _files_from_answer(text: str) -> dict[str, str]:
 
 async def build_project(goal: str, dest: str, profile: UserProfile, mem: MemoryStore,
                         tm: TaskManager, provider: str, model: str,
-                        on_event=None, stage_models: dict | None = None):
-    """Create a task that plans, scaffolds, writes files, and reviews.
+                        on_event=None, stage_models: dict | None = None,
+                        max_steps: int | None = None):
+    """Create a task that builds the goal with an iterative coding agent.
 
-    stage_models: {"plan": (provider, model), "implement": ..., "review": ...}
-    lets different models handle different stages.
-    Each stage log records which agent+model did it (attribution).
+    The agent runs a real tool loop inside a new project folder: it lists and
+    reads files, writes or edits them, runs safe workspace commands, sees the
+    results, verifies syntax independently, fixes failures, and only then
+    finishes. Every step is broadcast through ``on_event`` and recorded on
+    the task; cancel/pause from TaskManager are honored between steps.
+
+    stage_models["implement"] can override the provider/model pair; the old
+    plan/review stages are superseded by the loop itself.
     """
-    from ..tools import files as F
+    from . import coder
     from ..permissions import policy
+    from ..workspace.projects import scaffold
+    import shutil
     import uuid
+
+    sm = stage_models or {}
+    implement = sm.get("implement")
+    if isinstance(implement, (tuple, list)) and len(implement) == 2:
+        provider, model = str(implement[0]), str(implement[1])
+
     grant = uuid.uuid4().hex
     policy.grant(grant)
-    task = tm.create(f"Build: {goal[:60]}", agent="coding", model=f"{provider}/{model}")
-    sm = stage_models or {}
+    task = tm.create(f"Build: {goal[:60]}", agent="coding",
+                     model=f"{provider}/{model}")
+    kind = coder._project_kind(goal)
+    dest_path = Path(dest).expanduser()
+    try:
+        dest_path.mkdir(parents=True, exist_ok=True)
+        base_name = coder._slug(goal)
+        name, n = base_name, 2
+        while True:
+            candidate = dest_path / name
+            if not candidate.exists():
+                break
+            if candidate.is_dir() and not any(candidate.iterdir()):
+                break
+            name, n = f"{base_name}-{n}", n + 1
+        base = scaffold(str(dest_path), kind, name, grant)
+    except Exception as exc:
+        policy.revoke(grant)
+        task.status = "failed"
+        task.ended = time.time()
+        task.output = f"Could not create the project folder: {exc}"
+        task.logs.append(f"[failed] {exc}")
+        raise
 
-    async def ask_stage(stage: str, agent_id: str, prompt: str,
-                        max_tokens: int = 1024) -> str:
-        prov, mod = sm.get(stage, (provider, model))
-        text, used_prov, used_mod = await _ask(
-            agent_id, prompt, profile, prov, mod, max_tokens)
-        task.logs.append(
-            f"[{stage} · {agent_id} · {used_prov}/{used_mod}] done")
-        return text
-
-    async def emit(kind: str, text: str):
-        if on_event:
-            await on_event({"type": "activity", "task": task.id, "kind": kind, "text": text})
-
-    async def plan():
-        await emit("step", "Planning…")
-        plan_text = await ask_stage("plan", "planning", f"Goal: {goal}\nTarget dir: {dest}\n"
-                               "Respond with an ordered file list + build steps.")
-        task.logs.append("PLAN:\n" + plan_text[:2000])
-        mem.remember_long(f"Project plan for {goal[:80]}")
-        return "plan ready"
-
-    kind = "web" if any(w in goal.lower() for w in (
-        "website", "web site", "portfolio", "react", "site", "page", "html",
-        "landing", "dashboard", "ui")) else "python"
-    base = ""
-    written = False
-    written_files: dict[str, str] = {}
-
-    async def scaffold():
-        nonlocal base
-        await emit("step", "Creating project…")
-        from ..workspace.projects import scaffold
-        name, n = "app", 2
-        while (Path(dest) / name).exists() and any((Path(dest) / name).iterdir()):
-            name, n = f"app-{n}", n + 1
-        base = scaffold(dest, kind, name, grant)
-        return f"scaffolded {kind}/{name}"
-
-    async def implement():
-        nonlocal written
-        await emit("step", "Writing code (coding agent)…")
-        if kind == "web":
-            prompt = (
-                f"Goal: {goal}\n"
-                "Return ONLY a JSON object whose keys are relative filenames "
-                "(for example index.html, styles.css, app.js) and whose values "
-                "are the complete file contents. No markdown fences, no prose. "
-                "Make a real, working page that satisfies the goal.")
-        else:
-            prompt = (
-                f"Goal: {goal}\n"
-                "Return ONLY a JSON object whose keys are relative filenames "
-                "(for example app.py, requirements.txt, README.md) and whose "
-                "values are the complete file contents. No markdown fences, "
-                "no prose. Make real, runnable code.")
-        code = await ask_stage("implement", "coding", prompt, max_tokens=4096)
-        files = _files_from_answer(code)
-        if files:
-            for rel, content in files.items():
-                F.write(base, rel, content[:40_000], grant)
-                written_files[rel] = content
-            written = True
-            return f"wrote {len(files)} files"
-        # Some models ignore the JSON request. Keep the work instead of
-        # throwing it away: strip a fence and write the obvious entry file.
-        body = re.sub(r"^```[a-zA-Z0-9_+.-]*\s*\n?", "", code.strip())
-        body = re.sub(r"\n?```\s*$", "", body).strip() + "\n"
-        if body.lstrip().startswith("{") or '"index.html"' in body:
-            raise RuntimeError(
-                "the model returned malformed or truncated JSON, so no files "
-                "were written")
-        if kind == "web":
-            F.write(base, "index.html", body[:40_000], grant)
-            written_files["index.html"] = body
-            written = True
-            return "wrote index.html"
-        F.write(base, "main.py", body[:40_000], grant)
-        written_files["main.py"] = body
-        written = True
-        return "wrote main.py"
-
-    async def review():
-        await emit("step", "Reviewing (reviewer)…")
-        excerpt = "\n\n".join(
-            f"--- {rel} ---\n{content[:4000]}"
-            for rel, content in written_files.items())[:14_000]
-        prompt = (f"Goal: {goal}\n\nFiles written:\n{excerpt}\n\n"
-                  "Review these files for bugs; reply FIXED: or ISSUE: …")
-        verdict = await ask_stage("review", "debugging", prompt)
-        task.logs.append("REVIEW:\n" + verdict[:2000])
-        return "review done"
+    session = coder.CoderSession(
+        goal, base, profile, mem, tm, provider, model,
+        on_event=on_event, kind=kind, base=base, grant=grant,
+        max_steps=max_steps)
+    session.task = task
+    task.logs.append(f"→ workspace {base} ({kind} template)")
 
     async def run_all():
-        await tm.run(task, [("plan", plan), ("scaffold", scaffold),
-                            ("implement", implement), ("review", review)])
-        if task.status in ("failed", "cancelled") and base and not written:
-            import shutil as _shutil
-            _shutil.rmtree(base, ignore_errors=True)
-            task.logs.append("Removed the empty scaffold; nothing was written.")
-        await emit("done", f"Task {task.status}")
-        policy.revoke(grant)
+        final = "failed"
+        try:
+            final = await session.run()
+        except Exception as exc:  # never leave a silently dead task
+            task.status = "failed"
+            task.ended = time.time()
+            task.output = f"Build failed: {type(exc).__name__}: {exc}"
+            task.logs.append(f"[failed] {type(exc).__name__}: {exc}")
+            if on_event:
+                try:
+                    await on_event({"type": "activity", "task": task.id,
+                                    "kind": "done",
+                                    "text": f"Build failed: {exc}"})
+                except Exception:
+                    pass
+        finally:
+            policy.revoke(grant)
+            if task.status in ("failed", "cancelled"):
+                box = getattr(session, "box", None)
+                if box is not None and not box.changed:
+                    shutil.rmtree(base, ignore_errors=True)
+                    task.logs.append("Removed the empty scaffold; nothing was written.")
+        if task.status == "completed":
+            task.output = ((task.output or "Built.").rstrip()
+                           + f"\n\nProject folder: {base}")
+        elif task.status == "failed" and task.output:
+            task.output = task.output.rstrip() + f"\n\nFolder: {base}"
+        return final
 
     return task, run_all

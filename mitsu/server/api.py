@@ -663,10 +663,11 @@ async def git_op(g: GitIn):
 
 class BuildIn(BaseModel):
     goal: str
-    dest: str
+    dest: str = ""
     provider: str | None = None
     model: str | None = None
-    stages: dict | None = None  # {"plan": {"provider","model"}, ...}
+    stages: dict | None = None  # {"implement": {"provider","model"}, ...}
+    max_steps: int | None = None
 
 
 @app.post("/api/build")
@@ -681,8 +682,12 @@ async def build(b: BuildIn):
             sp, smod = resolve_auto(v.get("provider", prov), v.get("model", mod),
                                     b.goal, prefer_deep=True)
             sm[k] = (sp, smod)
-    task, runner = await build_project(b.goal, b.dest, _profile, _mem, tasks,
-                                       prov, mod, on_event=broadcast, stage_models=sm or None)
+    dest = (b.dest or "").strip() or (_profile.workspace_dir or "").strip() \
+        or str(Path.home() / "Mitsu Workspace")
+    task, runner = await build_project(b.goal, dest, _profile, _mem, tasks,
+                                       prov, mod, on_event=broadcast,
+                                       stage_models=sm or None,
+                                       max_steps=b.max_steps)
     import asyncio as _a
     _a.create_task(runner())
     return {"task_id": task.id, "status": task.status}

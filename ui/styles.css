@@ -367,6 +367,30 @@ body.show-sidebar #sidebar-toggle{transform:rotate(90deg)}
 .dd-list:not(.hidden){animation:popIn .14s ease}
 button,.dd-btn,.tool,.send{transition:background .15s ease,border-color .15s ease,color .15s ease,transform .1s ease}
 button:active,.dd-btn:active,.tool:active,.send:active{transform:scale(.97)}
+
+/* ---------- task rows / build status ---------- */
+.taskrow{border-top:1px solid var(--line);padding:7px 0 4px}
+.taskrow:first-child{border-top:0;padding-top:0}
+.taskrow .taskline{
+  display:flex;align-items:center;gap:3px;font:11px/1.4 var(--mono);
+  color:var(--fg);overflow-wrap:anywhere;
+}
+.taskrow .taskline span{flex:1;min-width:0}
+.tbtn{
+  flex:none;width:22px;height:22px;min-width:0;padding:0;border-radius:5px;
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:11px;line-height:1;color:var(--muted);background:transparent;
+  border-color:transparent;
+}
+.tbtn:hover{color:var(--fg);background:var(--panel2);border-color:var(--line)}
+.tbtn:disabled{opacity:.35;cursor:default}
+.taskrow .progress{
+  height:3px;border-radius:99px;background:var(--panel2);
+  margin:5px 0 3px;overflow:hidden;
+}
+.taskrow .progress i{display:block;height:100%;background:var(--accent)}
+.taskrow .tasksub{font-size:10px;line-height:1.4;max-height:2.8em;overflow:hidden}
+#bgo:disabled{opacity:.55;cursor:progress}
 .scrim{transition:opacity .18s ease}
 body.show-sidebar .scrim,body.show-activity .scrim{animation:fadeIn .18s ease}
 body.show-sidebar .rail.left,body.show-activity .rail.right{animation:slideInLeft .22s ease}
