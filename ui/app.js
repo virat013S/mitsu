@@ -890,6 +890,9 @@ document.addEventListener('keydown', e => {
   }
   if (e.ctrlKey && e.shiftKey && (e.key === 'X' || e.key === 'x')) { e.preventDefault(); stopAll(); return; }
   if (e.ctrlKey && e.key === 'Enter') { e.preventDefault(); $('form').requestSubmit(); return; }
+  // Alt+T toggles the terminal dock even while typing in an input, so it can
+  // close the dock from the terminal's own input line.
+  if (e.altKey && (e.key === 't' || e.key === 'T')) { e.preventDefault(); toggleTermDock(); return; }
   if (typing) return;
   if (e.key === '/') { e.preventDefault(); $('in').focus(); }
   else if (e.key === '?') $('keys').classList.toggle('hidden');
@@ -900,7 +903,6 @@ document.addEventListener('keydown', e => {
     $('oq').focus();
   }
   else if (e.altKey && (e.key === 'r' || e.key === 'R')) { e.preventDefault(); $('rq').focus(); }
-  else if (e.altKey && (e.key === 't' || e.key === 'T')) { e.preventDefault(); toggleTermDock(); }
   else if (e.altKey && (e.key === 'f' || e.key === 'F')) { e.preventDefault(); $('ftree').click(); }
   else if (e.altKey && (e.key === 's' || e.key === 'S')) { e.preventDefault(); $('settings').click(); }
 });
