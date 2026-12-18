@@ -25,7 +25,7 @@ body::before{
   background:radial-gradient(900px 500px at 50% -10%,rgba(76,154,255,.06),transparent 60%);
 }
 .hidden{display:none!important}
-.app{height:100dvh;display:flex;flex-direction:column;position:relative;z-index:1}
+.app{height:100dvh;display:flex;flex-direction:column;position:relative}
 body.booting .app{opacity:0;pointer-events:none}
 
 /* ---------- top bar ---------- */
@@ -243,6 +243,93 @@ option{background:var(--panel);color:var(--fg)}
 }
 .send:hover{background:var(--accent2);border-color:var(--accent2)}
 .hint{margin:7px 2px 0;font:10px/1 var(--mono);color:var(--muted);letter-spacing:.04em}
+#terminal-toggle.on{border-color:var(--accent);color:var(--accent);background:rgba(76,154,255,.1)}
+
+/* ---------- personal terminal dock ---------- */
+.termdock{
+  flex:none;display:flex;flex-direction:column;height:clamp(210px,38vh,340px);
+  min-height:190px;border-top:1px solid var(--line);background:#0d1016;
+  color:#e7e7ea;position:relative;
+}
+.termhead{
+  display:flex;align-items:center;gap:8px;padding:7px 12px;flex:none;min-width:0;
+  background:#101216;border-bottom:1px solid #262a31;
+}
+.termtitle{
+  display:flex;align-items:center;gap:8px;flex:none;white-space:nowrap;
+  font:10px/1 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:#9a9aa3;
+}
+.termstat{
+  font:10px/1 var(--mono);letter-spacing:.06em;text-transform:none;color:#9a9aa3;
+  max-width:22ch;overflow:hidden;text-overflow:ellipsis;
+}
+.termstat.running{color:var(--green)}
+.termstat.exited{color:#9a9aa3}
+.termtabs{
+  display:flex;align-items:center;gap:5px;flex:1;min-width:0;overflow-x:auto;
+  scrollbar-width:none;padding:1px 0;
+}
+.termtabs::-webkit-scrollbar{display:none}
+.termtab{
+  flex:none;display:inline-flex;align-items:center;gap:6px;max-width:180px;
+  background:transparent;border:1px solid transparent;border-radius:6px;
+  color:#9a9aa3;padding:5px 8px;font:11px/1 var(--mono);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;
+}
+.termtab::before{
+  content:"";width:6px;height:6px;border-radius:50%;flex:none;background:#3a4048;
+}
+.termtab.running::before{background:var(--green);box-shadow:0 0 6px rgba(127,192,141,.55)}
+.termtab:hover{background:#1b1f25;border-color:#262a31;color:#e7e7ea}
+.termtab.on{border-color:var(--accent);color:var(--accent);background:rgba(76,154,255,.1)}
+.termactions{display:flex;align-items:center;gap:4px;flex:none}
+.termbtn{
+  background:transparent;border:1px solid #262a31;color:#9a9aa3;border-radius:6px;
+  padding:5px 8px;font:11px/1 var(--mono);white-space:nowrap;
+}
+.termbtn:hover{background:#1b1f25;border-color:#343a43;color:#e7e7ea}
+.termrun{border-color:var(--accent);color:var(--accent);background:rgba(76,154,255,.1)}
+.termrun:hover{background:rgba(76,154,255,.18);border-color:var(--accent2);color:var(--accent2)}
+.termout{
+  flex:1;min-height:0;overflow-y:auto;margin:0;padding:10px 14px;
+  background:#0a0d12;color:#dfe6f2;border-top:1px solid #262a31;
+  font:12px/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;
+  word-break:break-word;tab-size:4;scrollbar-width:thin;outline:none;
+}
+.termout::-webkit-scrollbar{width:8px}
+.termout::-webkit-scrollbar-thumb{background:#2a3039;border-radius:4px}
+.termout:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.termform{
+  display:flex;align-items:center;gap:6px;flex:none;padding:7px 10px;
+  background:#101216;border-top:1px solid #262a31;min-width:0;
+}
+.termprompt{font:12px/1 var(--mono);color:var(--accent);flex:none}
+.termform input{
+  flex:1;min-width:0;width:auto;padding:7px 9px;background:#15181d;color:#e7e7ea;
+  border:1px solid #262a31;border-radius:6px;font:12px/1.4 var(--mono);
+}
+.termform input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(76,154,255,.12)}
+.termform input::placeholder{color:#6f7682}
+.termnote{
+  flex:none;padding:0 12px 7px;background:#101216;color:#9a9aa3;
+  font:10px/1.45 var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.termnote.warn{color:var(--red)}
+@media (max-width:900px){
+  .termdock{height:42vh}
+  .termstat{display:none}
+}
+@media (max-width:640px){
+  .termdock{height:46vh;min-height:180px}
+  .termhead{gap:6px;padding:6px 8px}
+  .termtitle{font-size:9px;letter-spacing:.1em}
+  .termactions{gap:3px}
+  .termbtn{padding:5px 6px;font-size:10px}
+  .termtab{max-width:120px}
+  .termform{gap:4px;padding:6px 8px}
+  .termnote{padding:0 8px 6px}
+  #terminal-toggle,#activity-toggle{padding:7px 6px;font-size:11px}
+}
 
 /* ---------- boot ---------- */
 #boot{
@@ -350,6 +437,12 @@ body.paper .send{color:#fff}
 body.paper .dd-list div:hover{color:#fff}
 body.paper #boot{background:var(--bg)}
 body.paper .pet{background:rgba(255,255,255,.9)}
+body.paper .termdock button:hover{background:#1b1f25;border-color:#343a43;color:#e7e7ea}
+body.paper .termdock .termtab:hover{background:#1b1f25;border-color:#262a31;color:#e7e7ea}
+body.paper .termdock .termtab.on,
+body.paper .termdock .termtab.on:hover{border-color:var(--accent);color:var(--accent);background:rgba(76,154,255,.12)}
+body.paper .termdock .termrun,
+body.paper .termdock .termrun:hover{border-color:var(--accent);color:var(--accent);background:rgba(76,154,255,.12)}
 
 
 /* ---------- animations ---------- */

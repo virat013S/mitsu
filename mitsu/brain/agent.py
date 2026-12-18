@@ -201,6 +201,36 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
             return {"ok": True, "text": _format_shell(result, args["cmd"]),
                     "route": "agent: command finished", "activity": "Command finished."}
 
+        if kind == "terminal_run":
+            from ..tools import terminals
+            sid = str(args.get("id") or "")
+            cmd = str(args.get("cmd") or "").strip()
+            if not cmd:
+                return {"ok": False, "text": "There was no command to send.",
+                        "route": "agent: terminal empty",
+                        "activity": "Nothing sent"}
+            if _blocked_command(cmd):
+                return {"ok": False,
+                        "text": "That command is on my blocklist, so I won't run it.",
+                        "route": "agent: terminal command blocked",
+                        "activity": "Blocked a destructive command."}
+            session = terminals.manager.get_or_none(sid)
+            if session is None:
+                return {"ok": False,
+                        "text": "That terminal session was closed before I could "
+                                "send the command. Ask me to open a new terminal.",
+                        "route": "agent: terminal missing",
+                        "activity": "Terminal session closed"}
+            newline = "\r\n" if os.name == "nt" else "\r"
+            session.write(cmd + newline)
+            policy.log("agent", f"sent {cmd!r} to terminal {sid}", policy.CONFIRM)
+            label = session.snapshot(include_output=False).get("name") or sid
+            return {"ok": True,
+                    "text": f"Sent `{cmd}` to {label} ({sid}). Its output is in "
+                            "the Terminal dock.",
+                    "route": "agent: terminal command sent",
+                    "activity": "Command sent to terminal."}
+
         if kind == "write_file":
             path = safe_path(args["path"], profile)
             content = args.get("content", "")
@@ -602,6 +632,12 @@ _OPEN_AFTER = re.compile(
 _OPEN_FOLLOWUP = re.compile(
     r"\s+(?:and|then)\s+(?:let me know|tell me|check|see|find out|verify|"
     r"confirm|report)\b.*$", re.I)
+# "open terminal", "open a new shell", "open a terminal and run ls -la".
+_TERMINAL_OPEN = re.compile(
+    r"^(?:(?:a|an|the|my|new|another|second|personal|in-app)\s+)*"
+    r"(?:terminal|shell)(?:\s+(?:session|tab|window))?"
+    r"(?:\s*(?:,|\band\b(?:\s+then)?|\bthen\b|\bto\b)\s*"
+    r"(?:run|execute)\s+(?:(?:the|this)\s+)?(?:command\s+)?(.+))?$", re.I)
 
 _WORK = re.compile(
     r"^(?:work on|work|do|fix|implement|build|refactor|edit|code|create|make|"
@@ -1865,6 +1901,52 @@ def _last_found(mem: MemoryStore, index: int = 0) -> Path | None:
         return None
 
 
+async def _open_terminal_session(cmd: str, profile: UserProfile,
+                                 emit: Emit,
+                                 activity: list[str]) -> AgentReply:
+    """Open an in-app personal terminal; optionally queue one command."""
+    from ..tools import terminals
+    cmd = (cmd or "").strip().strip("`").strip()
+    if len(cmd) >= 2 and cmd[0] == cmd[-1] and cmd[0] in "\"'":
+        cmd = cmd[1:-1].strip()
+    # Drop sentence punctuation from spoken phrasing ("run echo hi.") while
+    # leaving quoted commands like `echo 'hello.'` intact.
+    if cmd and cmd[-1] in "?!." and not (len(cmd) >= 2 and cmd[-2] in "\"'"):
+        cmd = cmd.rstrip("?!. ").strip()
+    if cmd and _blocked_command(cmd):
+        return AgentReply(
+            f"That command is on my blocklist, so I won't run it:\n\n`{cmd}`\n\n"
+            "Ask me to open a plain terminal if you want to run something "
+            "yourself.",
+            "agent: terminal command blocked",
+            activity=["Blocked a destructive command."])
+    try:
+        session = terminals.manager.create(
+            name="", workspace=profile.workspace_dir or "")
+    except Exception as exc:
+        return AgentReply(f"I couldn't open a terminal session: {exc}",
+                          "agent: terminal failed",
+                          activity=["Terminal failed to open."])
+    sid = session["id"]
+    label = session.get("name") or sid
+    await _say(emit, activity, f"Opened {label} ({sid}).")
+    if cmd:
+        approval = queue_action(
+            "terminal_run", {"id": sid, "cmd": cmd},
+            f"run `{cmd}` in {label}", policy.CONFIRM)
+        return AgentReply(
+            f"Opened {label} ({sid}) in the Terminal dock.\n\n"
+            f"I can run this command there, but it needs your approval:\n\n"
+            f"`{cmd}`\n\n"
+            "Approve once and I'll send it to that session.",
+            "agent: terminal approval",
+            activity=["Waiting for your approval…"], approval=approval)
+    return AgentReply(
+        f"Opened {label} ({sid}) in the Terminal dock. Use + New for another "
+        "session, or close this one when you're done.",
+        "agent: terminal opened", activity=["Terminal session ready."])
+
+
 async def _open_action(text: str, profile: UserProfile, mem: MemoryStore,
                        emit: Emit, activity: list[str],
                        provider_name: str | None = None,
@@ -1914,6 +1996,14 @@ async def _open_action(text: str, profile: UserProfile, mem: MemoryStore,
     target = re.sub(r"^(?:the|my|a|an)\s+", "", target, flags=re.I).strip()
     if not target:
         return None
+
+    # "open terminal" / "open a new shell and run git status" → Mitsu's own
+    # personal terminal session, never the external alacritty app.
+    terminal = (_TERMINAL_OPEN.fullmatch(target)
+                or _TERMINAL_OPEN.fullmatch(target.rstrip("?!. ")))
+    if terminal:
+        return await _open_terminal_session(
+            terminal.group(1) or "", profile, emit, activity)
 
     # "open X in the browser" → website, or search and open the top result.
     browser = re.match(r"^(.+?)\s+(?:in|on)\s+(?:the\s+)?(?:browser|web)$",

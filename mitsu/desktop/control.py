@@ -20,10 +20,42 @@ from ..permissions import policy
 SYS = platform.system().lower()
 DE = (os.environ.get("XDG_CURRENT_DESKTOP") or "").lower()
 SESSION = (os.environ.get("XDG_SESSION_TYPE") or "").lower()
+FOCUS_POLL_TIMEOUT = 1.0
+CLOSE_POLL_TIMEOUT = 1.5
+
+
+def _niri_ready() -> bool:
+    """True when niri is installed AND this session is actually niri."""
+    if not shutil.which("niri"):
+        return False
+    if (os.environ.get("NIRI_SOCKET") or "").strip():
+        return True
+    desk = ((os.environ.get("XDG_CURRENT_DESKTOP") or "") + " "
+            + (os.environ.get("XDG_SESSION_DESKTOP") or "")).lower()
+    return "niri" in desk
+
+
+def _hypr_ready() -> bool:
+    """True when hyprctl can actually talk to a running Hyprland session."""
+    if not shutil.which("hyprctl"):
+        return False
+    if (os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or "").strip():
+        return True
+    desk = ((os.environ.get("XDG_CURRENT_DESKTOP") or "") + " "
+            + (os.environ.get("XDG_SESSION_DESKTOP") or "")).lower()
+    if "hyprland" in desk:
+        return True
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    try:
+        return any((runtime / "hypr").glob("*/.socket.sock"))
+    except OSError:
+        return False
 
 
 def capabilities() -> dict:
     yd = shutil.which("ydotool")
+    niri = _niri_ready()
+    hypr = _hypr_ready()
     return {
         "os": SYS, "desktop": DE or "unknown", "session": SESSION or "unknown",
         "launch": True,
@@ -35,8 +67,9 @@ def capabilities() -> dict:
                                or shutil.which("scrot") or shutil.which("import"))),
         "click": bool(yd),
         "click_note": "" if yd else "click needs ydotool (not installed)",
-        "windows": shutil.which("niri") is not None,
-        "workspaces": DE in ("kde", "gnome") or "niri" in DE or shutil.which("niri") is not None,
+        "windows": niri or hypr,
+        "windows_backend": "niri" if niri else "hyprland" if hypr else "",
+        "workspaces": DE in ("kde", "gnome") or "niri" in DE or niri,
     }
 
 
@@ -52,7 +85,7 @@ def plan(action: str, target: str = "", **kw) -> dict:
 
 def _backend_for(action: str) -> str:
     if action == "launch":
-        if shutil.which("niri"):
+        if shutil.which("niri") and os.environ.get("NIRI_SOCKET"):
             return "niri spawn"
         return {"linux": "xdg-open/gtk-launch", "darwin": "open",
                 "windows": "start"}.get(SYS, "xdg-open")
@@ -64,6 +97,11 @@ def _backend_for(action: str) -> str:
         if shutil.which("xdotool"):
             return "xdotool"
         return "none"
+    if action in ("windows", "close"):
+        if _niri_ready():
+            return "niri"
+        if _hypr_ready():
+            return "hyprland"
     return "system"
 
 
@@ -84,19 +122,82 @@ async def act(action: str, target: str = "", granted_token: str = "", **kw) -> d
     raise ValueError(f"unknown desktop action {action}")
 
 
+def _text(value) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace").strip()
+    return str(value or "").strip()
+
+
 def _niri_windows() -> list[dict]:
     cp = subprocess.run(["niri", "msg", "-j", "windows"], capture_output=True,
                         timeout=10)
     if cp.returncode != 0:
-        raise RuntimeError((cp.stderr or b"").decode("utf-8", "replace").strip()
-                           or "niri could not list windows")
+        raise RuntimeError(_text(cp.stderr) or "niri could not list windows")
     import json as _j
     return _j.loads(cp.stdout or "[]")
 
 
+def _hypr_clients() -> list[dict]:
+    cp = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True,
+                        timeout=10)
+    if cp.returncode != 0:
+        raise RuntimeError(_text(cp.stderr) or "hyprctl could not list windows")
+    import json as _j
+    data = _j.loads(cp.stdout or b"[]")
+    return data if isinstance(data, list) else []
+
+
+def _hypr_active_address() -> str:
+    try:
+        cp = subprocess.run(["hyprctl", "activewindow", "-j"],
+                            capture_output=True, timeout=10)
+        if cp.returncode != 0:
+            return ""
+        import json as _j
+        data = _j.loads(cp.stdout or b"{}")
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("address") or "")
+
+
+def _hypr_windows() -> list[dict]:
+    """Normalize Hyprland clients to the same shape as niri windows."""
+    clients = _hypr_clients()
+    active = _hypr_active_address()
+    out: list[dict] = []
+    for w in clients:
+        if not isinstance(w, dict):
+            continue
+        if w.get("mapped") is False or w.get("hidden") is True:
+            continue
+        addr = str(w.get("address") or "")
+        app = str(w.get("class") or w.get("initialClass") or "")
+        ws = w.get("workspace") if isinstance(w.get("workspace"), dict) else {}
+        focused = bool((active and addr == active)
+                       or (not active and w.get("focusHistoryID") == 0))
+        out.append({
+            "id": addr, "title": str(w.get("title") or ""),
+            "app_id": app, "is_focused": focused,
+            "workspace_id": ws.get("name") or ws.get("id") or "",
+            "address": addr, "pid": w.get("pid"),
+        })
+    return out
+
+
+def _window_backend() -> str | None:
+    if _niri_ready():
+        return "niri"
+    if _hypr_ready():
+        return "hyprland"
+    return None
+
+
 def _windows() -> dict:
-    """Read-only window list (SAFE). niri JSON, else clear gap."""
-    if shutil.which("niri"):
+    """Read-only window list (SAFE). niri or Hyprland JSON, else clear gap."""
+    backend = _window_backend()
+    if backend == "niri":
         try:
             wins = _niri_windows()
             return {"ok": True, "via": "niri",
@@ -104,7 +205,16 @@ def _windows() -> dict:
                                  "workspace": w.get("workspace_id", "")} for w in wins]}
         except Exception as e:
             return {"ok": False, "error": f"niri query failed: {e}"}
-    return {"ok": False, "error": "window listing needs niri (this compositor unsupported)"}
+    if backend == "hyprland":
+        try:
+            wins = _hypr_windows()
+            return {"ok": True, "via": "hyprland",
+                    "windows": [{"title": w.get("title", ""), "app": w.get("app_id", ""),
+                                 "workspace": w.get("workspace_id", "")} for w in wins]}
+        except Exception as e:
+            return {"ok": False, "error": f"hyprctl query failed: {e}"}
+    return {"ok": False, "error": "window listing needs niri or Hyprland "
+                                  "(this compositor unsupported)"}
 
 
 # Spoken app names do not always match a compositor's app_id. "browser" has
@@ -149,14 +259,17 @@ def _window_matches(win: dict, app: str, title: str) -> bool:
 
 def find_windows(app: str = "", title: str = "") -> dict:
     """Return the real windows matching an app name or title."""
-    if not shutil.which("niri"):
+    backend = _window_backend()
+    if backend is None:
         return {"ok": False, "supported": False,
-                "error": "window lookup needs niri (this compositor is unsupported)"}
+                "error": "window lookup needs niri or Hyprland "
+                         "(this compositor is unsupported)"}
     try:
-        wins = [w for w in _niri_windows() if _window_matches(w, app, title)]
+        raw = _niri_windows() if backend == "niri" else _hypr_windows()
+        wins = [w for w in raw if _window_matches(w, app, title)]
     except Exception as exc:
         return {"ok": False, "supported": True, "error": str(exc)}
-    return {"ok": True, "supported": True,
+    return {"ok": True, "supported": True, "via": backend,
             "windows": [{"id": w.get("id"), "title": w.get("title", ""),
                          "app": w.get("app_id", ""),
                          "focused": bool(w.get("is_focused"))} for w in wins]}
@@ -173,7 +286,7 @@ def focus_window(app: str = "", title: str = "") -> dict:
     if not (app or title):
         return {"ok": False, "supported": True, "error": "no window name given"}
 
-    if shutil.which("niri"):
+    if _niri_ready():
         found = find_windows(app=app, title=title)
         if not found.get("ok"):
             return found
@@ -204,7 +317,7 @@ def focus_window(app: str = "", title: str = "") -> dict:
         # A zero exit code is not proof. Ask niri which window is focused now,
         # so the reply cannot call a window visible that never came forward.
         import time
-        deadline = time.monotonic() + 1.0
+        deadline = time.monotonic() + FOCUS_POLL_TIMEOUT
         while time.monotonic() < deadline:
             try:
                 current = next((w for w in _niri_windows()
@@ -218,6 +331,43 @@ def focus_window(app: str = "", title: str = "") -> dict:
             time.sleep(0.05)
         return {"ok": False, "supported": True, "id": target["id"],
                 "error": "the compositor did not report the window as focused"}
+
+    if _hypr_ready():
+        found = find_windows(app=app, title=title)
+        if not found.get("ok"):
+            return found
+        hits = found.get("windows") or []
+        if not hits:
+            return {"ok": False, "supported": True,
+                    "error": "no matching window is open"}
+        target = next((w for w in hits if w.get("focused")), hits[0])
+        address = str(target.get("id") or "")
+        try:
+            cp = subprocess.run(["hyprctl", "dispatch", "focuswindow",
+                                 f"address:{address}"],
+                                capture_output=True, text=True, timeout=10)
+        except Exception as exc:
+            return {"ok": False, "supported": True, "error": str(exc)}
+        if cp.returncode != 0:
+            err = ((cp.stderr or "") + (cp.stdout or "")).strip()
+            return {"ok": False, "supported": True,
+                    "error": err or "hyprctl refused to focus the window"}
+        import time
+        deadline = time.monotonic() + FOCUS_POLL_TIMEOUT
+        while time.monotonic() < deadline:
+            try:
+                current = next((w for w in _hypr_windows()
+                                if w.get("id") == address), None)
+            except Exception:
+                current = None
+            if current is not None and current.get("is_focused"):
+                return {"ok": True, "supported": True, "id": address,
+                        "title": current.get("title", ""),
+                        "app": current.get("app_id", ""),
+                        "via": "hyprland"}
+            time.sleep(0.05)
+        return {"ok": False, "supported": True, "id": address,
+                "error": "Hyprland did not report the window as focused"}
 
     if SYS == "darwin":
         if not app:
@@ -276,7 +426,41 @@ def close_window(app: str = "", title: str = "") -> dict:
     if not hits:
         return {"ok": False, "supported": True,
                 "error": "no matching window is open"}
+    backend = found.get("via") or _window_backend()
     closed = []
+    if backend == "hyprland":
+        import time
+        for win in hits:
+            address = str(win.get("id") or "")
+            try:
+                cp = subprocess.run(["hyprctl", "dispatch", "closewindow",
+                                     f"address:{address}"],
+                                    capture_output=True, text=True, timeout=10)
+            except Exception as exc:
+                return {"ok": False, "supported": True, "error": str(exc),
+                        "closed": closed}
+            if cp.returncode != 0:
+                continue
+            deadline = time.monotonic() + CLOSE_POLL_TIMEOUT
+            gone = False
+            while time.monotonic() < deadline:
+                try:
+                    if not any(w.get("id") == address for w in _hypr_windows()):
+                        gone = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.05)
+            if gone:
+                closed.append(win)
+        if not closed:
+            err = ((cp.stderr or "") + (cp.stdout or "")).strip()
+            return {"ok": False, "supported": True,
+                    "error": (f"Hyprland did not close the window"
+                              f"{': ' + err if err else ''}"), "closed": []}
+        return {"ok": True, "supported": True, "via": "hyprland",
+                "closed": closed}
+
     for win in hits:
         try:
             cp = subprocess.run(["niri", "msg", "action", "close-window",
@@ -290,7 +474,7 @@ def close_window(app: str = "", title: str = "") -> dict:
     if not closed:
         return {"ok": False, "supported": True,
                 "error": "niri refused to close the window", "closed": []}
-    return {"ok": True, "supported": True, "closed": closed}
+    return {"ok": True, "supported": True, "via": "niri", "closed": closed}
 
 
 def _shot_windows(out: Path):

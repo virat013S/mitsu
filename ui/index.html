@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Mitsu</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='5.5' fill='none' stroke='%234c9aff' stroke-width='1.8'/></svg>"/>
-<link rel="stylesheet" href="/ui/styles.css?v=20261208a"/>
+<link rel="stylesheet" href="/ui/styles.css?v=20261218a"/>
 </head>
 <body class="booting">
 <div id="boot">
@@ -34,6 +34,7 @@
       <span id="clock" class="clock">--:--</span>
       <button id="vtest" class="ghost" title="Play a test sentence">Voice test</button>
       <button id="mtest" class="ghost" title="Check the microphone">Mic test</button>
+      <button id="terminal-toggle" class="ghost" aria-pressed="false" title="Open your personal terminal (Alt+T)">Terminal</button>
       <button id="activity-toggle" class="ghost" title="Tasks, files and build">Activity</button>
       <button id="settings" class="icon" title="Settings" aria-label="Settings">⚙</button>
       <button id="keysbtn" class="icon" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
@@ -181,6 +182,27 @@
         </div>
         <p class="hint">Enter to send · Shift+Enter for a new line</p>
       </form>
+
+      <section id="termdock" class="termdock hidden" aria-label="Personal terminal">
+        <div class="termhead">
+          <div class="termtitle">Terminal <span id="termstatus" class="termstat">no session</span></div>
+          <div id="termtabs" class="termtabs" role="tablist" aria-label="Terminal sessions"></div>
+          <div class="termactions">
+            <button type="button" id="term-new" class="termbtn" title="Open a new terminal session">+ New</button>
+            <button type="button" id="term-kill" class="termbtn" title="Close the active session">Close</button>
+            <button type="button" id="term-hide" class="termbtn" title="Hide the terminal (sessions keep running)">Hide</button>
+          </div>
+        </div>
+        <pre id="termout" class="termout" tabindex="0" aria-live="polite">No terminal sessions. Press + New to open one.</pre>
+        <form id="termform" class="termform" autocomplete="off">
+          <span class="termprompt" aria-hidden="true">$</span>
+          <input id="termin" placeholder="Type a command and press Enter…" aria-label="Terminal input" spellcheck="false" autocapitalize="off"/>
+          <button type="submit" id="termrun" class="termbtn termrun">Run</button>
+          <button type="button" id="termctrlc" class="termbtn" title="Send Ctrl+C to the shell">Ctrl+C</button>
+          <button type="button" id="termclear" class="termbtn" title="Clear this terminal's visible output">Clear</button>
+        </form>
+        <div id="termnote" class="termnote">Open a session to run commands.</div>
+      </section>
     </main>
 
     <aside class="rail right" id="activity">
@@ -192,6 +214,12 @@
       <section class="card">
         <h4>Tasks</h4>
         <div id="tasks" class="meta">none</div>
+      </section>
+
+      <section class="card">
+        <h4>Terminal</h4>
+        <div id="termrail-info" class="meta">No sessions yet</div>
+        <button id="termrail-open" class="wide">Open Terminal dock</button>
       </section>
 
       <details class="card">
@@ -317,7 +345,7 @@
   <div class="card big">
     <h3>Keyboard shortcuts</h3>
     <div class="meta">/ focus input · Enter to send · Shift+Enter for a new line · Alt+M mic · Alt+A always listen ·
-Alt+O model library · Alt+R research · Alt+F files · Alt+S settings · Esc stop voice / close · Ctrl+Shift+X stop everything</div>
+Alt+T terminal · Alt+O model library · Alt+R research · Alt+F files · Alt+S settings · Esc stop voice / close · Ctrl+Shift+X stop everything</div>
     <h3>Commands</h3>
     <div class="meta">/help /build &lt;goal&gt; /research &lt;q&gt; /remember &lt;fact&gt; /forget &lt;word&gt; /memory
   /model [provider] [model] /voice &lt;name&gt; /tasks /pull &lt;ollama-model&gt; /work &lt;task&gt; /shot /what [question] /clear /stop /always</div>
@@ -330,6 +358,6 @@ find hee-hee_hanush in my disk</div>
 </div>
 
 <div id="pet" class="pet hidden"><span id="pface"></span><span id="pmsg"></span></div>
-<script src="/ui/app.js?v=20261217a"></script>
+<script src="/ui/app.js?v=20261218a"></script>
 </body>
 </html>

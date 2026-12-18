@@ -8,6 +8,10 @@ let attachments = [], vcStream = null, vcTimer = null, vcBusy = false, vcSpoke =
 let state = 'idle'; // idle | listening | speaking | working | error
 let lastInteract = Date.now();
 let AC = null, analyser = null, audioEl = null, synthOK = false;
+// personal terminal dock state
+let termSessions = [], termActive = '', termSeen = new Set(), termOpen = false;
+let termBaselineDone = false, termCreating = false, termOutput = '', termWsPainted = 0;
+let termWS = null, termWSId = '', termWSRetry = null, termHistory = [], termHistIdx = 0;
 
 /* ---------- reactor ---------- */
 const cv = $('reactor'), ctx = cv.getContext('2d');
@@ -267,6 +271,7 @@ async function boot() {
     if (profile.speak_up !== false) setTimeout(() => speak(g), 1200);
   }
   connect(); loadAuto(); loadSkills(); refreshTasks(); loadMem(); loadWake(); refreshOllama();
+  refreshTerminals();
   // Open the mic on boot. The Start click already unlocked audio.
   // Opt out in Settings, or with Alt+A / /always.
   if (profile.always_listen !== false) setAlways(true);
@@ -278,6 +283,7 @@ async function boot() {
     if (!$('wake').checked && !w.available) $('wake').disabled = true;
   } catch (e) {}
   setInterval(refreshTasks, 8000);
+  setInterval(refreshTerminals, 4000);
   // unprompted check-ins: at most one per 30 min, only when speaking is welcome
   let lastHey = Date.now();
   setInterval(() => {
@@ -606,6 +612,7 @@ function connect() {
       }
     }
     if (m.type === 'idle') { act.textContent = 'Idle'; if (state === 'working') setState('idle'); }
+    if (m.type === 'terminals.changed') refreshTerminals();
     if (m.type === 'notify') {
       $('alerts').textContent = `${m.title}: ${m.body}\n` + $('alerts').textContent;
       speak(`${m.title}. ${m.body}`);
@@ -893,6 +900,7 @@ document.addEventListener('keydown', e => {
     $('oq').focus();
   }
   else if (e.altKey && (e.key === 'r' || e.key === 'R')) { e.preventDefault(); $('rq').focus(); }
+  else if (e.altKey && (e.key === 't' || e.key === 'T')) { e.preventDefault(); toggleTermDock(); }
   else if (e.altKey && (e.key === 'f' || e.key === 'F')) { e.preventDefault(); $('ftree').click(); }
   else if (e.altKey && (e.key === 's' || e.key === 'S')) { e.preventDefault(); $('settings').click(); }
 });
@@ -1505,4 +1513,446 @@ async function refreshOllama(q = '') {
   if (!(r.local || []).length) loc.innerHTML += 'none — pull one above';
 }
 $('ogo').onclick = () => refreshOllama($('oq').value);
+
+/* ---------- personal terminal sessions (PTY-backed, approval-gated for the agent) ---------- */
+let termRevision = 0, termRefreshSeq = 0;
+
+function termNearBottom() {
+  const o = $('termout');
+  return o.scrollHeight - o.scrollTop - o.clientHeight < 48;
+}
+function setTermOutput(text, forceBottom) {
+  const o = $('termout');
+  const follow = forceBottom || termNearBottom();
+  termOutput = text == null ? '' : String(text);
+  o.textContent = termOutput;
+  if (follow) requestAnimationFrame(() => { o.scrollTop = o.scrollHeight; });
+}
+function setTermEmpty() {
+  termOutput = '';
+  $('termout').textContent = 'No terminal sessions. Press + New to open one.';
+}
+function termNote(msg, warn) {
+  const n = $('termnote');
+  n.textContent = msg || '';
+  n.classList.toggle('warn', !!warn);
+}
+function termUpsert(s) {
+  if (!s || !s.id) return;
+  const meta = {};
+  for (const k of ['id', 'name', 'cwd', 'shell', 'status', 'exit_code', 'created', 'last_active', 'rows', 'cols', 'pid']) {
+    if (s[k] !== undefined) meta[k] = s[k];
+  }
+  const i = termSessions.findIndex(x => x.id === s.id);
+  if (i >= 0) termSessions[i] = Object.assign({}, termSessions[i], meta);
+  else termSessions.push(meta);
+}
+function paintTermDock() {
+  $('termdock').classList.toggle('hidden', !termOpen);
+  const btn = $('terminal-toggle');
+  btn.classList.toggle('on', termOpen);
+  btn.setAttribute('aria-pressed', termOpen ? 'true' : 'false');
+  if (!termOpen) disconnectTermWS();
+}
+function paintTermRail() {
+  const n = termSessions.length;
+  const running = termSessions.filter(s => s.status === 'running').length;
+  $('termrail-info').textContent = n
+    ? `${n} session${n === 1 ? '' : 's'} · ${running} running`
+    : 'No sessions yet';
+  $('termrail-open').textContent = termOpen ? 'Terminal dock is open' : (n ? 'Open Terminal dock' : 'Open a terminal');
+}
+function paintTermStatus() {
+  const st = $('termstatus');
+  const s = termSessions.find(x => x.id === termActive);
+  if (!s) {
+    st.textContent = 'no session';
+    st.className = 'termstat';
+    termNote(termSessions.length ? 'Select a session or press + New.' : 'Open a session to run commands.');
+    return;
+  }
+  const running = s.status === 'running';
+  st.textContent = running ? 'running' : ('exited' + (s.exit_code != null ? ' ' + s.exit_code : ''));
+  st.className = 'termstat ' + (running ? 'running' : 'exited');
+  const where = [s.shell || 'shell', s.cwd || '', s.id].filter(Boolean).join(' · ');
+  termNote(running ? where : `${where} · shell exited${s.exit_code != null ? ' (' + s.exit_code + ')' : ''}`);
+}
+function renderTermTabs() {
+  const box = $('termtabs');
+  box.innerHTML = '';
+  termSessions.forEach(s => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'termtab ' + (s.status === 'running' ? 'running' : 'exited') + (s.id === termActive ? ' on' : '');
+    b.textContent = s.name || s.id;
+    b.title = `${s.name || 'Terminal'} · ${s.id} · ${s.cwd || ''} · ${s.status || 'unknown'}`;
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', s.id === termActive ? 'true' : 'false');
+    b.onclick = () => { selectTerminal(s.id); $('termin').focus(); };
+    box.appendChild(b);
+  });
+  const active = box.querySelector('.termtab.on');
+  if (active && active.scrollIntoView) {
+    try { active.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {}
+  }
+  paintTermRail();
+}
+function disconnectTermWS() {
+  if (termWSRetry) { clearTimeout(termWSRetry); termWSRetry = null; }
+  const old = termWS;
+  termWS = null;
+  termWSId = '';
+  if (old) {
+    old.onopen = old.onmessage = old.onclose = old.onerror = null;
+    try { old.close(); } catch (e) {}
+  }
+}
+function connectTermWS(sid) {
+  if (!sid || !termOpen || !window.WebSocket) return;
+  if (termWS && termWSId === sid && (termWS.readyState === 0 || termWS.readyState === 1)) return;
+  disconnectTermWS();
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  let sock;
+  try {
+    sock = new WebSocket(proto + location.host + '/ws/terminals/' + encodeURIComponent(sid));
+  } catch (e) {
+    termNote('terminal stream failed: ' + (e.message || e), true);
+    return;
+  }
+  termWS = sock;
+  termWSId = sid;
+  sock.onmessage = ev => {
+    if (termWS !== sock) return;
+    let m;
+    try { m = JSON.parse(ev.data); } catch (e) { return; }
+    if (!m || typeof m !== 'object') return;
+    if (m.type === 'snapshot') {
+      if (termActive !== sid) return;
+      termWsPainted = Date.now();
+      termUpsert(m);
+      setTermOutput(m.output || '', true);
+      renderTermTabs(); paintTermStatus();
+    } else if (m.type === 'output') {
+      if (termActive !== sid) return;
+      termWsPainted = Date.now();
+      setTermOutput(m.output || '');
+    } else if (m.type === 'exit') {
+      termRevision++;
+      termUpsert(m);
+      if (termActive === sid) {
+        termWsPainted = Date.now();
+        setTermOutput(m.output != null ? m.output : termOutput, true);
+      }
+      renderTermTabs(); paintTermStatus();
+    } else if (m.type === 'cleared') {
+      if (termActive === sid) { termWsPainted = Date.now(); setTermOutput('', true); }
+    } else if (m.type === 'closed') {
+      termRevision++;
+      termSessions = termSessions.filter(s => s.id !== sid);
+      if (termActive === sid) {
+        disconnectTermWS();
+        termActive = '';
+        if (termSessions.length) selectTerminal(termSessions[termSessions.length - 1].id);
+        else { renderTermTabs(); paintTermStatus(); setTermEmpty(); }
+      } else {
+        renderTermTabs(); paintTermStatus();
+      }
+      refreshTerminals();
+    } else if (m.type === 'error') {
+      termNote(m.error || 'terminal error', true);
+      if (/not found/i.test(m.error || '')) refreshTerminals();
+    }
+  };
+  sock.onclose = () => {
+    if (termWS !== sock) return;
+    termWS = null; termWSId = '';
+    if (!termOpen || termActive !== sid) return;
+    termWSRetry = setTimeout(() => {
+      termWSRetry = null;
+      if (termOpen && termActive === sid) connectTermWS(sid);
+    }, 1500);
+  };
+  sock.onerror = () => {};
+}
+function selectTerminal(sid) {
+  if (!sid) {
+    termActive = '';
+    disconnectTermWS();
+    renderTermTabs(); paintTermStatus();
+    if (!termSessions.length) setTermEmpty();
+    return;
+  }
+  const changed = termActive !== sid;
+  termActive = sid;
+  if (changed) {
+    termWsPainted = 0;
+    setTermOutput('', true);
+  }
+  renderTermTabs(); paintTermStatus();
+  if (!termOpen) { termOpen = true; paintTermDock(); }
+  connectTermWS(sid);
+  const started = Date.now();
+  fetch('/api/terminals/' + encodeURIComponent(sid))
+    .then(r => { if (!r.ok) throw new Error('snapshot failed (' + r.status + ')'); return r.json(); })
+    .then(snap => {
+      if (termActive !== sid || termWsPainted >= started) return;
+      termUpsert(snap);
+      setTermOutput(snap.output || '', changed);
+      renderTermTabs(); paintTermStatus();
+    })
+    .catch(err => {
+      if (termActive === sid && termWsPainted < started) termNote('could not load terminal: ' + (err.message || err), true);
+    });
+}
+async function createTerminal() {
+  if (termCreating) return;
+  termCreating = true;
+  termNote('opening a terminal session…');
+  const started = Date.now();
+  try {
+    const r = await fetch('/api/terminals', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspace: profile.workspace_dir || '' })
+    });
+    let s = {};
+    try { s = await r.json(); } catch (e) {}
+    if (!r.ok || !s.id) throw new Error(s.detail || ('could not open terminal (' + r.status + ')'));
+    termRevision++;
+    termUpsert(s);
+    termSeen.add(s.id);
+    const switched = termActive !== s.id;
+    termActive = s.id;
+    termOpen = true;
+    if (switched) { termWsPainted = 0; setTermOutput('', true); }
+    paintTermDock();
+    renderTermTabs(); paintTermStatus();
+    connectTermWS(s.id);
+    if (switched && termWsPainted < started) setTermOutput(s.output || '', true);
+    if (termActive === s.id) $('termin').focus();
+  } catch (e) {
+    termNote('could not open terminal: ' + (e.message || e), true);
+  } finally {
+    termCreating = false;
+  }
+}
+async function closeActiveTerminal() {
+  const sid = termActive;
+  if (!sid) { termNote('No active terminal session to close.', true); return; }
+  try {
+    const r = await fetch('/api/terminals/' + encodeURIComponent(sid), { method: 'DELETE' });
+    if (!r.ok && r.status !== 404) throw new Error('close failed (' + r.status + ')');
+  } catch (e) {
+    termNote('could not close terminal: ' + (e.message || e), true);
+    return;
+  }
+  termRevision++;
+  disconnectTermWS();
+  termSessions = termSessions.filter(s => s.id !== sid);
+  termActive = '';
+  termWsPainted = 0;
+  if (termSessions.length) {
+    selectTerminal(termSessions[termSessions.length - 1].id);
+  } else {
+    renderTermTabs(); paintTermStatus(); setTermEmpty();
+  }
+  refreshTerminals();
+}
+async function sendTermInput(data) {
+  const sid = termActive;
+  if (!sid) { termNote('Open a terminal session first.', true); return false; }
+  try {
+    const r = await fetch('/api/terminals/' + encodeURIComponent(sid) + '/input', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data })
+    });
+    if (!r.ok) {
+      let detail = 'input failed (' + r.status + ')';
+      try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch (e) {}
+      termNote(detail, true);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    termNote('terminal input failed: ' + (e.message || e), true);
+    return false;
+  }
+}
+async function sendTermKey(key) {
+  const sid = termActive;
+  if (!sid) { termNote('Open a terminal session first.', true); return false; }
+  try {
+    const r = await fetch('/api/terminals/' + encodeURIComponent(sid) + '/keys', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key })
+    });
+    if (!r.ok) {
+      let detail = 'key failed (' + r.status + ')';
+      try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch (e) {}
+      termNote(detail, true);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    termNote('terminal key failed: ' + (e.message || e), true);
+    return false;
+  }
+}
+async function clearActiveTerminal() {
+  const sid = termActive;
+  if (!sid) return;
+  try {
+    const r = await fetch('/api/terminals/' + encodeURIComponent(sid) + '/clear', { method: 'POST' });
+    if (!r.ok) throw new Error('clear failed (' + r.status + ')');
+    if (termActive === sid) setTermOutput('', true);
+  } catch (e) {
+    termNote(e.message || String(e), true);
+  }
+}
+function showTermDock() {
+  closeDrawers();
+  termOpen = true;
+  paintTermDock();
+  if (!termSessions.length) {
+    if (termBaselineDone) { createTerminal(); return; }
+    refreshTerminals().then(() => {
+      if (!termOpen) return;
+      if (!termSessions.length) createTerminal();
+      else if (!termActive) selectTerminal(termSessions[termSessions.length - 1].id);
+    });
+    return;
+  }
+  if (!termActive || !termSessions.some(s => s.id === termActive)) {
+    selectTerminal(termSessions[termSessions.length - 1].id);
+  } else {
+    renderTermTabs(); paintTermStatus(); connectTermWS(termActive);
+  }
+  $('termin').focus();
+}
+function hideTermDock() {
+  termOpen = false;
+  paintTermDock();
+  paintTermRail();
+  $('terminal-toggle').blur();
+}
+function toggleTermDock() { if (termOpen) hideTermDock(); else showTermDock(); }
+async function refreshTerminals() {
+  const seq = ++termRefreshSeq;
+  const rev = termRevision;
+  let data;
+  try {
+    const r = await fetch('/api/terminals');
+    if (!r.ok) throw new Error('terminal list failed (' + r.status + ')');
+    data = await r.json();
+  } catch (e) {
+    if (!termBaselineDone) paintTermRail();
+    return;
+  }
+  if (seq !== termRefreshSeq || rev !== termRevision) return;
+  const list = Array.isArray(data.sessions) ? data.sessions.filter(s => s && s.id) : [];
+  const fresh = list.filter(s => !termSeen.has(s.id));
+  const baseline = termBaselineDone;
+  termSessions = list.map(s => {
+    const meta = {};
+    for (const k of ['id', 'name', 'cwd', 'shell', 'status', 'exit_code', 'created', 'last_active', 'rows', 'cols', 'pid']) {
+      if (s[k] !== undefined) meta[k] = s[k];
+    }
+    return meta;
+  });
+  list.forEach(s => termSeen.add(s.id));
+  termBaselineDone = true;
+  const have = new Set(termSessions.map(s => s.id));
+  if (termActive && !have.has(termActive)) {
+    termActive = '';
+    termWsPainted = 0;
+    disconnectTermWS();
+  }
+  if (!termSessions.length) {
+    termActive = '';
+    renderTermTabs(); paintTermStatus(); setTermEmpty();
+    return;
+  }
+  let autoId = '';
+  if (baseline && fresh.length) {
+    const newest = fresh[fresh.length - 1];
+    autoId = newest.id;
+    termActive = autoId;
+    termOpen = true;
+    termWsPainted = 0;
+    paintTermDock();
+    closeDrawers();
+    setTermOutput('', true);
+    connectTermWS(autoId);
+    const started = Date.now();
+    fetch('/api/terminals/' + encodeURIComponent(autoId))
+      .then(r => r.ok ? r.json() : null)
+      .then(snap => {
+        if (!snap || termActive !== autoId || termWsPainted >= started) return;
+        termUpsert(snap);
+        setTermOutput(snap.output || '', true);
+        renderTermTabs(); paintTermStatus();
+      }).catch(() => {});
+  }
+  renderTermTabs(); paintTermStatus();
+  if (termOpen) {
+    if (!termActive) selectTerminal(termSessions[termSessions.length - 1].id);
+    else if (termActive !== autoId) connectTermWS(termActive);
+  }
+}
+
+$('terminal-toggle').onclick = toggleTermDock;
+$('term-hide').onclick = hideTermDock;
+$('termrail-open').onclick = () => { closeDrawers(); showTermDock(); };
+$('term-new').onclick = () => createTerminal();
+$('term-kill').onclick = closeActiveTerminal;
+$('termclear').onclick = clearActiveTerminal;
+$('termctrlc').onclick = () => { if (termActive) sendTermKey('ctrl+c'); $('termin').focus(); };
+$('termout').onclick = () => {
+  const sel = window.getSelection ? window.getSelection().toString() : '';
+  if (!sel && termActive) $('termin').focus();
+};
+$('termform').onsubmit = async e => {
+  e.preventDefault();
+  const sid = termActive;
+  if (!sid) { termNote('Press + New to open a terminal session first.', true); return; }
+  const s = termSessions.find(x => x.id === sid);
+  if (s && s.status !== 'running') {
+    termNote('This shell has exited — press + New for another session.', true);
+    return;
+  }
+  const inp = $('termin');
+  const line = inp.value;
+  inp.value = '';
+  if (line.trim()) {
+    termHistory.push(line);
+    if (termHistory.length > 100) termHistory.shift();
+  }
+  termHistIdx = termHistory.length;
+  const eol = /Windows/i.test(navigator.userAgent || '') ? '\r\n' : '\r';
+  await sendTermInput(line + eol);
+  if (termActive === sid) inp.focus();
+};
+$('termin').addEventListener('keydown', e => {
+  const inp = $('termin');
+  if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!termHistory.length) return;
+    termHistIdx = termHistIdx > 0 ? termHistIdx - 1 : termHistory.length - 1;
+    inp.value = termHistory[termHistIdx] || '';
+    try { const n = inp.value.length; inp.setSelectionRange(n, n); } catch (err) {}
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (termHistIdx < termHistory.length - 1) {
+      termHistIdx++;
+      inp.value = termHistory[termHistIdx] || '';
+    } else {
+      termHistIdx = termHistory.length;
+      inp.value = '';
+    }
+    try { const n = inp.value.length; inp.setSelectionRange(n, n); } catch (err) {}
+  } else if (e.ctrlKey && !e.altKey && (e.key === 'c' || e.key === 'C') &&
+             inp.selectionStart === inp.selectionEnd) {
+    e.preventDefault();
+    if (termActive) sendTermKey('ctrl+c');
+  }
+});
+$('termin').addEventListener('input', () => { termHistIdx = termHistory.length; });
+
 boot();

@@ -26,6 +26,13 @@ normal app you install and run, not a character.
   and any OpenAI-compatible endpoint. Keys live in the OS keychain.
 - Finds files on disk and opens apps, folders, files, and websites for real.
   It reports the path or app it used, and says so when nothing matched.
+- Gives you personal terminal sessions inside Mitsu. Open the Terminal dock
+  with the header button or `Alt+T`, create tabs, type commands, send Ctrl+C,
+  clear output, and keep the GUI controls alongside it. Commands Mitsu itself
+  sends to a terminal wait for your approval with a preview.
+- Has a real multi-step coding agent that reads, writes, runs, and verifies
+  project code in a folder you choose. It can pause, resume, or cancel, and
+  reports failed checks instead of calling a broken project done.
 - Hands real coding work to OpenCode in your workspace when you ask for it
   (`/work fix the failing test`). OpenCode reads, edits, and runs the project;
   Mitsu reports what it changed and which tools it used.
@@ -53,7 +60,11 @@ You talk to it normally. These are real actions, not suggestions:
 find hee-hee_hanush in my disk
 open brave
 open ~/Documents/resume.pdf
+open ~/Documents
 open report.pdf with LibreOffice
+open github.com
+open terminal
+open a terminal and run git status
 read ~/notes.md
 list my Downloads
 what's on my screen?
@@ -90,12 +101,18 @@ fix the greeting in app.py
   your home and workspace. It uses `fd` when available, then Unix `find`, then
   a Python walk on Windows. Results are real paths with size and date. A miss
   is reported as a miss.
+- **Open anything** resolves what you name and actually starts it: installed
+  apps, files, folders, and URLs. "open brave" opens the browser app, while
+  "go to github.com" opens the website; "open ~/Documents" opens the folder in
+  the file manager; "open report.pdf with LibreOffice" starts that named app
+  instead of the default handler. A missing path or unknown app is reported
+  plainly rather than answered with "opened".
 - **App launching** reads the installed `.desktop` entries instead of passing a
   spoken phrase to `gtk-launch`. "chrome" resolves to Chromium when Chrome is
-  not installed, "terminal" resolves to the terminal you have, and the reply
-  names what opened. Windows and macOS fall back to their native launchers.
-  "open report.pdf with LibreOffice" starts that named app instead of the
-  default handler.
+  not installed, and the reply names what opened. Windows and macOS fall back
+  to their native launchers. "open terminal" means Mitsu's own Terminal dock,
+  not an external terminal app; ask for a named terminal such as
+  "open alacritty" to launch one externally.
 - **Desktop input** types text into the focused window or a named app, presses
   key combinations (`ctrl+alt+t`, `super`, `F5`, `page down`), and reads or
   writes the clipboard. Typing and key presses need one approval; a copy or a
@@ -166,7 +183,11 @@ fix the greeting in app.py
   screen lock, battery, Wi-Fi and Bluetooth status. Turning Wi-Fi or Bluetooth
   on or off asks for approval first. A missing tool is reported by name.
 - **Windows** can be focused or closed by app name. Closing is approval-gated,
-  and closing the browser Mitsu opened closes only that browser window.
+  and closing the browser Mitsu opened closes only that browser window. On
+  Linux it queries the real compositor — Hyprland (`hyprctl`) or niri — verifies
+  that focus actually changed or the window actually disappeared, and reports
+  an unsupported compositor as a clear gap. Windows and macOS use their native
+  focus calls.
 - **Screen awareness** captures the whole virtual desktop at native
   resolution — every monitor, no shrinking — so small text is still legible.
   "what's on my screen?" sends those pixels to the vision model and discards
@@ -185,6 +206,40 @@ fix the greeting in app.py
 - If a small local model returns a placeholder such as `auto-ok`, Mitsu retries
   once with a direct instruction and otherwise says it did not get an answer.
   It does not show the placeholder as if it were a reply.
+
+## Terminal sessions
+
+Mitsu has a built-in Terminal dock alongside the rest of the UI. Open it from
+the **Terminal** button in the header, the Terminal card in the Activity rail,
+or with `Alt+T`. The desktop GUI stays available while it is open.
+
+- **Session tabs** — `+ New` starts a personal shell session, tabs switch
+  between sessions, `Close` ends the active one, and `Hide` collapses the dock
+  while sessions keep running. You can keep up to eight sessions open.
+- **Interactive input** — type a command and press Enter. Up/Down walks your
+  local input history. `Ctrl+C` interrupts the foreground command (the Ctrl+C
+  button does the same), `Clear` wipes only the visible scrollback, and the
+  output pane auto-follows new output until you scroll up.
+- **Safe output** — shell output is plain text. ANSI colours, cursor moves,
+  OSC title/link sequences, backspaces, carriage returns, and tabs are decoded
+  or stripped before display, and the browser renders it as text rather than
+  HTML, so terminal output cannot inject markup or scripts.
+- **Agent commands need approval** — "open a terminal and run git status"
+  creates the session, queues the command as `terminal_run` with a preview,
+  and sends nothing until you approve. Denying sends nothing. Destructive
+  commands on the blocklist are refused before a session is created. A session
+  closed before approval returns an honest "terminal missing" result.
+- **Real shells, confined folders** — on Linux/macOS each session is a real
+  shell attached to a PTY; Windows falls back to a pipe-backed shell. The
+  starting folder is confined to your home directory or the workspace. Mitsu
+  picks `bash --norc --noprofile`, then `zsh -f`, then `sh` instead of a
+  prompt-probing shell like fish that would stall in a bounded text view. Set
+  `MITSU_TERMINAL_SHELL` to override the choice (for example
+  `MITSU_TERMINAL_SHELL="bash --norc --noprofile"`).
+- **In-memory only** — sessions live for the life of the app process and are
+  closed when Mitsu exits. No terminal transcript is written to disk. The
+  original one-shot HTTP runner (`POST /api/terminal/run`) is still available
+  and remains approval-gated.
 
 ## Coding work
 
@@ -456,6 +511,16 @@ ollama pull <model>
 The selected model is loaded when the server starts and kept warm for 30
 minutes. Pulling a model from the app's model library is optional.
 
+The provider and model chosen in Settings are used for chat. A cloud model
+you pinned is never silently swapped for local Ollama: if it is rate-limited
+(`429`), out of balance (`402`), returns `503`, or times out, Mitsu reports
+which provider failed and why. When another configured cloud provider is
+available it may answer instead, and the reply is labelled with the provider
+and model that actually answered. If nothing can answer, the error is shown
+plainly rather than filled with a local reply. While a response is pending the
+status pill shows `WORKING`; there is no synthetic 2.5-second "waiting for the
+model" notice.
+
 Useful environment variables:
 
 ```bash
@@ -498,7 +563,8 @@ mitsu su status       # superuser state
 ```
 
 Inside the app, `/` opens the command list. `Enter` sends, `Shift+Enter` adds a
-new line, and `Esc` stops speech or closes a panel.
+new line, `Alt+T` opens the Terminal dock, and `Esc` stops speech or closes a
+panel.
 
 ## Files and privacy
 
@@ -507,6 +573,8 @@ new line, and `Esc` stops speech or closes a panel.
 - API keys go to the OS keychain. The fallback file is readable only by your
   user.
 - Screen captures happen only for an explicit visual question and are not saved.
+- Terminal sessions are in memory only and their shells are ended when Mitsu
+  exits; no transcript is written.
 - Superuser commands require an unlocked session and are written to `su.log`.
   There is no silent sudo path.
 - The server binds to `127.0.0.1` by default.

@@ -7,7 +7,7 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -562,6 +562,7 @@ from ..agents.registry import list_agents
 from ..tools import files as file_tools
 from ..tools import git as git_tools
 from ..tools import shell as shell_tool
+from ..tools import terminals as terminal_tools
 from ..workspace.projects import scaffold as scaffold_project
 
 connected: set[WebSocket] = set()
@@ -576,6 +577,17 @@ async def broadcast(msg: dict) -> None:
             dead.append(ws)
     for ws in dead:
         connected.discard(ws)
+
+
+def _terminal_changed(action: str, meta: dict) -> None:
+    """Tell connected UIs immediately when a session opens or closes."""
+    loop = asyncio.get_running_loop()
+    loop.create_task(broadcast({
+        "type": "terminals.changed", "action": action,
+        "id": str(meta.get("id") or "")}))
+
+
+terminal_tools.manager.add_listener(_terminal_changed)
 
 
 @app.get("/api/agents")
@@ -646,8 +658,271 @@ class TermIn(BaseModel):
 
 @app.post("/api/terminal/run")
 async def term_run(t: TermIn):
+    """One-shot approval-gated command runner (kept for compatibility)."""
     return await shell_tool.run(t.cmd, cwd=t.cwd, granted_token=t.token,
                                 password_provider=_sudo_password_provider)
+
+
+class TerminalCreateIn(BaseModel):
+    name: str = ""
+    cwd: str = ""
+    workspace: str = ""
+    rows: int = 30
+    cols: int = 100
+
+
+class TerminalInputIn(BaseModel):
+    data: str = ""
+
+
+class TerminalKeyIn(BaseModel):
+    key: str = ""
+
+
+class TerminalResizeIn(BaseModel):
+    rows: int = 30
+    cols: int = 100
+
+
+def _terminal_or_404(sid: str):
+    session = terminal_tools.manager.get_or_none(sid)
+    if session is None:
+        raise HTTPException(status_code=404, detail="terminal session not found")
+    return session
+
+
+@app.get("/api/terminals")
+async def terminals_list():
+    return {"sessions": terminal_tools.manager.list(),
+            "max": terminal_tools.MAX_SESSIONS,
+            "shell": terminal_tools.shell_path()}
+
+
+@app.post("/api/terminals")
+async def terminals_create(body: TerminalCreateIn | None = None):
+    body = body or TerminalCreateIn()
+    try:
+        return terminal_tools.manager.create(
+            name=body.name or "", cwd=body.cwd or "",
+            workspace=body.workspace or _profile.workspace_dir or "",
+            rows=body.rows, cols=body.cols)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/terminals/{sid}")
+async def terminals_get(sid: str):
+    return _terminal_or_404(sid).snapshot(include_output=True)
+
+
+@app.delete("/api/terminals/{sid}")
+async def terminals_close(sid: str):
+    try:
+        return terminal_tools.manager.close(sid)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="terminal session not found")
+
+
+@app.post("/api/terminals/{sid}/input")
+async def terminals_input(sid: str, body: TerminalInputIn):
+    _terminal_or_404(sid)
+    try:
+        terminal_tools.manager.write(sid, body.data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True}
+
+
+@app.post("/api/terminals/{sid}/keys")
+async def terminals_key(sid: str, body: TerminalKeyIn):
+    _terminal_or_404(sid)
+    try:
+        terminal_tools.manager.send_key(sid, body.key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True}
+
+
+@app.post("/api/terminals/{sid}/resize")
+async def terminals_resize(sid: str, body: TerminalResizeIn):
+    _terminal_or_404(sid)
+    try:
+        terminal_tools.manager.resize(sid, body.rows, body.cols)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"ok": True}
+
+
+@app.post("/api/terminals/{sid}/clear")
+async def terminals_clear(sid: str):
+    _terminal_or_404(sid)
+    terminal_tools.manager.clear(sid)
+    return {"ok": True}
+
+
+@app.websocket("/ws/terminals/{sid}")
+async def ws_terminal(ws: WebSocket, sid: str):
+    """Stream one live terminal session; input may be sent here or via REST."""
+    await ws.accept()
+    session = terminal_tools.manager.get_or_none(sid)
+    if session is None:
+        await _send(ws, {"type": "error", "error": "terminal session not found"})
+        try:
+            await ws.close(code=4404)
+        except Exception:
+            pass
+        return
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue(maxsize=256)
+    done = asyncio.Event()
+
+    def _put(event: dict) -> None:
+        if queue.full():
+            try:
+                queue.get_nowait()
+            except Exception:
+                pass
+        try:
+            queue.put_nowait(event)
+        except Exception:
+            pass
+
+    def enqueue(event: dict) -> None:
+        try:
+            loop.call_soon_threadsafe(_put, event)
+        except RuntimeError:
+            pass
+
+    unsubscribe = terminal_tools.manager.subscribe(sid, enqueue)
+
+    async def send_events() -> None:
+        last_output_sent = 0.0
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    if not await _send(ws, {"type": "ping", "t": time.time()}):
+                        return
+                    continue
+                if event.get("type") == "output":
+                    # Coalesce reader bursts (e.g. `yes`): drop intermediate
+                    # output markers, keep the newest state and any control
+                    # event (exit / closed / cleared) in order.
+                    trailing: list[dict] = []
+                    while True:
+                        try:
+                            nxt = queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
+                        if nxt.get("type") != "output":
+                            trailing.append(nxt)
+                            break
+                    for nxt in trailing:
+                        try:
+                            queue.put_nowait(nxt)
+                        except Exception:
+                            pass
+                    now = time.monotonic()
+                    if now - last_output_sent < 0.04 and not trailing:
+                        await asyncio.sleep(0.04 - (now - last_output_sent))
+                        trailing = []
+                        while True:
+                            try:
+                                nxt = queue.get_nowait()
+                            except asyncio.QueueEmpty:
+                                break
+                            if nxt.get("type") != "output":
+                                trailing.append(nxt)
+                        for nxt in trailing:
+                            try:
+                                queue.put_nowait(nxt)
+                            except Exception:
+                                pass
+                    last_output_sent = time.monotonic()
+                kind = event.get("type")
+                if kind == "output":
+                    payload = {"type": "output", "id": sid,
+                               "output": session.output()}
+                elif kind == "exit":
+                    payload = {"type": "exit",
+                               **session.snapshot(include_output=True)}
+                elif kind == "cleared":
+                    payload = {"type": "cleared", "id": sid}
+                elif kind == "closed":
+                    payload = {"type": "closed", "id": sid}
+                elif kind == "snapshot":
+                    payload = {"type": "snapshot",
+                               **session.snapshot(include_output=True)}
+                else:
+                    payload = {"id": sid, **event}
+                if not await _send(ws, payload):
+                    return
+                if kind == "closed":
+                    return
+        finally:
+            done.set()
+
+    async def receive_events() -> None:
+        try:
+            while True:
+                raw = await ws.receive_text()
+                try:
+                    msg = json.loads(raw)
+                except Exception:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                kind = msg.get("type")
+                try:
+                    if kind == "input":
+                        session.write(str(msg.get("data") or ""))
+                    elif kind == "key":
+                        session.send_key(str(msg.get("key") or ""))
+                    elif kind == "resize":
+                        session.resize(int(msg.get("rows") or 30),
+                                       int(msg.get("cols") or 100))
+                    elif kind == "clear":
+                        terminal_tools.manager.clear(sid)
+                    elif kind == "ping":
+                        await _send(ws, {"type": "pong"})
+                except Exception as exc:
+                    await _send(ws, {"type": "error", "error": str(exc)})
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+        finally:
+            done.set()
+
+    send_task = None
+    recv_task = None
+    try:
+        if not await _send(ws, {"type": "snapshot",
+                                **session.snapshot(include_output=True)}):
+            return
+        send_task = asyncio.create_task(send_events())
+        recv_task = asyncio.create_task(receive_events())
+        await done.wait()
+    finally:
+        unsubscribe()
+        for task in (send_task, recv_task):
+            if task is not None:
+                task.cancel()
+        if send_task is not None or recv_task is not None:
+            await asyncio.gather(*[t for t in (send_task, recv_task) if t is not None],
+                                 return_exceptions=True)
+        try:
+            await ws.close()
+        except Exception:
+            pass
 
 
 class GitIn(BaseModel):

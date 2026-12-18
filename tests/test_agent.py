@@ -7,6 +7,9 @@ matters: the agent runs before the model, reports real paths, and never
 executes a risky action without a one-shot approval.
 """
 import asyncio
+import os
+import re
+import time
 
 import pytest
 
@@ -29,6 +32,25 @@ def _quiet(monkeypatch):
     policy.reset_kill()
     yield
     policy.reset_kill()
+
+
+@pytest.fixture
+def term_mgr(tmp_path, monkeypatch):
+    from mitsu.tools import terminals
+    mgr = terminals.TerminalManager(home=tmp_path)
+    monkeypatch.setattr(terminals, "manager", mgr)
+    yield mgr
+    mgr.close_all()
+
+
+def _wait_for(predicate, timeout: float = 8.0, interval: float = 0.04):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(interval)
+    return predicate()
 
 
 def test_auto_memory_extracts_and_skips_secrets(monkeypatch):
@@ -958,3 +980,146 @@ def test_key_args_maps_spoken_keys_to_wtype():
     assert key_args("ctrl+shift") == [
         "-M", "ctrl", "-k", "Shift_L", "-m", "ctrl"]
     assert key_args("not a real key name") is None
+
+
+def _no_external_launch(monkeypatch) -> list[str]:
+    calls: list[str] = []
+
+    def launch(target):
+        calls.append(target)
+        return {"ok": True}
+
+    monkeypatch.setattr("mitsu.desktop.control._launch", launch)
+    monkeypatch.setattr("mitsu.desktop.apps.launch", launch)
+    return calls
+
+
+POSIX_ONLY = pytest.mark.skipif(
+    os.name != "posix",
+    reason="live personal terminal sessions need POSIX PTYs")
+
+
+@POSIX_ONLY
+def test_open_terminal_opens_a_personal_in_app_session(monkeypatch, tmp_path,
+                                                       term_mgr):
+    calls = _no_external_launch(monkeypatch)
+    profile = _profile(tmp_path)
+    for phrase in ("open terminal", "open a new terminal.",
+                   "launch my personal shell"):
+        reply = asyncio.run(agent.handle(phrase, profile, MemoryStore()))
+        assert reply is not None, phrase
+        assert reply.route == "agent: terminal opened", (phrase, reply.text)
+        assert reply.approval is None
+        assert "terminal dock" in reply.text.lower()
+
+    assert calls == []  # never launches the external terminal app
+    sessions = term_mgr.list()
+    assert len(sessions) == 3
+    assert all(s["status"] == "running" for s in sessions)
+    assert all(s["cwd"] == str(tmp_path.resolve()) for s in sessions)
+
+
+@POSIX_ONLY
+def test_open_terminal_and_run_requires_approval_then_sends(monkeypatch,
+                                                            tmp_path,
+                                                            term_mgr):
+    calls = _no_external_launch(monkeypatch)
+    profile = _profile(tmp_path)
+    phrase = "open a terminal and run printf 'TOKEN_%s\\n' ABCD"
+    reply = asyncio.run(agent.handle(phrase, profile, MemoryStore()))
+    assert reply is not None
+    assert reply.route == "agent: terminal approval"
+    assert reply.approval and reply.approval["action"] == "terminal_run"
+    assert reply.approval["level"] == policy.CONFIRM
+    assert "printf" in reply.approval["summary"]
+    assert calls == []
+
+    pid = reply.approval["id"]
+    queued = agent._PENDING[pid]
+    sid = queued["args"]["id"]
+    cmd = queued["args"]["cmd"]
+    assert cmd == "printf 'TOKEN_%s\\n' ABCD"
+    session = term_mgr.get_or_none(sid)
+    assert session is not None and session.status == "running"
+    time.sleep(0.1)
+    assert not re.search(r"(?m)^TOKEN_ABCD$", session.output())
+
+    token = "term-send-" + pid
+    policy.grant(token)
+    result = asyncio.run(agent.execute_pending(pid, token, profile))
+    assert result["ok"] is True
+    assert result["route"] == "agent: terminal command sent"
+    assert sid in result["text"]
+    assert not policy.is_granted(token)
+    assert _wait_for(lambda: re.search(r"(?m)^TOKEN_ABCD$", session.output()))
+
+    # The approval is one-shot: replaying the same pending id is expired.
+    replay = asyncio.run(agent.execute_pending(pid, token, profile))
+    assert replay["ok"] is False and "expired" in replay["route"]
+
+
+@POSIX_ONLY
+def test_open_terminal_and_run_phrasings_queue_the_right_command(
+        monkeypatch, tmp_path, term_mgr):
+    _no_external_launch(monkeypatch)
+    profile = _profile(tmp_path)
+    cases = {
+        "open a terminal, run echo P1": "echo P1",
+        "open terminal to run echo P2.": "echo P2",
+        "open a new shell and execute echo P3": "echo P3",
+    }
+    for phrase, expected in cases.items():
+        reply = asyncio.run(agent.handle(phrase, profile, MemoryStore()))
+        assert reply is not None and reply.approval, phrase
+        assert reply.approval["action"] == "terminal_run"
+        pid = reply.approval["id"]
+        assert agent._PENDING[pid]["args"]["cmd"] == expected, (phrase, reply.text)
+        agent._PENDING.pop(pid, None)
+    assert len(term_mgr.list()) == 3
+
+
+@POSIX_ONLY
+def test_open_terminal_blocks_destructive_command_before_creating(
+        monkeypatch, tmp_path, term_mgr):
+    calls = _no_external_launch(monkeypatch)
+    reply = asyncio.run(agent.handle("open a terminal and run rm -rf /",
+                                     _profile(tmp_path), MemoryStore()))
+    assert reply is not None
+    assert reply.route == "agent: terminal command blocked"
+    assert reply.approval is None
+    assert "blocklist" in reply.text.lower()
+    assert calls == []
+    assert term_mgr.list() == []
+
+
+@POSIX_ONLY
+def test_terminal_approval_denial_and_closed_session_are_honest(
+        monkeypatch, tmp_path, term_mgr):
+    _no_external_launch(monkeypatch)
+    profile = _profile(tmp_path)
+
+    denied_reply = asyncio.run(agent.handle(
+        "open terminal and run echo NEVER_SENT", profile, MemoryStore()))
+    assert denied_reply is not None and denied_reply.approval
+    pid = denied_reply.approval["id"]
+    sid = agent._PENDING[pid]["args"]["id"]
+    session = term_mgr.get_or_none(sid)
+    denied = asyncio.run(agent.execute_pending(pid, "", profile))
+    assert denied["ok"] is False and "won't" in denied["text"].lower()
+    time.sleep(0.1)
+    assert "NEVER_SENT" not in session.output()
+
+    closed_reply = asyncio.run(agent.handle(
+        "open terminal and run echo GONE_SOON", profile, MemoryStore()))
+    assert closed_reply is not None and closed_reply.approval
+    closed_pid = closed_reply.approval["id"]
+    closed_sid = agent._PENDING[closed_pid]["args"]["id"]
+    term_mgr.close(closed_sid)
+    token = "term-closed-" + closed_pid
+    policy.grant(token)
+    result = asyncio.run(
+        agent.execute_pending(closed_pid, token, profile))
+    assert result["ok"] is False
+    assert result["route"] == "agent: terminal missing"
+    assert "closed" in result["text"].lower()
+    assert not policy.is_granted(token)
