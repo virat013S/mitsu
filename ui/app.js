@@ -1664,6 +1664,7 @@ async function mcpTest(name) {
   }
 }
 $('mcp-add').onclick = async e => {
+  const btn = e.currentTarget;
   const name = $('mcp-name').value.trim();
   if (!name) { mcpOut('Enter a server name first.', true); return; }
   const transport = $('mcp-transport').value;
@@ -1703,7 +1704,7 @@ $('mcp-add').onclick = async e => {
   const token = await requestApproval(`add MCP server "${name}" (${transport})`);
   if (!token) { mcpOut('Cancelled.'); return; }
   body.token = token;
-  e.currentTarget.disabled = true;
+  btn.disabled = true;
   mcpOut('Saving MCP server…');
   try {
     const r = await fetch('/api/mcp/servers', {
@@ -1720,10 +1721,11 @@ $('mcp-add').onclick = async e => {
   } catch (err) {
     mcpOut('Add failed: ' + (err.message || err), true);
   } finally {
-    e.currentTarget.disabled = false;
+    btn.disabled = false;
   }
 };
 $('mcp-call').onclick = async e => {
+  const btn = e.currentTarget;
   const server = $('mcp-call-server').value.trim();
   const tool = $('mcp-call-tool').value.trim();
   if (!server || !tool) {
@@ -1742,7 +1744,7 @@ $('mcp-call').onclick = async e => {
   const label = `call MCP tool ${server}/${tool} with ${preview.length > 160 ? preview.slice(0, 157) + '…' : preview}`;
   const token = await requestApproval(label);
   if (!token) { mcpOut('Cancelled.'); return; }
-  e.currentTarget.disabled = true;
+  btn.disabled = true;
   mcpOut('Calling ' + server + '/' + tool + '…');
   try {
     const r = await fetch('/api/mcp/call', {
@@ -1756,7 +1758,7 @@ $('mcp-call').onclick = async e => {
   } catch (err) {
     mcpOut('Call failed: ' + (err.message || err), true);
   } finally {
-    e.currentTarget.disabled = false;
+    btn.disabled = false;
   }
 };
 async function loadPlugins() {
@@ -1823,11 +1825,12 @@ async function loadPlugins() {
   });
 }
 $('plg-install').onclick = async e => {
+  const btn = e.currentTarget;
   const source = $('plg-src').value.trim();
   if (!source) { plgOut('Enter a plugin folder or archive path first.', true); return; }
   const token = await requestApproval(`install plugin from "${source}"`);
   if (!token) { plgOut('Cancelled.'); return; }
-  e.currentTarget.disabled = true;
+  btn.disabled = true;
   plgOut('Installing plugin…');
   try {
     const r = await fetch('/api/plugins/install', {
@@ -1843,7 +1846,7 @@ $('plg-install').onclick = async e => {
   } catch (err) {
     plgOut('Install failed: ' + (err.message || err), true);
   } finally {
-    e.currentTarget.disabled = false;
+    btn.disabled = false;
   }
 };
 $('skq').addEventListener('input', paintSkills);

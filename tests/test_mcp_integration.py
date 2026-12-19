@@ -451,3 +451,17 @@ def test_rest_plugin_routes_and_contributions(tmp_path):
     assert r.status_code == 400
     assert not policy.is_granted("rest-uninstall-ghost")
     mcp_manager.shutdown_sync()
+
+
+def test_ui_mcp_and_plugin_handlers_keep_button_across_await():
+    """Regression: approval awaits invalidate e.currentTarget, so capture it first."""
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "ui" / "app.js").read_text(encoding="utf-8")
+    assert "e.currentTarget.disabled" not in js
+    for ident in ("mcp-add", "mcp-call", "plg-install"):
+        marker = f"$('{ident}').onclick = async e => {{"
+        assert marker in js, ident
+        handler = js.split(marker, 1)[1].split("\n};", 1)[0]
+        assert "const btn = e.currentTarget;" in handler, ident
+        assert "btn.disabled = true;" in handler, ident
+        assert "btn.disabled = false;" in handler, ident
