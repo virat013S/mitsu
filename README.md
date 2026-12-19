@@ -266,7 +266,11 @@ done?
   no changes were made, and reports each change as succeeded or failed. Asking
   "done?", "did you fix it?", or "status" re-attaches the pending approval if
   one is waiting, and otherwise reports whether the last run actually changed
-  anything.
+  anything. Denying a queued approval records that the run stopped there (with
+  the checks and changes that really happened before it), and a status
+  question with nothing running is answered locally instead of being handed to
+  a chat model. A fresh request like "fix my bluetooth" still starts new work
+  even with a result on record.
 - **No cloud-AI denial or fake narration.** Mitsu runs locally on your machine
   with real approval-gated terminal, filesystem, app, and desktop tools. Its
   prompt in every personality preset — including Minimal and Custom — forbids

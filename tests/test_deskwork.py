@@ -361,6 +361,74 @@ def test_read_only_plan_reports_no_changes_and_status_is_honest(
     assert "read-only" in status.text
 
 
+def test_denial_records_cancelled_state_and_status_stays_local(
+        monkeypatch, tmp_path):
+    profile = _profile(tmp_path)
+    plan = deskwork.plan_for("bluetooth")
+    calls = _fake_shell(monkeypatch, {plan[0]: RFKILL_SOFT_BLOCKED})
+
+    class Dead:
+        async def chat(self, *args, **kwargs):
+            raise RuntimeError("402 Insufficient balance")
+
+    monkeypatch.setattr(deskwork, "get_provider", lambda name: Dead())
+    monkeypatch.setattr(pipeline, "_fallback_pairs", lambda p, m: [])
+    first = asyncio.run(agent.handle(
+        "fix my bluetooth", profile, MemoryStore(), "fake", "m1"))
+    after_check = _approve(first.approval["id"], "t1", profile)
+    assert after_check["route"] == "agent: desk approval"
+    denied = _approve(after_check["approval"]["id"], "", profile)
+    assert denied["ok"] is False
+    assert denied["route"] == "agent: approval denied"
+    assert "won't do that" in denied["text"]
+    assert "stopped before" in denied["text"]
+    assert "ran 1 real check" in denied["text"]
+    assert "No changes were made" in denied["text"]
+    assert calls == [plan[0]]
+    last = deskwork.last_result()
+    assert last is not None and last["state"]["cancelled"] is True
+    assert agent._PENDING == {}
+
+    def no_model(name):
+        raise AssertionError("a status request must not call a chat model")
+
+    monkeypatch.setattr(deskwork, "get_provider", no_model)
+    status = asyncio.run(agent.handle(
+        "done?", profile, MemoryStore(), "fake", "m1"))
+    assert status is not None
+    assert status.route == "agent: status cancelled"
+    assert "Not done" in status.text
+    assert "denied" in status.text
+    assert "ran 1 real check" in status.text
+    assert "No changes were made" in status.text
+    assert "cloud" not in status.text.lower()
+
+    # "fix my bluetooth" still starts fresh work after a cancelled run.
+    again = asyncio.run(agent.handle(
+        "fix my bluetooth", profile, MemoryStore(), "fake", "m1"))
+    assert again is not None
+    assert again.route == "agent: desk approval"
+    assert again.approval["action"] == "run_command"
+    assert agent._PENDING
+
+
+def test_status_request_with_no_pending_or_result_stays_local(
+        monkeypatch, tmp_path):
+    profile = _profile(tmp_path)
+
+    def no_model(name):
+        raise AssertionError("a status request must not call a chat model")
+
+    monkeypatch.setattr(deskwork, "get_provider", no_model)
+    status = asyncio.run(agent.handle(
+        "done?", profile, MemoryStore(), "fake", "m1"))
+    assert status is not None
+    assert status.route == "agent: status idle"
+    assert "no diagnostic running" in status.text.lower()
+    assert "real check" in status.text
+    assert "cloud" not in status.text.lower()
+
+
 # ---------------------------------------------------------------------------
 # model-driven tool loop
 # ---------------------------------------------------------------------------

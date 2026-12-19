@@ -1067,6 +1067,37 @@ def _clip_cmd(cmd: str) -> str:
     return clean[:140]
 
 
+def cancelled(state: dict, kind: str, summary: str = "") -> dict:
+    """Stop a desk-work loop after the user denied the waiting approval.
+
+    Record what really ran before the denial so a later \"done?\" / \"status\"
+    stays truthful instead of falling through to a chat model.
+    """
+    new_state = copy.deepcopy(state or {})
+    new_state["finished"] = True
+    new_state["cancelled"] = True
+    ran = new_state.get("ran") or []
+    changes = new_state.get("changes") or []
+    text = "Okay, I won't do that."
+    if summary:
+        text += f" I stopped before: {summary}."
+    if ran:
+        text += (f" Before stopping I ran {len(ran)} real check"
+                 f"{'s' if len(ran) != 1 else ''}.")
+    if changes:
+        parts = []
+        for change in changes:
+            status = "succeeded" if change.get("ok") else "failed"
+            parts.append(f"`{change.get('detail')}` ({status})")
+        text += " Changes made before stopping: " + "; ".join(parts) + "."
+    else:
+        text += " No changes were made."
+    result = {"ok": False, "text": text, "route": "agent: approval denied",
+              "activity": "Cancelled"}
+    _remember(new_state, result)
+    return result
+
+
 async def continue_after(state: dict, kind: str, args: dict, result: dict,
                          profile, raw: dict | None = None) -> dict:
     """Record a real approved step's result and decide what happens next."""

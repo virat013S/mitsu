@@ -199,8 +199,19 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
         _PENDING.pop(pid, None)
         policy.log("agent", f"denied {pending['kind']}: {pending['summary']}",
                    pending["level"], granted=False)
-        return {"ok": False, "text": "Okay, I won't do that.",
-                "route": "agent: approval denied", "activity": "Cancelled"}
+        denied = {"ok": False, "text": "Okay, I won't do that.",
+                  "route": "agent: approval denied", "activity": "Cancelled"}
+        loop_state = pending.get("args", {}).get("loop") \
+            if isinstance(pending.get("args"), dict) else None
+        if isinstance(loop_state, dict):
+            try:
+                from ..agents import deskwork
+                denied = deskwork.cancelled(
+                    loop_state, pending.get("kind", ""),
+                    str(pending.get("summary") or ""))
+            except Exception:
+                pass
+        return denied
     if not policy.is_granted(token):
         # Keep the pending action so the user can approve it again.
         return {"ok": False, "text": "I need a fresh approval for that.",
@@ -3775,9 +3786,14 @@ async def _desk_action(text: str, profile: UserProfile, mem: MemoryStore,
     return await deskwork.begin(req, profile, provider_name, model)
 
 
-def _desk_status_action(text: str) -> AgentReply | None:
+def _desk_status_action(text: str, mem: MemoryStore) -> AgentReply | None:
     from ..agents import deskwork
     if not deskwork.is_status_request(text):
+        return None
+    # Words like "fix my bluetooth" also look like a status question
+    # ("did you fix my bluetooth?"). A concrete request for a problem starts
+    # or continues real work instead of being intercepted as status.
+    if deskwork.plan_request(text, mem) is not None:
         return None
     _prune_pending()
     pending = sorted(_PENDING.values(),
@@ -3801,6 +3817,24 @@ def _desk_status_action(text: str) -> AgentReply | None:
         state = last.get("state") or {}
         ran = state.get("ran") or []
         changes = state.get("changes") or []
+        if state.get("cancelled"):
+            parts = ["Not done — you denied the next approval, so I stopped."]
+            if ran:
+                parts.append(f"I ran {len(ran)} real check"
+                             f"{'s' if len(ran) != 1 else ''} before stopping.")
+            if changes:
+                done = []
+                for change in changes:
+                    status = "succeeded" if change.get("ok") else "failed"
+                    done.append(f"`{change.get('detail')}` ({status})")
+                parts.append("Changes made before stopping: "
+                             + "; ".join(done) + ".")
+            else:
+                parts.append("No changes were made.")
+            return AgentReply(
+                " ".join(parts),
+                "agent: status cancelled",
+                ["Reported that the last approval was denied."])
         if changes:
             lines = []
             for change in changes:
@@ -3819,7 +3853,13 @@ def _desk_status_action(text: str) -> AgentReply | None:
             "try the suggested fix and I'll ask for approval first.",
             "agent: status not changed",
             ["Reported read-only diagnostics."])
-    return None
+    return AgentReply(
+        "There's no diagnostic running right now, and I don't have a recent "
+        "result to report. If you meant a computer problem, tell me what's "
+        "wrong (for example Bluetooth, Wi-Fi, or audio) and I'll run a real "
+        "check with your approval.",
+        "agent: status idle",
+        ["No active or recent check to report."])
 
 
 # ---------------------------------------------------------------------------
@@ -3844,7 +3884,7 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
     if reply:
         return finalize(reply)
 
-    reply = _desk_status_action(text)
+    reply = _desk_status_action(text, mem)
     if reply:
         return finalize(reply)
 
