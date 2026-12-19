@@ -24,6 +24,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..core.localeenv import utf8_env
+
 # os.uname() is Unix-only; importing this module on Windows used to crash
 # before the app even started.
 SYS = "windows" if os.name == "nt" else (
@@ -342,6 +344,22 @@ def _default_browser(apps: list[AppEntry]) -> AppEntry | None:
     return None
 
 
+def _which_executable(name: str) -> str | None:
+    raw = (name or "").strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return None
+    if os.sep in raw or (os.altsep and os.altsep in raw):
+        return None
+    return shutil.which(raw)
+
+
+def _executable_entry(exe: str) -> AppEntry:
+    """A PATH-only executable runs in a terminal, never with null stdio."""
+    name = Path(exe).name
+    return AppEntry(id=name, name=name, exec=exe, path=Path(exe),
+                    terminal=True)
+
+
 def resolve(query: str) -> tuple[AppEntry | None, str, list[AppEntry]]:
     """Return (app, note, alternatives).
 
@@ -400,6 +418,14 @@ def resolve(query: str) -> tuple[AppEntry | None, str, list[AppEntry]]:
         # instead of falling through to an unrelated fuzzy match.
         return None, f"I couldn't find a {raw} app.", [entry for _, entry in scored[:5]]
 
+    # 2b. A real executable on PATH beats a weak substring match against an
+    # unrelated desktop entry ("git" must not open BoxBuddy because its app id
+    # contains "github"). Strong name-prefix desktop matches still win, so
+    # "open brave" keeps opening the Brave browser instead of /usr/bin/brave.
+    exe = _which_executable(raw)
+    if exe and (not scored or scored[0][0] < 80):
+        return _executable_entry(exe), "", [entry for _, entry in scored[:5]]
+
     # 3. Fuzzy name match.
     if scored and scored[0][0] >= 50:
         best = scored[0][1]
@@ -409,10 +435,8 @@ def resolve(query: str) -> tuple[AppEntry | None, str, list[AppEntry]]:
     if stripped and stripped.lower() != raw.lower():
         return resolve(stripped)
 
-    exe = shutil.which(raw)
     if exe:
-        return AppEntry(id=Path(exe).name, name=Path(exe).name,
-                        exec=exe, path=Path(exe)), "", []
+        return _executable_entry(exe), "", []
 
     suggestions = [entry for score, entry in scored[:6]]
     return None, "", suggestions
@@ -493,8 +517,23 @@ def _has_display() -> bool:
     return bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
 
 
-def _desktop_spawn(command: list[str]) -> dict:
+def _desktop_spawn(command: list[str],
+                   env: dict[str, str] | None = None) -> dict:
     """Spawn through the running compositor when the server has no display."""
+    child_env = utf8_env() if env is None else env
+    command = list(command)
+    # hyprctl/niri spawn inside the compositor session, whose environment
+    # may still carry a broken locale; pass UTF-8 overrides through env(1).
+    env_bin = shutil.which("env") or next(
+        (p for p in ("/usr/bin/env", "/bin/env") if os.path.isfile(p)), None)
+    if env_bin:
+        overrides = [
+            f"{key}={child_env[key]}"
+            for key in ("LANG", "LC_ALL", "LC_CTYPE")
+            if child_env.get(key) and child_env.get(key) != os.environ.get(key)
+        ]
+        if overrides:
+            command = [env_bin, *overrides, *command]
     if shutil.which("niri") and os.environ.get("NIRI_SOCKET"):
         argv = ["niri", "msg", "action", "spawn", "--", *command]
     elif shutil.which("hyprctl") and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
@@ -511,11 +550,12 @@ def _desktop_spawn(command: list[str]) -> dict:
     return {"ok": True, "via": "niri spawn" if argv[0] == "niri" else "hyprctl exec"}
 
 
-def _spawn(argv: list[str]) -> dict:
+def _spawn(argv: list[str], env: dict[str, str] | None = None) -> dict:
     if not argv:
         return {"ok": False, "error": "nothing to run"}
+    child_env = utf8_env() if env is None else env
     if not _has_display():
-        return _desktop_spawn(argv)
+        return _desktop_spawn(argv, env=child_env)
     try:
         proc = subprocess.Popen(
             argv,
@@ -523,6 +563,7 @@ def _spawn(argv: list[str]) -> dict:
             stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
             start_new_session=True,
+            env=child_env,
         )
     except FileNotFoundError:
         return {"ok": False, "error": f"{argv[0]} is not installed"}
@@ -531,23 +572,83 @@ def _spawn(argv: list[str]) -> dict:
     return {"ok": True, "via": "spawn", "pid": proc.pid}
 
 
-def _terminal_wrap(argv: list[str]) -> list[str]:
-    term = os.environ.get("TERMINAL", "").strip()
-    candidates = [term] if term else []
-    candidates += ["alacritty", "kitty", "foot", "konsole", "gnome-terminal", "xterm"]
-    for candidate in candidates:
-        if not candidate:
-            continue
-        exe = shutil.which(candidate) if not os.path.isabs(candidate) else candidate
-        if not exe:
-            continue
-        base = Path(exe).name
-        if base in ("alacritty", "kitty", "foot", "konsole", "xterm"):
-            return [exe, "-e", *argv]
-        if base == "gnome-terminal":
-            return [exe, "--", *argv]
-        return [exe, *argv]
-    return argv
+def _terminal_commands(argv: list[str]) -> list[tuple[str, list[str]]]:
+    """Candidate (terminal name, argv) commands that run ``argv`` in a terminal.
+
+    ``$TERMINAL`` wins, then the freedesktop default-terminal helper
+    (``xdg-terminal-exec``), then common terminal emulators. Each candidate
+    uses its own argument syntax; callers try them in order so a broken
+    default helper falls through to an emulator that actually opens.
+    """
+    if not argv:
+        return []
+    candidates: list[tuple[str, str, list[str]]] = []
+    override = (os.environ.get("TERMINAL") or "").strip()
+    if override:
+        try:
+            parts = shlex.split(override)
+        except ValueError:
+            parts = [override]
+        if parts:
+            head = parts[0]
+            if os.path.isabs(head):
+                exe = head if (os.path.isfile(head) and os.access(head, os.X_OK)) else None
+            else:
+                exe = shutil.which(head)
+            if exe:
+                candidates.append((exe, Path(exe).name, parts[1:]))
+    for name in ("xdg-terminal-exec", "alacritty", "kitty", "foot",
+                 "konsole", "gnome-terminal", "kgx", "ptyxis", "xterm"):
+        exe = shutil.which(name)
+        if exe:
+            candidates.append((exe, name, []))
+
+    out: list[tuple[str, list[str]]] = []
+    seen: set[tuple[str, ...]] = set()
+    for exe, base, extra in candidates:
+        base = base.lower()
+        if base in ("alacritty", "konsole", "xterm"):
+            cmd = [exe, *extra, "-e", *argv]
+        elif base in ("gnome-terminal", "kgx", "ptyxis",
+                      "xdg-terminal-exec"):
+            cmd = [exe, *extra, "--", *argv]
+        else:
+            # kitty, foot and unknown $TERMINAL values take the command
+            # directly (kitty btop, foot btop); extra flags go before it.
+            cmd = [exe, *extra, *argv]
+        key = tuple(cmd)
+        if key not in seen:
+            seen.add(key)
+            out.append((base, cmd))
+    return out
+
+
+def _terminal_wrap(argv: list[str]) -> list[str] | None:
+    """Return the first command that wraps ``argv`` in a terminal, if any."""
+    commands = _terminal_commands(argv)
+    return commands[0][1] if commands else None
+
+
+def _launch_in_terminal(argv: list[str], target: str) -> dict:
+    """Open ``argv`` in a real terminal window and verify it stayed up."""
+    if SYS != "linux":
+        return _spawn(argv)
+    commands = _terminal_commands(argv)
+    if not commands:
+        return {"ok": False,
+                "error": "no terminal emulator is installed to run it"}
+    errors: list[str] = []
+    for name, cmd in commands:
+        if _has_display():
+            result = _run_opener(cmd, target, via="terminal")
+        else:
+            result = _desktop_spawn(cmd)
+        if result.get("ok"):
+            result["terminal"] = name
+            return result
+        errors.append(f"{name}: {result.get('error') or 'failed'}")
+    return {"ok": False,
+            "error": "could not start a terminal (" + "; ".join(errors[:3]) + ")"}
 
 
 def _exec_argv(entry: AppEntry) -> list[str]:
@@ -585,18 +686,35 @@ def _launch_entry(entry: AppEntry) -> dict:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    # Linux: gtk-launch knows how to handle DBusActivatable, Terminal=true,
-    # and the desktop-file ID. It also returns a real exit status.
-    if shutil.which("gtk-launch"):
+    gtk_launch = shutil.which("gtk-launch")
+
+    # Terminal apps (btop, nvim, yazi, vim, ...) must run inside a real
+    # terminal. Never trust gtk-launch's Terminal=true handoff: a broken
+    # default terminal can exit 0 without opening a window. Try the
+    # available terminal emulators directly and report their real errors.
+    if entry.terminal:
+        argv = _exec_argv(entry)
+        if not argv:
+            return {"ok": False, "resolved": entry.name,
+                    "error": f"{entry.name} has no runnable Exec line"}
+        result = _launch_in_terminal(argv, entry.name)
+        result["resolved"] = entry.name
+        result["id"] = entry.id
+        if not result.get("ok"):
+            result["error"] = (f"could not open {entry.name} in a terminal: "
+                               f"{result.get('error') or 'launcher failed'}")
+        return result
+
+    # Linux: gtk-launch knows how to handle DBusActivatable and desktop-file
+    # IDs. It also returns a real exit status.
+    if gtk_launch:
         if _has_display():
-            try:
-                cp = subprocess.run(["gtk-launch", entry.id], capture_output=True,
-                                    text=True, timeout=10)
-                if cp.returncode == 0:
-                    return {"ok": True, "via": "gtk-launch", "resolved": entry.name,
-                            "id": entry.id}
-            except Exception:
-                pass
+            result = _run_opener([gtk_launch, entry.id], entry.name,
+                                 via="gtk-launch")
+            if result.get("ok"):
+                result["resolved"] = entry.name
+                result["id"] = entry.id
+                return result
         else:
             spawned = _desktop_spawn(["gtk-launch", entry.id])
             if spawned.get("ok"):
@@ -606,23 +724,25 @@ def _launch_entry(entry: AppEntry) -> dict:
     argv = _exec_argv(entry)
     if not argv:
         return {"ok": False, "error": f"{entry.name} has no runnable Exec line"}
-    if entry.terminal:
-        argv = _terminal_wrap(argv)
     result = _spawn(argv)
     result["resolved"] = entry.name
     return result
 
 
-def _run_opener(argv: list[str], target: str) -> dict:
+def _run_opener(argv: list[str], target: str,
+                via: str = "xdg-open", env: dict[str, str] | None = None) -> dict:
     """Start a desktop opener without waiting for the GUI app to close.
 
     ``xdg-open`` does not fork-and-return for a file, folder, or URL on most
     Linux desktops: its shell script ``exec``s the registered application, so
-    the opener process lives for as long as the window does. Waiting on it
-    reported a false 10-second timeout while Nautilus or the browser was
-    already open. Give an immediate failure a short grace period, then treat a
-    still-running opener as the real app.
+    the opener process lives for as long as the window does. ``gtk-launch``
+    also passes its stdio to the app it starts, so a pipe-based wait blocks
+    until the window closes. Give an immediate failure a short grace period,
+    then treat a still-running opener as the real app. The child also gets a
+    UTF-8 locale when the server's inherited one is not usable (terminal
+    emulators and TUI apps fail to start under e.g. ``LANG=en_IN``).
     """
+    child_env = utf8_env() if env is None else env
     try:
         with tempfile.TemporaryFile() as errf:
             proc = subprocess.Popen(
@@ -631,6 +751,7 @@ def _run_opener(argv: list[str], target: str) -> dict:
                 stdout=subprocess.DEVNULL,
                 stderr=errf,
                 start_new_session=True,
+                env=child_env,
             )
             try:
                 code = proc.wait(timeout=OPENER_GRACE)
@@ -638,7 +759,7 @@ def _run_opener(argv: list[str], target: str) -> dict:
                 # It handed off to (or became) the GUI app; reap it in the
                 # background instead of leaving a zombie.
                 threading.Thread(target=proc.wait, daemon=True).start()
-                return {"ok": True, "via": "xdg-open", "resolved": target,
+                return {"ok": True, "via": via, "resolved": target,
                         "pid": proc.pid}
             errf.seek(0)
             error = errf.read().decode(errors="replace").strip()
@@ -650,7 +771,7 @@ def _run_opener(argv: list[str], target: str) -> dict:
         return {"ok": False, "error": error or f"could not open {target}"}
     # The opener exited cleanly after handing the target to an already-running
     # app (common when the browser is open); that is a real success.
-    return {"ok": True, "via": "xdg-open", "resolved": target}
+    return {"ok": True, "via": via, "resolved": target}
 
 
 def _open_url(url: str) -> dict:
@@ -793,10 +914,11 @@ def launch_with(app_query: str, file_path: str) -> dict:
         if not argv:
             return {"ok": False,
                     "error": f"{entry.name} has no runnable Exec line"}
-        if entry.terminal:
-            argv = _terminal_wrap(argv)
         argv.append(str(path))
-        result = _spawn(argv)
+        if entry.terminal:
+            result = _launch_in_terminal(argv, f"{entry.name} with {path.name}")
+        else:
+            result = _spawn(argv)
     result["resolved"] = f"{entry.name} with {path.name}"
     if note:
         result["note"] = note

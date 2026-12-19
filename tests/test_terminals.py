@@ -394,6 +394,23 @@ def test_terminal_one_shot_runner_keeps_requiring_a_grant(api_term):
 
 
 @POSIX_ONLY
+def test_terminal_env_uses_a_utf8_locale_for_cli_apps(monkeypatch, tmp_path):
+    monkeypatch.setenv("LANG", "en_IN")
+    monkeypatch.delenv("LC_ALL", raising=False)
+    monkeypatch.delenv("LC_CTYPE", raising=False)
+    mgr = terminals.TerminalManager()
+    try:
+        sid = mgr.create(workspace=str(tmp_path))["id"]
+        mgr.write(sid, "locale charmap\r")
+        assert _wait_for(lambda: "UTF-8" in mgr.get(sid)["output"])
+        out = mgr.get(sid)["output"]
+        assert "ANSI_X3.4-1968" not in out
+        assert "ASCII" not in out.split("UTF-8", 1)[0].rsplit("\n", 1)[-1]
+    finally:
+        mgr.close_all()
+
+
+@POSIX_ONLY
 def test_terminal_websocket_snapshot_stream_and_errors(api_term):
     from concurrent.futures import CancelledError as FutureCancelled
 

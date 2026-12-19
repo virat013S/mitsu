@@ -113,6 +113,16 @@ fix the greeting in app.py
   to their native launchers. "open terminal" means Mitsu's own Terminal dock,
   not an external terminal app; ask for a named terminal such as
   "open alacritty" to launch one externally.
+- **Terminal apps** (`.desktop` entries with `Terminal=true`, such as `btop`,
+  `nvim`, `yazi`, `vim`) and bare CLI/TUI executables on `PATH` (such as
+  `lazygit`, `git`, `less`) open inside a real terminal window — `alacritty`,
+  `kitty`, `foot`, or whichever terminal your desktop defaults to — with a
+  UTF-8 locale (`C.UTF-8`) so box drawing and TUI rendering work. The launch
+  reports its real result: if no terminal emulator can start, Mitsu says so
+  instead of pretending a window opened.
+- **Plain URLs** hand off to your default browser (`xdg-open`) without taking
+  over an already-open window or asking for approval. Only a named browser or
+  a page Mitsu needs to read drives a managed browser window.
 - **Desktop input** types text into the focused window or a named app, presses
   key combinations (`ctrl+alt+t`, `super`, `F5`, `page down`), and reads or
   writes the clipboard. Typing and key presses need one approval; a copy or a
@@ -236,6 +246,9 @@ or with `Alt+T`. The desktop GUI stays available while it is open.
   prompt-probing shell like fish that would stall in a bounded text view. Set
   `MITSU_TERMINAL_SHELL` to override the choice (for example
   `MITSU_TERMINAL_SHELL="bash --norc --noprofile"`).
+- **UTF-8 locale** — each session forces `LANG`/`LC_ALL`/`LC_CTYPE` to
+  `C.UTF-8` when the inherited locale is not UTF-8 (for example `LANG=en_IN`),
+  so CLI and TUI apps such as `btop` start and render correctly.
 - **In-memory only** — sessions live for the life of the app process and are
   closed when Mitsu exits. No terminal transcript is written to disk. The
   original one-shot HTTP runner (`POST /api/terminal/run`) is still available

@@ -2925,6 +2925,13 @@ async def _browser_action(text: str, emit: Emit,
     if action == "type_search" and not query:
         return None
 
+    if action == "goto" and not prefer:
+        # A plain "open https://…" or "go to example.com" with no named
+        # browser is a handoff to the user's default browser. Driving a
+        # managed Playwright browser would collide with their already-open
+        # profile and demand a restart approval just to open a link.
+        return await _open_url_target(url, emit, activity)
+
     label = prefer or "default"
     from ..browser.control import run as browser_run
     if action == "open":

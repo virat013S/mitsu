@@ -503,6 +503,46 @@ def test_named_browser_go_to_uses_that_browser(monkeypatch, tmp_path):
     assert "couldn't bring its window to the front" in reply.text
 
 
+def test_plain_open_url_hands_off_to_the_default_browser(monkeypatch):
+    opened: list[str] = []
+
+    def fake_do_open(target, emit, activity, mem=None):
+        opened.append(target)
+        return agent.AgentReply(f"Opening {target}.",
+                                f"agent: opened {target}")
+
+    async def fail_browser_run(action, **kwargs):
+        raise AssertionError(
+            "a plain URL open must not drive the managed browser window")
+
+    monkeypatch.setattr(agent, "_do_open", fake_do_open)
+    monkeypatch.setattr("mitsu.browser.control.run", fail_browser_run)
+    reply = asyncio.run(agent._browser_action(
+        "open https://example.com", None, []))
+    assert reply is not None
+    assert reply.route == "agent: opened https://example.com"
+    assert opened == ["https://example.com"]
+
+
+def test_plain_open_url_falls_back_when_default_opener_fails(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+
+    def fake_do_open(target, emit, activity, mem=None):
+        return agent.AgentReply("no opener", f"agent: open failed ({target})")
+
+    async def fake_run(action, **kwargs):
+        calls.append((action, kwargs))
+        return {"ok": True, "url": kwargs.get("url"), "title": "Example"}
+
+    monkeypatch.setattr(agent, "_do_open", fake_do_open)
+    monkeypatch.setattr("mitsu.browser.control.run", fake_run)
+    reply = asyncio.run(agent._browser_action(
+        "go to example.com", None, []))
+    assert reply is not None
+    assert reply.route == "agent: opened example.com"
+    assert calls == [("goto", {"url": "example.com"})]
+
+
 def test_plain_search_stays_a_chat_web_search(monkeypatch, tmp_path):
     """Only a named or explicit browser should open a browser window."""
     calls: list[tuple[str, dict]] = []

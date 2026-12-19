@@ -26,6 +26,7 @@ import time
 import uuid
 from pathlib import Path
 
+from ..core.localeenv import utf8_env
 from ..permissions import policy
 
 if os.name == "posix":
@@ -354,7 +355,10 @@ class TerminalSession:
         env["PWD"] = self.cwd
         env["SHELL"] = self.shell
         env["PS1"] = r"mitsu:\w\$ "
-        return env
+        # A non-UTF-8 session locale (for example LANG=en_IN) makes modern
+        # TUI tools such as btop refuse to start and breaks box drawing in
+        # CLI apps. Keep a locale that is known to be UTF-8.
+        return utf8_env(env)
 
     def _spawn(self) -> None:
         env = self._env()
