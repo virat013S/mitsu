@@ -214,6 +214,7 @@ class ChatReply:
     route_reason: str
     approval: dict | None = None
     image: str | None = None
+    question: dict | None = None
 
 
 def _message_event(r: ChatReply) -> dict:
@@ -223,6 +224,8 @@ def _message_event(r: ChatReply) -> dict:
         event["approval"] = r.approval
     if r.image:
         event["image"] = r.image
+    if r.question:
+        event["question"] = r.question
     return event
 
 
@@ -324,7 +327,8 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
         mem.remember_turn("assistant", agent_reply.text)
         return ChatReply(text=agent_reply.text, provider=agent_reply.provider,
                          model=agent_reply.model, route_reason=agent_reply.route,
-                         approval=agent_reply.approval, image=agent_reply.image)
+                         approval=agent_reply.approval, image=agent_reply.image,
+                         question=agent_reply.question)
 
     # Voice-OS eyes: "what is this?" → look at the screen, answer from it.
     # The question itself is the approval; nothing is stored.
@@ -550,6 +554,8 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
             event["approval"] = agent_reply.approval
         if agent_reply.image:
             event["image"] = agent_reply.image
+        if agent_reply.question:
+            event["question"] = agent_reply.question
         yield event
         return
 

@@ -10,13 +10,15 @@ account to get started.
 
 It is closer to a desktop sidekick than a chat page: it can remember small
 things, find files, open real apps, look at your screen when you ask, run tasks,
-and work in a project folder. The JARVIS comparison is fair, but this is a
-normal app you install and run, not a character.
+and work in a project folder. It is a normal app you install and run, named
+Mitsu and nothing else.
 
 ## What it does
 
 - Listens continuously after startup. There is no wake word by default. The mic
-  pauses while Mitsu is speaking so it does not answer itself.
+  pauses while Mitsu is speaking so it does not answer itself. An optional
+  wake word answers only to "mitsu", matched against a voiceprint you enroll
+  yourself (no pretrained named-assistant model is included).
 - Speaks with a local Piper voice. Speech recognition uses faster-whisper.
 - Uses the Ollama model you pick. Auto mode falls back to an installed chat
   model when nothing is selected. No local model is required or bundled.
@@ -39,7 +41,19 @@ normal app you install and run, not a character.
   fake actions it did not run.
 - Has a real multi-step coding agent that reads, writes, runs, and verifies
   project code in a folder you choose. It can pause, resume, or cancel, and
-  reports failed checks instead of calling a broken project done.
+  reports failed checks instead of calling a broken project done. While it
+  works, Mitsu can pause and ask you a clarifying question in the chat, and
+  you can switch the active task's provider/model from the Live task model
+  card without starting over.
+- Speaks real Language Server Protocol with installed language servers for
+  diagnostics, definitions, references, hover, symbols, completions, and
+  approval-gated rename — in the Code intelligence card, through
+  `/api/codeintel/*`, and as agent tools inside coding tasks.
+- Runs real git workflows: read-only status, diff, log, branches, stashes, and
+  PR list plus approval-gated stage, commit, branch, stash, push, and pull
+  request creation — in the Git card, through `/api/git/*`, and as agent tools.
+  Git runs with fixed argument vectors (never a shell) inside your home or
+  workspace.
 - Hands real coding work to OpenCode in your workspace when you ask for it
   (`/work fix the failing test`). OpenCode reads, edits, and runs the project;
   Mitsu reports what it changed and which tools it used.
@@ -381,6 +395,108 @@ LaunchServices on macOS, `UserChoice` on Windows); set `MITSU_BROWSER` to a
 name or absolute path to override that. Firefox and Safari are opened through
 the OS rather than silently replaced. If nothing usable is installed, the
 reply says so instead of pretending a window opened.
+
+### Clarifying questions and mid-task model switching
+
+A coding or troubleshooting loop can stop and ask you a question instead of
+guessing. The question appears as a card in the chat with any suggested
+options; pick one or type your own answer, and the same task continues with
+what you said. Asking does not spend or create an approval token.
+
+The **Live task model** card in the Activity rail can switch the provider and
+model of whatever coding task or local troubleshooting loop is running right
+now. The switch is logged, takes
+effect on the next model turn of that task, and leaves queued approvals and
+questions waiting; a task already running on another model is never silently
+restarted. When no task is active the choice is remembered for the next desk
+troubleshooting turn. REST: `POST /api/tasks/{task_id}/model`,
+`POST /api/model/switch`, `GET /api/agents/live`; WebSocket:
+`model.switch`, `question`, `question.answer`. Pending questions are at
+`GET /api/questions` and answered with `POST /api/questions/{id}/answer`.
+
+## Code intelligence
+
+Mitsu talks to real language servers over stdio JSON-RPC and keeps one warm
+per project root. Open the **Code intelligence** card in the Activity rail,
+or call `/api/codeintel/*` directly.
+
+- **Queries** — diagnostics, definitions, references, hover, document
+  symbols, workspace symbols, and completions. The card asks for a source
+  file (and optional workspace root) plus 1-based line and column for
+  position queries.
+- **Rename** — asks for approval first, then applies the server's edits
+  inside the workspace. Edits outside the allowed workspace or inside `.git`
+  are refused, overlapping edits are rejected before any file is written, and
+  the approval token is consumed once.
+- **Servers** — no language server is bundled. Mitsu discovers servers on
+  `PATH` and lists what it found (and the exact install hint for anything
+  missing) at the top of the card and at `GET /api/codeintel/servers`.
+  Supported: Python (pyright-langserver, basedpyright, pylsp,
+  jedi-language-server, ruff), JavaScript/TypeScript
+  (typescript-language-server, vtsls), C/C++ (clangd), Rust
+  (rust-analyzer), Go (gopls), JSON, YAML, Shell, HTML, CSS, Lua, Ruby, PHP,
+  Java, Markdown, and SQL. Set `MITSU_LSP_<KEY>` (keys: `PYTHON`,
+  `TYPESCRIPT`, `C_CPP`, `RUST`, `GO`, `JSON`, `YAML`, `SHELL`, `HTML`,
+  `CSS`, `LUA`, `RUBY`, `PHP`, `JAVA`, `MARKDOWN`, `SQL`) to override the
+  command for a language.
+- **Agent tools** — `code_diagnostics`, `code_definition`, `code_references`,
+  `code_hover`, `code_symbols`, and `code_rename` use the same servers inside
+  a coding task. When no server is installed for a file type the tool returns
+  the install hint, and the agent falls back to compiler/interpreter checks
+  rather than retrying blindly.
+- **Boundaries** — source paths and workspace roots must stay under your home
+  directory or the workspace folder, server crashes/timeouts become readable
+  errors, and language server processes are shut down when Mitsu exits. In
+  this environment only `clangd` is installed; other languages report their
+  install hint until you add a server.
+
+## Git workflows
+
+Mitsu runs real git workflows inside a repository under your home directory
+or workspace, using fixed argument vectors (never a shell). Open the **Git**
+card in the Activity rail, or call `/api/git/*`.
+
+- **Read-only, no approval** — status (branch, upstream ahead/behind, staged,
+  unstaged, untracked, conflicted, last commit, stashes), diff (working tree,
+  staged, revision, path, context), log, branch list, stash list, and open PR
+  list through `gh`.
+- **Approval-gated changes** — stage all or chosen paths, commit (optionally
+  staging all first or amending), create and switch to a branch, stash
+  push/pop/apply/drop, push to a remote (optionally setting upstream), and
+  create a pull request. Push and PR creation are marked sensitive. Every
+  mutation consumes a one-shot approval token, writes an audit-history entry,
+  and refuses with a clear error when the token is missing, denied, or already
+  spent.
+- **Guard rails** — the folder and repository root must stay inside your home
+  directory or the workspace folder; option-like pathspecs, `..` escapes,
+  control characters, and invalid branch/remote/revision names are rejected
+  before git runs. Nothing force-pushes or rewrites history.
+- **Pull requests** need the GitHub CLI (`gh`) installed and authenticated
+  (`gh auth login`). Without it Mitsu reports the install hint rather than
+  pretending a PR exists. Pushes work against any configured remote.
+- **Coding agent tools** — inside a task workspace that is a git repository
+  the agent can call `git_status`, `git_diff`, `git_log`, `git_branch`,
+  `git_stage`, `git_commit`, `git_stash`, `git_push`, and `git_pr`; mutations
+  use the task's existing workspace grant.
+- **Legacy endpoint** — `POST /api/git` still accepts read-only `status`,
+  `diff`, `log`, and `branch`/`branches`. Mutating subcommands are rejected
+  there and must use the structured approval-gated endpoints above.
+
+## Wake word
+
+There is no wake word by default, and no pretrained named-assistant wake
+model is bundled. If you enable **Wake word** in the left sidebar, Mitsu
+answers only to "mitsu" using a voiceprint of your own voice:
+
+1. Open the **Wake word** card in the left sidebar and click **Enroll my
+   voice** three times, saying "mitsu" each time.
+2. Mitsu stores local MFCC templates in `~/.local/share/mitsu/wake_mitsu.json`
+   (no audio is saved or sent anywhere) and matches rolling microphone frames
+   against them with DTW.
+3. Turn on the **Wake word** toggle. Without a mic recorder (`parecord` or
+   `arecord`) or three enrolled samples, the toggle reports the real reason
+   instead of pretending to listen. **Clear voiceprint** removes the stored
+   samples.
 
 ## Skills
 

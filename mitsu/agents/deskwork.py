@@ -362,6 +362,8 @@ DESK_TOOL_ALIASES = {
     "terminal": "run_command",
     "done": "finish", "complete": "finish", "final": "finish",
     "stop": "finish", "answer": "finish",
+    "ask_user": "ask_user", "clarify": "ask_user", "question": "ask_user",
+    "ask": "ask_user", "askquestion": "ask_user",
 }
 
 DESK_SYSTEM = (
@@ -376,12 +378,17 @@ DESK_SYSTEM = (
     '{"tool":"search_files","args":{"pattern":"...","path":"..."}}\n'
     '{"tool":"write_file","args":{"path":"...","content":"..."}}\n'
     '{"tool":"edit_file","args":{"path":"...","old":"...","new":"..."}}\n'
+    '{"tool":"ask_user","args":{"question":"...","options":["..."],"why":"..."}}\n'
     '{"tool":"finish","args":{"summary":"..."}}\n'
     "Rules: use run_command for diagnostics and fixes. Every run_command, "
     "write_file and edit_file waits for the user's one-click approval, so "
     "propose the exact command or edit. Tool results arrive as observations; "
     "base the next step only on those observations. Prefer one small step at "
-    "a time. Never claim something is fixed unless an observation shows it. "
+    "a time. Use ask_user only when a required choice or missing detail "
+    "genuinely blocks the next safe step (for example which device to pair); "
+    "the user's answer arrives as an observation and you continue. Never ask "
+    "for something the observations already answered. Never claim something "
+    "is fixed unless an observation shows it. "
     "When the checks are enough, call finish with a concise honest summary "
     "of what the observations actually showed and what, if anything, changed. "
     "Do not use sudo unless it is truly required."
@@ -1019,6 +1026,26 @@ async def _advance(state: dict, profile) -> dict:
             state["model_summary"] = summary
             return _final_result(state, summary=summary)
 
+        if tool == "ask_user":
+            question = str(_arg(args, "question", "text", "prompt", "message",
+                                default="") or "").strip()
+            state["steps"] = state.get("steps", 0) + 1
+            if not question:
+                _add_observation(state, "ask_user", "error: missing question")
+                continue
+            options = _arg(args, "options", "choices", default=None)
+            why = str(_arg(args, "why", "context", "reason", "detail",
+                           default="") or "").strip()
+            from . import questions as _questions
+            qpub = _questions.create_desk(
+                question, options, why, state=copy.deepcopy(state),
+                agent="deskwork")
+            text = question
+            if why:
+                text = f"{why}\n\n{question}"
+            return {"ok": True, "text": text, "route": "agent: desk question",
+                    "activity": "Waiting for your answer…", "question": qpub}
+
         if tool in READ_TOOLS:
             state["steps"] = state.get("steps", 0) + 1
             if state.get("reads", 0) >= MAX_READS:
@@ -1098,6 +1125,39 @@ def cancelled(state: dict, kind: str, summary: str = "") -> dict:
     return result
 
 
+async def answer_question(state: dict, answer: str, profile) -> dict:
+    """Resume a desk-work loop after the user answered ask_user."""
+    new_state = copy.deepcopy(state or {})
+    new_state["steps"] = new_state.get("steps", 0) + 1
+    cleaned = " ".join(str(answer or "").split())[:2000]
+    new_state.setdefault("answers", []).append(cleaned)
+    _add_observation(new_state, "user_answer",
+                     f"The user answered your question: {cleaned or '(no answer given)'}")
+    return await _advance(new_state, profile)
+
+
+def set_model(provider: str, model: str) -> bool:
+    """Update the remembered desk-work state after a mid-task model switch."""
+    if not _LAST or not isinstance(_LAST.get("state"), dict):
+        return False
+    state = _LAST["state"]
+    if not isinstance(state, dict):
+        return False
+    old = f"{state.get('provider', '')}/{state.get('model', '')}"
+    state["provider"], state["model"] = provider, model
+    state.pop("fallback_model", None)
+    obs = state.setdefault("observations", [])
+    obs.append({
+        "label": "model_switch",
+        "text": (f"The user switched the active model to {provider}/{model}. "
+                 "Continue this task with that model."),
+    })
+    if len(obs) > 12:
+        del obs[:-12]
+    _LAST["at"] = time.time()
+    return True
+
+
 async def continue_after(state: dict, kind: str, args: dict, result: dict,
                          profile, raw: dict | None = None) -> dict:
     """Record a real approved step's result and decide what happens next."""
@@ -1171,7 +1231,8 @@ async def begin(req: dict, profile, provider_name: str | None = None,
     result = _queue_command(state, first, profile)
     return AgentReply(result["text"], result["route"],
                       [result.get("activity", "Waiting for your approval…")],
-                      approval=result["approval"])
+                      approval=result.get("approval"),
+                      question=result.get("question"))
 
 
 # ---------------------------------------------------------------------------

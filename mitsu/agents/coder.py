@@ -46,7 +46,11 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv",
 
 TOOL_NAMES = {
     "list_files", "read_file", "write_file", "edit_file", "run_command",
-    "search", "finish",
+    "search", "ask_user", "finish",
+    "code_diagnostics", "code_definition", "code_references", "code_hover",
+    "code_symbols", "code_rename",
+    "git_status", "git_diff", "git_log", "git_branch", "git_stage",
+    "git_commit", "git_stash", "git_push", "git_pr",
 }
 TOOL_ALIASES = {
     "ls": "list_files", "list": "list_files", "tree": "list_files",
@@ -63,6 +67,25 @@ TOOL_ALIASES = {
     "run_command": "run_command", "cmd": "run_command", "command": "run_command",
     "grep": "search", "find": "search", "search_files": "search",
     "search_code": "search", "rg": "search",
+    "ask_user": "ask_user", "clarify": "ask_user", "question": "ask_user",
+    "ask": "ask_user", "askquestion": "ask_user", "clarification": "ask_user",
+    "diagnostics": "code_diagnostics", "lsp_diagnostics": "code_diagnostics",
+    "check_code": "code_diagnostics", "lint": "code_diagnostics",
+    "definition": "code_definition", "goto_definition": "code_definition",
+    "go_to_definition": "code_definition", "find_definition": "code_definition",
+    "references": "code_references", "find_references": "code_references",
+    "usages": "code_references",
+    "hover": "code_hover", "hover_info": "code_hover",
+    "symbols": "code_symbols", "document_symbols": "code_symbols",
+    "outline": "code_symbols", "workspace_symbols": "code_symbols",
+    "rename": "code_rename", "rename_symbol": "code_rename",
+    "lsp_rename": "code_rename",
+    "git_status": "git_status", "git_info": "git_status",
+    "git_diff": "git_diff", "git_log": "git_log",
+    "git_branch": "git_branch", "git_branches": "git_branch",
+    "git_stage": "git_stage", "git_add": "git_stage",
+    "git_commit": "git_commit", "git_stash": "git_stash",
+    "git_push": "git_push", "git_pr": "git_pr",
     "done": "finish", "complete": "finish", "final": "finish",
     "finish": "finish", "stop": "finish", "answer": "finish",
 }
@@ -318,6 +341,29 @@ def describe_action(action: dict) -> str:
         if isinstance(cmd, list):
             cmd = shlex.join([str(x) for x in cmd])
         return f"run_command: {str(cmd)[:100]}"
+    if tool == "ask_user":
+        q = str(_arg(args, "question", "text", "prompt", default="") or "").strip()
+        return f"ask_user: {q[:80]}"
+    if tool == "code_diagnostics":
+        return f"code_diagnostics {args.get('path', '?')}"
+    if tool in ("code_definition", "code_references", "code_hover", "code_rename"):
+        return (f"{tool} {args.get('path', '?')} "
+                f"at {args.get('line', '?')}:{args.get('character', '?')}")
+    if tool == "code_symbols":
+        return (f"code_symbols {args.get('path', '?')}"
+                + (f" query={args.get('query')}" if args.get("query") else ""))
+    if tool == "git_commit":
+        return f"git_commit {str(args.get('message', ''))[:70]!r}"
+    if tool == "git_branch":
+        return f"git_branch {args.get('name', '')}".strip()
+    if tool == "git_stage":
+        return "git_stage " + ("all" if args.get("all") else ", ".join(args.get("paths") or []) or "?")
+    if tool == "git_stash":
+        return f"git_stash {args.get('action', 'push')}"
+    if tool == "git_pr":
+        return f"git_pr {str(args.get('title', ''))[:60]!r}".strip()
+    if tool.startswith("git_"):
+        return tool
     if tool == "finish":
         return "finish"
     return str(tool)
@@ -332,6 +378,12 @@ def _arg(args: dict, *names, default=None):
         if name in args and args[name] is not None:
             return args[name]
     return default
+
+
+def _truthy(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on", "all")
+    return bool(value)
 
 
 def _resolve_rel(root: Path, raw: str) -> tuple[str, Path]:
@@ -432,7 +484,7 @@ class ToolBox:
         return rel, path
 
     async def execute(self, action: dict) -> dict:
-        tool = action.get("tool")
+        tool = TOOL_ALIASES.get(str(action.get("tool") or ""), action.get("tool"))
         args = action.get("args") or {}
         handlers = {
             "list_files": self._list_files,
@@ -442,6 +494,21 @@ class ToolBox:
             "edit_file": self._edit_file,
             "run_command": self._run_command,
             "search": self._search,
+            "code_diagnostics": self._code_diagnostics,
+            "code_definition": self._code_definition,
+            "code_references": self._code_references,
+            "code_hover": self._code_hover,
+            "code_symbols": self._code_symbols,
+            "code_rename": self._code_rename,
+            "git_status": self._git_status,
+            "git_diff": self._git_diff,
+            "git_log": self._git_log,
+            "git_branch": self._git_branch,
+            "git_stage": self._git_stage,
+            "git_commit": self._git_commit,
+            "git_stash": self._git_stash,
+            "git_push": self._git_push,
+            "git_pr": self._git_pr,
         }
         fn = handlers.get(tool)
         if fn is None:
@@ -646,6 +713,385 @@ class ToolBox:
                         break
         return "\n".join(out) if out else f"No matches for {pattern!r}."
 
+    # ---- language-server code intelligence (LSP over stdio) ----
+
+    def _ci_file(self, args: dict) -> tuple[str, Path]:
+        raw = _arg(args, "path", "file", "filename", default="")
+        if not str(raw or "").strip():
+            raise ToolError("This code intelligence tool needs a file path.")
+        rel, path = self._rel(raw)
+        if not rel or path.is_dir():
+            raise ToolError(f"{rel or raw} is not a source file.")
+        if not path.exists():
+            raise ToolError(f"File not found: {rel}. Use list_files first.")
+        return rel, path
+
+    def _ci_pos(self, args: dict) -> tuple[int, int]:
+        line = _arg(args, "line", "line_number", default=None)
+        char = _arg(args, "character", "column", "col", "char", default=None)
+        if line is None or char is None:
+            raise ToolError("This code intelligence tool needs 1-based line and character/column.")
+        try:
+            ln, ch = int(line), int(char)
+        except (TypeError, ValueError):
+            raise ToolError("line and character/column must be integers (1-based).")
+        if ln < 1 or ch < 1:
+            raise ToolError("line and character/column are 1-based and must be >= 1.")
+        return ln, ch
+
+    @staticmethod
+    def _ci_hint(exc: Exception) -> str:
+        return str(exc)
+
+    async def _code_diagnostics(self, args: dict) -> str:
+        from .. import codeintel
+        rel, path = self._ci_file(args)
+        try:
+            res = await codeintel.diagnostics(path, self.base)
+        except (codeintel.ServerUnavailable, codeintel.CodeIntelError) as exc:
+            raise ToolError(self._ci_hint(exc))
+        lines = [f"{res.get('server')} diagnostics for {rel}: "
+                 f"{res.get('errors', 0)} error(s), {res.get('warnings', 0)} warning(s), "
+                 f"{res.get('count', 0)} total"]
+        if not res.get("received"):
+            lines.append("(The server did not publish diagnostics before the wait ended.)")
+        for d in (res.get("diagnostics") or [])[:80]:
+            rng = d.get("range") or {}
+            start = rng.get("start") or {}
+            loc = f"{start.get('line', '?')}:{start.get('character', '?')}"
+            code = f" [{d.get('source') or ''}{' ' + d.get('code') if d.get('code') else ''}]"
+            lines.append(f"{rel}:{loc}: {d.get('severity_name')}: {d.get('message')}{code}")
+        if not res.get("diagnostics"):
+            lines.append("No diagnostics reported.")
+        return "\n".join(lines)
+
+    async def _code_symbols(self, args: dict) -> str:
+        from .. import codeintel
+        rel, path = self._ci_file(args)
+        query = str(_arg(args, "query", "name", "symbol", default="") or "").strip()
+        workspace = str(_arg(args, "workspace", "scope", default="") or "").lower() in (
+            "1", "true", "yes", "workspace", "project")
+        try:
+            if query or workspace:
+                res = await codeintel.workspace_symbols(query, path, self.base)
+            else:
+                res = await codeintel.document_symbols(path, self.base)
+        except (codeintel.ServerUnavailable, codeintel.CodeIntelError) as exc:
+            raise ToolError(self._ci_hint(exc))
+        syms = res.get("symbols") or []
+        scope = f"matching {query!r}" if query else ("in workspace" if workspace else f"in {rel}")
+        if not syms:
+            return f"No symbols returned {scope}."
+        lines = [f"{res.get('server')} symbols {scope} ({len(syms)}):"]
+        for sym in syms[:150]:
+            rng = sym.get("range") or {}
+            start = rng.get("start") or {}
+            where = sym.get("relative") or rel
+            pos = f"{where}:{start.get('line', '?')}" if start else where
+            bits = [f"{sym.get('kind_name') or sym.get('kind')}", sym.get("name") or ""]
+            if sym.get("container"):
+                bits.append(f"in {sym['container']}")
+            if sym.get("detail"):
+                bits.append(f"— {str(sym['detail'])[:120]}")
+            lines.append(f"  {pos}: " + " ".join(b for b in bits if b))
+        return "\n".join(lines)
+
+    @staticmethod
+    def _fmt_locations(res: dict) -> str:
+        locs = res.get("locations") or []
+        if not locs:
+            return f"No {res.get('server')} locations found."
+        lines = [f"{res.get('server')} locations ({len(locs)}):"]
+        for loc in locs[:60]:
+            rng = loc.get("range") or {}
+            start = rng.get("start") or {}
+            where = loc.get("relative") or loc.get("path") or loc.get("uri") or "?"
+            pos = f":{start.get('line', '?')}:{start.get('character', '?')}" if start else ""
+            lines.append(f"  {where}{pos}")
+        return "\n".join(lines)
+
+    async def _code_definition(self, args: dict) -> str:
+        from .. import codeintel
+        rel, path = self._ci_file(args)
+        ln, ch = self._ci_pos(args)
+        try:
+            res = await codeintel.definition(path, ln, ch, self.base)
+        except (codeintel.ServerUnavailable, codeintel.CodeIntelError) as exc:
+            raise ToolError(self._ci_hint(exc))
+        return f"Definition from {rel}:{ln}:{ch}\n" + self._fmt_locations(res)
+
+    async def _code_references(self, args: dict) -> str:
+        from .. import codeintel
+        rel, path = self._ci_file(args)
+        ln, ch = self._ci_pos(args)
+        try:
+            res = await codeintel.references(path, ln, ch, self.base)
+        except (codeintel.ServerUnavailable, codeintel.CodeIntelError) as exc:
+            raise ToolError(self._ci_hint(exc))
+        return f"References at {rel}:{ln}:{ch}\n" + self._fmt_locations(res)
+
+    async def _code_hover(self, args: dict) -> str:
+        from .. import codeintel
+        rel, path = self._ci_file(args)
+        ln, ch = self._ci_pos(args)
+        try:
+            res = await codeintel.hover(path, ln, ch, self.base)
+        except (codeintel.ServerUnavailable, codeintel.CodeIntelError) as exc:
+            raise ToolError(self._ci_hint(exc))
+        body = (res.get("text") or "").strip()
+        return f"{res.get('server')} hover at {rel}:{ln}:{ch}\n" + (
+            body[:6000] if body else "(no hover information)")
+
+    async def _code_rename(self, args: dict) -> str:
+        from .. import codeintel
+        new_name = str(_arg(args, "new_name", "new", "name", default="") or "").strip()
+        if not new_name:
+            raise ToolError("code_rename needs a new_name.")
+        if not policy.is_granted(self.grant):
+            raise PermissionError("code_rename needs a live workspace write grant.")
+        rel, path = self._ci_file(args)
+        ln, ch = self._ci_pos(args)
+        try:
+            plan = await codeintel.rename(path, ln, ch, new_name, self.base)
+        except (codeintel.ServerUnavailable, codeintel.CodeIntelError) as exc:
+            raise ToolError(self._ci_hint(exc))
+        for change in plan.get("changes") or []:
+            ch_rel, _ = self._rel(change.get("path") or "")
+            if not ch_rel:
+                raise ToolError("The language server returned an edit outside the workspace.")
+        try:
+            applied = codeintel.apply_workspace_edit(plan, self.base)
+        except (PermissionError, codeintel.CodeIntelError) as exc:
+            raise ToolError(str(exc))
+        for change in plan.get("changes") or []:
+            r = change.get("relative")
+            if r:
+                self.changed.add(r)
+        files = applied.get("files", 0)
+        edits = applied.get("edits", 0)
+        return (f"Renamed symbol to {new_name!r}: {edits} edit(s) in {files} file(s) "
+                f"using {plan.get('server')}.")
+
+    # ---- deep git workflows inside the workspace repo ----
+
+    @staticmethod
+    def _fmt_git_status(st: dict) -> str:
+        branch = st.get("branch") or "(detached HEAD)"
+        head = f"repo {st.get('root')} · branch {branch}"
+        if st.get("upstream"):
+            head += (f" → {st['upstream']} (+{st.get('ahead', 0)} "
+                     f"ahead / -{st.get('behind', 0)} behind)")
+        lines = [head]
+        h = st.get("head") or {}
+        if h:
+            lines.append(f"last commit: {h.get('short')} {h.get('subject')} "
+                         f"— {h.get('author')}, {h.get('date')}")
+        if st.get("clean"):
+            lines.append("working tree clean")
+        for label, key in (("staged", "staged"), ("unstaged", "unstaged"),
+                           ("conflicted", "conflicted")):
+            items = st.get(key) or []
+            if not items:
+                continue
+            lines.append(f"{label} ({len(items)}):")
+            for e in items[:40]:
+                extra = f" (from {e['orig_path']})" if e.get("orig_path") else ""
+                lines.append(f"  {e.get('status', '?')} {e.get('path')}{extra}")
+            if len(items) > 40:
+                lines.append(f"  … {len(items) - 40} more")
+        untracked = st.get("untracked") or []
+        if untracked:
+            lines.append(f"untracked ({len(untracked)}):")
+            for path in untracked[:40]:
+                lines.append(f"  ? {path}")
+            if len(untracked) > 40:
+                lines.append(f"  … {len(untracked) - 40} more")
+        stashes = st.get("stashes") or []
+        if stashes:
+            lines.append(f"stashes ({len(stashes)}):")
+            for item in stashes[:10]:
+                lines.append(f"  {item.get('ref')}: {item.get('subject')}")
+        return "\n".join(lines)
+
+    async def _git_status(self, args: dict) -> str:
+        from ..tools import git as git_tools
+        try:
+            res = await git_tools.status(self.base, allowed_roots=[self.base])
+        except (git_tools.GitError, PermissionError) as exc:
+            raise ToolError(str(exc))
+        return self._fmt_git_status(res)
+
+    async def _git_diff(self, args: dict) -> str:
+        from ..tools import git as git_tools
+        staged = _truthy(_arg(args, "staged", "cached", default=False))
+        ref = str(_arg(args, "ref", "revision", default="") or "")
+        path = str(_arg(args, "path", "file", default="") or "")
+        try:
+            res = await git_tools.diff(self.base, staged=staged, ref=ref, path=path,
+                                       allowed_roots=[self.base])
+        except (git_tools.GitError, PermissionError) as exc:
+            raise ToolError(str(exc))
+        if res.get("empty"):
+            which = "staged" if staged else "working tree"
+            return f"No {which} diff" + (f" for {path}" if path else "") + "."
+        if res.get("truncated"):
+            return res["text"] + "\n(diff truncated; narrow the path for the rest)"
+        return res.get("text") or "(no diff)"
+
+    async def _git_log(self, args: dict) -> str:
+        from ..tools import git as git_tools
+        limit = _arg(args, "limit", "count", default=20)
+        path = str(_arg(args, "path", "file", default="") or "")
+        ref = str(_arg(args, "ref", "revision", default="HEAD") or "HEAD")
+        try:
+            res = await git_tools.log(self.base, limit=limit, path=path, ref=ref,
+                                      allowed_roots=[self.base])
+        except (git_tools.GitError, PermissionError) as exc:
+            raise ToolError(str(exc))
+        commits = res.get("commits") or []
+        if not commits:
+            return f"No commits found on {ref}."
+        lines = [f"git log ({len(commits)} on {ref}):"]
+        for c in commits:
+            refs = f" ({c['refs']})" if c.get("refs") else ""
+            lines.append(f"  {c.get('short')} {c.get('date', '')[:10]} "
+                         f"{c.get('author')}: {c.get('subject')}{refs}")
+        return "\n".join(lines)
+
+    async def _git_branch(self, args: dict) -> str:
+        from ..tools import git as git_tools
+        name = str(_arg(args, "name", "branch", default="") or "").strip()
+        if name:
+            checkout = _truthy(_arg(args, "checkout", "switch", default=True)) if _arg(
+                args, "checkout", "switch", default=None) is not None else True
+            start = str(_arg(args, "start_point", "start", "from", default="") or "")
+            try:
+                res = await git_tools.branch_create(
+                    self.base, name, checkout=checkout, start_point=start,
+                    token=self.grant, allowed_roots=[self.base])
+            except (git_tools.GitError, PermissionError) as exc:
+                raise ToolError(str(exc))
+            return res.get("message", "Branch created.")
+        try:
+            res = await git_tools.branches(self.base, allowed_roots=[self.base])
+        except (git_tools.GitError, PermissionError) as exc:
+            raise ToolError(str(exc))
+        lines = [f"current branch: {res.get('current') or '(detached HEAD)'}"]
+        for b in res.get("locals") or []:
+            mark = "*" if b.get("current") else " "
+            up = f" → {b['upstream']}" if b.get("upstream") else ""
+            lines.append(f"  {mark} {b['name']}{up}  {b.get('oid', '')} {b.get('subject', '')[:70]}")
+        remotes = res.get("remotes") or []
+        if remotes:
+            lines.append("remote branches:")
+            for b in remotes[:25]:
+                lines.append(f"    {b['name']}  {b.get('oid', '')} {b.get('subject', '')[:60]}")
+        return "\n".join(lines)
+
+    async def _git_stage(self, args: dict) -> str:
+        from ..tools import git as git_tools
+        all_flag = _truthy(_arg(args, "all", "stage_all", default=False))
+        paths = _arg(args, "paths", "files", "path", default=None)
+        if isinstance(paths, str):
+            paths = [paths] if paths.strip() else []
+        try:
+            res = await git_tools.stage(
+                self.base, paths=paths, all=all_flag, token=self.grant,
+                allowed_roots=[self.base])
+        except (git_tools.GitError, PermissionError) as exc:
+            raise ToolError(str(exc))
+        st = res.get("status") or {}
+        staged = st.get("staged") or []
+        if not staged:
+            return res.get("message", "Staged.") + "\nNothing staged."
+        return res.get("message", "Staged.") + "\nStaged files:\n" + "\n".join(
+            f"  {e.get('status', '?')} {e.get('path')}" for e in staged[:40])
+
+    async def _git_commit(self, args: dict) -> str:
+        from ..tools import git as git_tools
+        message = str(_arg(args, "message", "msg", "summary", default="") or "")
+        stage_all = _truthy(_arg(args, "stage_all", "all", default=False))
+        amend = _truthy(_arg(args, "amend", default=False))
+        try:
+            res = await git_tools.commit(
+                self.base, message, token=self.grant, stage_all=stage_all,
+                amend=amend, allowed_roots=[self.base])
+        except (git_tools.GitError, PermissionError) as exc:
+            raise ToolError(str(exc))
+        st = res.get("status") or {}
+        tail = "Working tree clean." if st.get("clean") else (
+            f"Still changed: {len(st.get('staged') or [])} staged, "
+            f"{len(st.get('unstaged') or [])} unstaged, {len(st.get('untracked') or [])} untracked.")
+        return f"{res.get('message', 'Committed.')}\n{tail}"
+
+    async def _git_stash(self, args: dict) -> str:
+        from ..tools import git as git_tools
+        action = str(_arg(args, "action", "stash_action", default="push") or "push").lower()
+        if action in ("list", "ls"):
+            try:
+                res = await git_tools.stashes(self.base, allowed_roots=[self.base])
+            except (git_tools.GitError, PermissionError) as exc:
+                raise ToolError(str(exc))
+            items = res.get("stashes") or []
+            if not items:
+                return "No stashes."
+            return "Stashes:\n" + "\n".join(
+                f"  {s['ref']}: {s['subject']} ({s['date'][:10]})" for s in items)
+        message = str(_arg(args, "message", "msg", default="") or "")
+        index = _arg(args, "index", "n", default=0)
+        include = _truthy(_arg(args, "include_untracked", "untracked", "u", default=False))
+        try:
+            res = await git_tools.stash(
+                self.base, action=action, message=message, index=index,
+                include_untracked=include, token=self.grant,
+                allowed_roots=[self.base])
+        except (git_tools.GitError, PermissionError) as exc:
+            raise ToolError(str(exc))
+        return res.get("message", "Stash done.")
+
+    async def _git_push(self, args: dict) -> str:
+        from ..tools import git as git_tools
+        remote = str(_arg(args, "remote", default="origin") or "origin")
+        branch = str(_arg(args, "branch", default="") or "")
+        set_up = _truthy(_arg(args, "set_upstream", "upstream", "u", default=False))
+        try:
+            res = await git_tools.push(
+                self.base, remote=remote, branch=branch, set_upstream=set_up,
+                token=self.grant, allowed_roots=[self.base])
+        except (git_tools.GitError, PermissionError) as exc:
+            raise ToolError(str(exc))
+        out = (res.get("output") or "")[-1200:]
+        return res.get("message", "Pushed.") + (f"\n{out}" if out else "")
+
+    async def _git_pr(self, args: dict) -> str:
+        from ..tools import git as git_tools
+        title = str(_arg(args, "title", default="") or "").strip()
+        if _truthy(_arg(args, "list", default=False)) or not title:
+            state = str(_arg(args, "state", default="open") or "open")
+            limit = _arg(args, "limit", default=10)
+            try:
+                res = await git_tools.pr_list(self.base, limit=limit, state=state,
+                                              allowed_roots=[self.base])
+            except (git_tools.GitError, PermissionError) as exc:
+                raise ToolError(str(exc))
+            prs = res.get("prs") or []
+            if not prs:
+                return f"No {state} pull requests."
+            return f"Pull requests ({len(prs)}):\n" + "\n".join(
+                f"  #{p['number']} [{p['state']}] {p['title']} ({p['head']} → {p['base']}) {p['url']}"
+                for p in prs)
+        body = str(_arg(args, "body", "description", default="") or "")
+        base = str(_arg(args, "base", "base_branch", default="") or "")
+        head = str(_arg(args, "head", default="") or "")
+        draft = _truthy(_arg(args, "draft", default=False))
+        try:
+            res = await git_tools.pr_create(
+                self.base, title=title, body=body, base_branch=base, head=head,
+                draft=draft, token=self.grant, allowed_roots=[self.base])
+        except (git_tools.GitError, PermissionError) as exc:
+            raise ToolError(str(exc))
+        return res.get("message", "Pull request created.")
+
     @staticmethod
     def _blocked(cmd: str) -> str:
         for pattern in _BLOCKED_COMMANDS:
@@ -846,15 +1292,34 @@ Reply with EXACTLY ONE JSON object per turn and nothing else (no prose, no markd
 {{"tool": "write_file", "args": {{"path": "app.py", "content": "full file content here"}}}}
 {{"tool": "edit_file", "args": {{"path": "app.py", "old": "exact existing text", "new": "replacement text"}}}}
 {{"tool": "search", "args": {{"pattern": "regex or text", "path": ""}}}}
+{{"tool": "ask_user", "args": {{"question": "one clear question", "options": ["option A", "option B"], "why": "what depends on it"}}}}
+{{"tool": "code_diagnostics", "args": {{"path": "app.py"}}}}
+{{"tool": "code_symbols", "args": {{"path": "app.py", "query": ""}}}}
+{{"tool": "code_definition", "args": {{"path": "app.py", "line": 12, "character": 5}}}}
+{{"tool": "code_references", "args": {{"path": "app.py", "line": 12, "character": 5}}}}
+{{"tool": "code_hover", "args": {{"path": "app.py", "line": 12, "character": 5}}}}
+{{"tool": "code_rename", "args": {{"path": "app.py", "line": 12, "character": 5, "new_name": "better_name"}}}}
+{{"tool": "git_status", "args": {{}}}}
+{{"tool": "git_diff", "args": {{"staged": false, "path": ""}}}}
+{{"tool": "git_log", "args": {{"limit": 10}}}}
+{{"tool": "git_branch", "args": {{"name": "feature/login"}}}}
+{{"tool": "git_stage", "args": {{"paths": ["app.py"]}}}}
+{{"tool": "git_commit", "args": {{"message": "Add the feature", "stage_all": false}}}}
+{{"tool": "git_stash", "args": {{"action": "list"}}}}
+{{"tool": "git_push", "args": {{"remote": "origin", "branch": "", "set_upstream": false}}}}
+{{"tool": "git_pr", "args": {{"title": "Add feature", "body": "", "base": "", "draft": false}}}}
 {{"tool": "run_command", "args": {{"command": "python3 -m pytest -q", "timeout": 60}}}}
 {{"tool": "finish", "args": {{"summary": "what was built and how it was verified"}}}}
 
 Rules:
 1. Start by inspecting the workspace with list_files (and read_file for any existing code you will change). Do not assume files exist.
+1b. If the goal is genuinely ambiguous in a way that changes what you build (a required choice, an existing file with multiple possible targets, missing credentials/detail), call ask_user once with a short, specific question and optional choices. The user's answer comes back as an observation and you continue. Do not use ask_user for choices you can reasonably decide yourself, and never ask more than two questions in a row.
 2. Build the FULL goal with real, complete, runnable code — implement every feature, real logic, clean styling/UX, error handling, and a README. Never leave placeholders, stubs, TODOs, or "..." in code.
 3. Use write_file for new files or full rewrites; its content must be the COMPLETE file. Use edit_file for small targeted changes to existing files (old text must match exactly).
 4. You can run any safe project command inside the workspace (tests, linters, `python3`, `node`, `npm test`, etc.). You cannot use sudo or destructive system commands.
 5. After writing code, VERIFY it with run_command (syntax checks, tests, run/import checks, or a build). Read errors and fix them before finishing. For web projects, check that the JS has no syntax errors with `node --check` and the HTML/CSS/JS fit together.
+5b. When the workspace has a language server, use code_diagnostics, code_symbols, code_definition, code_references, code_hover, and code_rename for real editor-grade intelligence before and after edits (positions are 1-based line:character). If no language server is installed for the file type, the tool reports the install hint; fall back to compiler/interpreter checks and text search rather than retrying it.
+5c. If the workspace is a git repository, use git_status, git_diff, and git_log to inspect changes before committing. Stage and commit only work you intend to save, use a clear commit message, never commit secrets or generated junk, and only push or open a pull request when the goal asks for it. Git runs inside this workspace repo and all mutating git tools use this task's existing approval.
 6. Keep each file focused and reasonably sized; split big projects into multiple modules rather than one giant file.
 7. Work efficiently: write complete files rather than re-writing the same file repeatedly. You have at most {max_steps} model turns.
 8. Call finish ONLY when the goal is complete and checks pass. The finish summary must be honest: mention what works and how it was tested (and anything still broken, if unavoidable).
@@ -976,11 +1441,44 @@ class CoderSession:
                 job.cancel()
             raise AgentCancelled()
 
+    async def _ask_user(self, args: dict, control: "Control") -> tuple[str, str]:
+        """Pause the loop on a clarifying question and wait for the answer."""
+        from . import questions as _q
+        question = str(_arg(args, "question", "text", "prompt", "message",
+                            default="") or "").strip()
+        if not question:
+            raise ToolError("ask_user needs a non-empty 'question'.")
+        options = _arg(args, "options", "choices", default=None)
+        why = str(_arg(args, "why", "context", "reason", default="") or "").strip()
+        qpub, fut = _q.create_coder(question, options, why, task_id=self.task.id)
+        self.task.logs.append(f"[question] {question[:220]}")
+        await self.emit("question", f"Waiting for your answer: {question[:150]}")
+        if self.on_event:
+            try:
+                await self.on_event({"type": "question", "task": self.task.id, **qpub})
+            except Exception:
+                pass
+        while True:
+            if control.cancelled():
+                _q.cancel_coder(qpub["id"])
+                raise AgentCancelled()
+            if fut.done():
+                answer = fut.result()
+                break
+            await asyncio.sleep(0.15)
+        if answer is None:
+            return qpub["id"], ("The user did not answer (question cancelled). "
+                                "Continue with a sensible default or explain "
+                                "what you need.")
+        return qpub["id"], f"User answered: {str(answer).strip()}"
+
     async def run(self) -> str:
         base = Path(self.base).resolve()
         control = Control(self.tm, self.task)
         box = ToolBox(str(base), self.grant, control)
         self.box = box
+        from . import live as _live
+        _live.register(self.task.id, self)
         initial = _snapshot(base)
         starter_index = ""
         index_path = base / "index.html"
@@ -1081,6 +1579,18 @@ class CoderSession:
                         self._trim(history, budget)
                         break
 
+                    if tool == "ask_user":
+                        try:
+                            _qid, observation = await self._ask_user(args, control)
+                        except ToolError as exc:
+                            observation = f"error: {exc}"
+                        await self.emit("thinking", f"Step {step} · continuing with your answer")
+                        history.append(ChatMessage(
+                            "user", f"OBSERVATION from ask_user:\n{observation}"))
+                        self._trim(history, budget)
+                        await control.checkpoint()
+                        continue
+
                     await self.emit("tool", f"Step {step} · {describe_action(action)}")
                     result = await box.execute(action)
                     if tool == "write_files":
@@ -1120,19 +1630,25 @@ class CoderSession:
                     failed = True
 
         except AgentCancelled:
+            _live.unregister(self.task.id, self)
             self.task.status = "cancelled"
             self.task.ended = time.time()
             self.task.output = "Cancelled by the user."
             self.task.logs.append("[cancelled] stopped by user")
+            from . import questions as _q
+            _q.cancel_for_task(self.task.id)
             await self.emit("done", "Build cancelled.")
             return "cancelled"
         except Exception as exc:
+            _live.unregister(self.task.id, self)
             self.task.status = "failed"
             self.task.ended = time.time()
             self.task.output = f"Build failed: {type(exc).__name__}: {exc}"
             self.task.logs.append(f"[failed] {type(exc).__name__}: {exc}")
             await self.emit("done", f"Build failed: {exc}")
             return "failed"
+
+        _live.unregister(self.task.id, self)
 
         self.task.ended = time.time()
         if completed:

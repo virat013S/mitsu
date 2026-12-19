@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Mitsu</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='5.5' fill='none' stroke='%234c9aff' stroke-width='1.8'/></svg>"/>
-<link rel="stylesheet" href="/ui/styles.css?v=20261218a"/>
+<link rel="stylesheet" href="/ui/styles.css?v=20261219a"/>
 </head>
 <body class="booting">
 <div id="boot">
@@ -212,6 +212,19 @@
       </div>
 
       <section class="card">
+        <h4>Live task model</h4>
+        <p class="meta">Switch active coding and troubleshooting loops mid-task.</p>
+        <label for="lm-provider-btn">Provider</label>
+        <div class="dd"><button id="lm-provider-btn" class="dd-btn">…</button><div id="lm-provider-list" class="dd-list hidden"></div></div>
+        <select id="lm-provider" class="hidden"></select>
+        <label for="lm-model-btn">Model</label>
+        <div class="dd"><button id="lm-model-btn" class="dd-btn">…</button><div id="lm-model-list" class="dd-list hidden"></div></div>
+        <select id="lm-model" class="hidden"></select>
+        <button id="lm-switch" class="wide">Switch active work</button>
+        <div id="lm-out" class="meta"></div>
+      </section>
+
+      <section class="card">
         <h4>Tasks</h4>
         <div id="tasks" class="meta">none</div>
       </section>
@@ -232,6 +245,73 @@
           <textarea id="ftext" rows="8"></textarea>
           <div class="row2"><button id="fsave">Save</button><button id="fdel">Delete</button></div>
         </div>
+      </details>
+
+      <details class="card" id="ci-card">
+        <summary>Code intelligence</summary>
+        <input id="ci-root" placeholder="Workspace root (default: workspace)"/>
+        <input id="ci-file" placeholder="Source file, e.g. app.py"/>
+        <div class="row2">
+          <input id="ci-line" type="number" min="1" placeholder="Line" aria-label="Line (1-based)"/>
+          <input id="ci-char" type="number" min="1" placeholder="Col" aria-label="Column (1-based)"/>
+        </div>
+        <div class="row2">
+          <button id="ci-diag" type="button">Diagnostics</button>
+          <button id="ci-symbols" type="button">Symbols</button>
+        </div>
+        <div class="row2">
+          <button id="ci-def" type="button">Definition</button>
+          <button id="ci-refs" type="button">References</button>
+        </div>
+        <div class="row2">
+          <button id="ci-hover" type="button">Hover</button>
+          <button id="ci-complete" type="button">Completions</button>
+        </div>
+        <div class="row2">
+          <input id="ci-query" placeholder="Find symbol in workspace"/>
+          <button id="ci-find" type="button">Find</button>
+        </div>
+        <div class="row2">
+          <input id="ci-name" placeholder="New symbol name"/>
+          <button id="ci-rename" type="button">Rename</button>
+        </div>
+        <div id="ci-srv" class="meta">checking language servers…</div>
+        <pre id="ci-out" class="panelout hidden" tabindex="0"></pre>
+      </details>
+
+      <details class="card" id="git-card">
+        <summary>Git</summary>
+        <input id="git-cwd" placeholder="Repository folder (default: workspace)"/>
+        <div class="row2">
+          <button id="git-refresh" type="button">Status</button>
+          <button id="git-diff-btn" type="button">Diff</button>
+        </div>
+        <div id="git-status" class="meta">No repository checked yet.</div>
+        <label class="chk" title="Show only staged changes for Diff"><input type="checkbox" id="git-staged"/><span>Staged diff</span></label>
+        <input id="git-msg" placeholder="Commit message"/>
+        <div class="row2">
+          <button id="git-stage" type="button">Stage all</button>
+          <button id="git-commit" type="button">Commit</button>
+        </div>
+        <input id="git-branch-name" placeholder="New branch name (or push branch)"/>
+        <label class="chk" title="Set the upstream branch on first push"><input type="checkbox" id="git-upstream" checked/><span>Set upstream on push</span></label>
+        <div class="row2">
+          <button id="git-branch-btn" type="button">New branch</button>
+          <button id="git-push" type="button">Push</button>
+        </div>
+        <div class="row2">
+          <button id="git-log-btn" type="button">Log</button>
+          <button id="git-stash" type="button">Stash</button>
+        </div>
+        <div class="row2">
+          <button id="git-pop" type="button">Pop stash</button>
+          <button id="git-prs" type="button">PRs</button>
+        </div>
+        <input id="git-pr-title" placeholder="PR title (body below)"/>
+        <textarea id="git-pr-body" rows="2" placeholder="PR body"></textarea>
+        <button id="git-pr" type="button" class="wide">Create pull request</button>
+        <pre id="git-out" class="panelout hidden" tabindex="0"></pre>
+        <div id="git-note" class="meta"></div>
       </details>
 
       <section class="card">
@@ -358,6 +438,6 @@ find hee-hee_hanush in my disk</div>
 </div>
 
 <div id="pet" class="pet hidden"><span id="pface"></span><span id="pmsg"></span></div>
-<script src="/ui/app.js?v=20261218a"></script>
+<script src="/ui/app.js?v=20261219b"></script>
 </body>
 </html>

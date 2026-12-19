@@ -46,6 +46,7 @@ class AgentReply:
     memory_text: str | None = None
     provider: str = "mitsu"
     model: str = "agent"
+    question: dict | None = None
 
 
 async def _say(emit: Emit, activity: list[str], text: str) -> None:
@@ -3734,6 +3735,37 @@ def _pending_approval(item: dict) -> dict:
             "action": item["kind"], "level": item["level"]}
 
 
+async def answer_question(qid: str, text: str, profile: UserProfile) -> dict:
+    """Route a user's answer back to the coding or desk-work loop asking it."""
+    from ..agents import deskwork, questions
+    rec = questions.take(str(qid or ""))
+    if rec is None:
+        return {"ok": False, "kind": "missing",
+                "text": "That question expired or was already answered.",
+                "route": "agent: question expired",
+                "activity": "Question already closed"}
+    answer = str(text or "").strip()
+    kind = str(rec.get("kind") or "coder")
+    if kind == "coder":
+        questions.resolve(rec, answer or "(no answer given)")
+        return {"ok": True, "kind": "coder", "id": rec["id"],
+                "text": "Answer sent to the agent — it's continuing.",
+                "route": "agent: question answered",
+                "activity": "Answer received."}
+    if kind == "desk":
+        result = await deskwork.answer_question(rec.get("state") or {}, answer,
+                                                profile)
+        out = dict(result or {})
+        out["ok"] = bool(out.get("ok", True))
+        out["kind"] = "desk"
+        out["answered"] = rec["id"]
+        return out
+    return {"ok": False, "kind": kind,
+            "text": "I couldn't match that question to a running task.",
+            "route": "agent: question unknown",
+            "activity": "Question not resumed"}
+
+
 def _desk_pending(subject: str | None = None,
                   newest: bool = False) -> dict | None:
     _prune_pending()
@@ -3795,6 +3827,16 @@ def _desk_status_action(text: str, mem: MemoryStore) -> AgentReply | None:
     # or continues real work instead of being intercepted as status.
     if deskwork.plan_request(text, mem) is not None:
         return None
+    from ..agents import questions as _questions
+    pending_answers = [q for q in _questions.list_pending()
+                       if q.get("kind") == "desk"]
+    if pending_answers:
+        q = pending_answers[-1]
+        return AgentReply(
+            f"Not yet — I'm waiting for your answer to: {q['question']}",
+            "agent: status waiting answer",
+            ["Waiting for your answer to continue."],
+            question=q)
     _prune_pending()
     pending = sorted(_PENDING.values(),
                      key=lambda item: float(item.get("created", 0)),

@@ -1,7 +1,7 @@
 """One-click dependency installer: everything Mitsu needs, user-level.
 
-Pip packages, Piper voice engine + voices, Whisper model, openwakeword
-weights (bundled), Ollama models. The Ollama *binary* needs sudo and goes
+Pip packages, Piper voice engine + voices, Whisper model, local wake-word
+voiceprint templates, Ollama models. The Ollama *binary* needs sudo and goes
 through the permission flow (never from chat). Nothing here needs sudo
 except that one step.
 """
@@ -15,7 +15,6 @@ PIP_MAP = {  # check-import -> pip name
     "fastapi": "fastapi", "uvicorn": "uvicorn[standard]", "httpx": "httpx",
     "keyring": "keyring", "numpy": "numpy", "PIL": "Pillow",
     "webview": "pywebview", "faster_whisper": "faster-whisper",
-    "openwakeword": "openwakeword",
 }
 
 VOICE_FILES = {

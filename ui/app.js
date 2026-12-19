@@ -200,6 +200,122 @@ function addMsg(who, text, sub = '') {
   d.append(w, b); log.appendChild(d); log.scrollTop = log.scrollHeight;
   return d;
 }
+/* ---------- clarifying questions: pause a live loop and resume with the answer ---------- */
+const seenQuestions = new Set();
+function addQuestionCard(q) {
+  if (!q || !q.id || seenQuestions.has(q.id)) return null;
+  seenQuestions.add(q.id);
+  const card = document.createElement('div');
+  card.className = 'qcard';
+  card.dataset.qid = q.id;
+  const head = document.createElement('div');
+  head.className = 'qhead';
+  const who = document.createElement('span');
+  who.className = 'qwho';
+  who.textContent = 'Mitsu needs a detail';
+  const kind = document.createElement('span');
+  kind.className = 'qkind';
+  kind.textContent = (q.agent ? q.agent + ' · ' : '') + 'paused';
+  head.append(who, kind);
+  card.appendChild(head);
+  if (q.context) {
+    const c = document.createElement('div');
+    c.className = 'qcontext';
+    c.textContent = q.context;
+    card.appendChild(c);
+  }
+  const text = document.createElement('div');
+  text.className = 'qtext';
+  text.textContent = q.question || '';
+  card.appendChild(text);
+  const opts = Array.isArray(q.options) ? q.options.filter(Boolean) : [];
+  if (opts.length) {
+    const box = document.createElement('div');
+    box.className = 'qopts';
+    opts.forEach(o => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'qopt'; b.textContent = o;
+      b.onclick = () => answerQuestion(card, q.id, o);
+      box.appendChild(b);
+    });
+    card.appendChild(box);
+  }
+  const row = document.createElement('div');
+  row.className = 'qrow';
+  const inp = document.createElement('input');
+  inp.className = 'qinput'; inp.type = 'text';
+  inp.placeholder = opts.length ? 'Or type your own answer…' : 'Type your answer…';
+  inp.setAttribute('aria-label', "Answer Mitsu's question");
+  const send = document.createElement('button');
+  send.type = 'button'; send.className = 'qsend'; send.textContent = 'Send';
+  send.onclick = () => answerQuestion(card, q.id, inp.value);
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      answerQuestion(card, q.id, inp.value);
+    }
+  });
+  row.append(inp, send);
+  card.appendChild(row);
+  const status = document.createElement('div');
+  status.className = 'qstatus';
+  status.textContent = 'Your answer resumes the agent right where it paused — no approval is spent.';
+  card.appendChild(status);
+  log.appendChild(card);
+  log.scrollTop = log.scrollHeight;
+  if (!opts.length) setTimeout(() => { try { inp.focus(); } catch (e) {} }, 30);
+  return card;
+}
+function lockQuestion(card, statusText) {
+  card.dataset.answered = '1';
+  card.classList.add('answered');
+  card.querySelectorAll('button,input').forEach(el => { el.disabled = true; });
+  const qk = card.querySelector('.qkind');
+  if (qk) qk.textContent = 'answered';
+  const st = card.querySelector('.qstatus');
+  if (st && statusText) st.textContent = statusText;
+}
+function answerQuestion(card, qid, raw) {
+  if (!card || card.dataset.answered) return;
+  const text = String(raw || '').trim();
+  if (!text) {
+    const inp = card.querySelector('.qinput');
+    if (inp) inp.focus();
+    return;
+  }
+  card.dataset.answered = '1';
+  card.querySelectorAll('button,input').forEach(el => { el.disabled = true; });
+  const st = card.querySelector('.qstatus');
+  if (st) st.textContent = 'Answer sent — waiting for the agent to continue…';
+  addMsg('You', text);
+  if (ws && ws.readyState === 1) {
+    try {
+      ws.send(JSON.stringify({ type: 'question.answer', id: qid, text,
+                               speak: $('speak').checked }));
+      return;
+    } catch (e) {}
+  }
+  fetch('/api/questions/' + encodeURIComponent(qid) + '/answer', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, speak: $('speak').checked })
+  }).then(r => r.json()).then(r => {
+    lockQuestion(card, 'Answered. The agent is continuing.');
+    if (r.text) addMsg('MITSU', r.text, r.kind === 'desk' ? 'mitsu/agent' : '');
+    if (r.approval) askAgentApproval(r.approval);
+    if (r.question) addQuestionCard(r.question);
+  }).catch(e => {
+    card.dataset.answered = '';
+    card.classList.remove('answered');
+    card.querySelectorAll('button,input').forEach(el => { el.disabled = false; });
+    if (st) st.textContent = 'Could not send the answer: ' + (e.message || e) + ' — try again.';
+  });
+}
+async function refreshQuestions() {
+  try {
+    const list = await (await fetch('/api/questions')).json();
+    (Array.isArray(list) ? list : []).forEach(q => addQuestionCard(q));
+  } catch (e) {}
+}
 let bootResolve = null;
 let bootDone = false;
 function finishBoot() {
@@ -271,12 +387,16 @@ async function boot() {
     if (profile.speak_up !== false) setTimeout(() => speak(g), 1200);
   }
   connect(); loadAuto(); loadSkills(); refreshTasks(); loadMem(); loadWake(); refreshOllama();
+  refreshQuestions(); fillLiveModels();
+  loadCiServers(); refreshGit(true);
   refreshTerminals();
   // Open the mic on boot. The Start click already unlocked audio.
   // Opt out in Settings, or with Alt+A / /always.
   if (profile.always_listen !== false) setAlways(true);
   document.body.classList.toggle('paper', (profile.theme || 'void') === 'paper');
   $('froot').value = profile.workspace_dir || '';
+  $('git-cwd').value = profile.workspace_dir || '';
+  $('ci-root').value = profile.workspace_dir || '';
   try {
     const w = await (await fetch('/api/wake')).json();
     $('wake').checked = !!w.listening;
@@ -335,6 +455,7 @@ function ddFill(id, items) {
 document.addEventListener('click', () => document.querySelectorAll('.dd-list').forEach(l => l.classList.add('hidden')));
 ddBuild('provider'); ddBuild('model'); ddBuild('svoice'); ddBuild('key-prov');
 ddBuild('personality'); ddBuild('ob-personality');
+ddBuild('lm-provider'); ddBuild('lm-model');
 // The header pill says where the brain runs: this machine or a provider.
 // Ollama being installed does not make a Gemini turn "local"; the pill
 // follows the selected provider, not the machine.
@@ -416,6 +537,69 @@ async function refreshModels() {
     }));
   $('pmodel').textContent = p + ' / ' + ($('model').value || profile.default_model || '');
 }
+// Live task model: change the model of running coding/desk loops mid-task.
+async function fillLiveModels(preferProvider, preferModel) {
+  const usable = providers.filter(x => x.usable);
+  const pv = $('lm-provider').value;
+  const cur = preferProvider
+    || (usable.some(x => x.name === $('provider').value) ? $('provider').value
+      : (usable.some(x => x.name === pv) ? pv : ((usable[0] || {}).name || '')));
+  ddFill('lm-provider', usable.length
+    ? usable.map(p => ({ v: p.name, label: p.name }))
+    : [{ v: '', label: 'no usable provider' }]);
+  if (cur) $('lm-provider').value = cur;
+  ddPaint('lm-provider');
+  await loadLiveModelList(preferModel);
+}
+async function loadLiveModelList(preferred) {
+  const p = $('lm-provider').value;
+  if (!p) {
+    ddFill('lm-model', [{ v: '', label: '—' }]);
+    return;
+  }
+  let list = [];
+  try {
+    const r = await (await fetch('/api/models?provider=' + encodeURIComponent(p))).json();
+    if (Array.isArray(r)) list = r;
+  } catch (e) {}
+  if (!list.length) list = [{ id: profile.default_model || '', installed: true }];
+  ddFill('lm-model', list.map(m => {
+    const locked = (p === 'zen' || p === 'go') && m.free;
+    return { v: m.id, label: `${m.id}${m.free ? ' FREE' : ''}${locked ? '·OpenCode-app-only' : ''}${m.installed === false ? ' ○' : ''}` };
+  }));
+  const want = preferred || (p === $('provider').value ? $('model').value : '');
+  if (want && [...$('lm-model').options].some(o => o.value === want)) {
+    $('lm-model').value = want; ddPaint('lm-model');
+  }
+}
+$('lm-provider').addEventListener('change', () => loadLiveModelList());
+$('lm-switch').onclick = async () => {
+  const p = $('lm-provider').value, m = $('lm-model').value;
+  if (!p || !m) { $('lm-out').textContent = 'Pick a provider and model first.'; return; }
+  $('lm-switch').disabled = true;
+  $('lm-out').textContent = `Switching active work to ${p}/${m}…`;
+  try {
+    const r = await (await fetch('/api/model/switch', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: p, model: m, task: '' })
+    })).json();
+    if (r.ok) {
+      const kinds = (r.changed || []).map(c => {
+        let s = c.kind || 'agent';
+        if (c.task) s += ' ' + c.task;
+        if (c.pending) s += ' ' + c.pending;
+        return s;
+      });
+      $('lm-out').textContent = `Now ${p}/${m} · switched ${kinds.join(', ')}`;
+      refreshTasks();
+    } else {
+      $('lm-out').textContent = r.error || r.detail || 'Nothing is running with a model right now.';
+    }
+  } catch (e) {
+    $('lm-out').textContent = 'Switch failed: ' + (e.message || e);
+  }
+  $('lm-switch').disabled = false;
+};
 // Mitsu voice picker — speaks a preview in the new voice
 $('svoice').onchange = async () => {
   profile.server_voice = $('svoice').value;
@@ -556,6 +740,7 @@ function connect() {
   ws.onopen = () => {
     wsAlive = true;
     if (act.textContent.startsWith('Disconnected')) act.textContent = 'Idle';
+    refreshQuestions();
     if (resumePending) {
       resumePending = false;
       try { ws.send(JSON.stringify({ type: 'chat.resume' })); } catch (e) {}
@@ -598,8 +783,24 @@ function connect() {
         }
         if (m.image) addImg('MITSU ▣', m.image);
         if (m.approval) askAgentApproval(m.approval);
+        if (m.question) addQuestionCard(m.question);
         meta.textContent = `model ${m.model} · ${m.route || ''}`;
         lastMitsu = m.text || '';
+      }
+    }
+    if (m.type === 'question') addQuestionCard(m);
+    if (m.type === 'question.answered') {
+      const label = m.kind === 'missing' || m.kind === 'error'
+        ? 'Question expired or already closed.'
+        : (m.text ? `Answered: ${m.text}` : 'Answered.');
+      document.querySelectorAll('.qcard').forEach(card => {
+        if (card.dataset.qid === m.id) lockQuestion(card, label);
+      });
+    }
+    if (m.type === 'model.switched' && m.ok) {
+      const liveOut = $('lm-out');
+      if (liveOut) {
+        liveOut.textContent = `Now ${m.provider}/${m.model} · ${(m.changed || []).length} active loop(s) switched.`;
       }
     }
     if (m.type === 'speak') {
@@ -1281,12 +1482,19 @@ $('fdel').onclick = async () => {
 // wake word toggle + event
 $('wake').onchange = async () => {
   try {
-    const r = await (await fetch('/api/wake', {
+    const res = await fetch('/api/wake', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ enabled: $('wake').checked })
-    })).json();
+    });
+    const r = await res.json();
+    if (!res.ok) {
+      $('wake').checked = false;
+      act.textContent = 'Wake word off.';
+      addMsg('MITSU', 'Wake word: ' + (r.detail || 'unavailable'));
+      return;
+    }
     act.textContent = r.listening ? 'Wake word on. Say "Mitsu".' : 'Wake word off.';
-    if (!r.listening && $('wake').checked) { $('wake').checked = false; addMsg('MITSU', 'Wake word unavailable: mic or engine missing.'); }
+    if (!r.listening && $('wake').checked) { $('wake').checked = false; addMsg('MITSU', 'Wake word unavailable: mic missing.'); }
   } catch (e) {
     $('wake').checked = false;
     addMsg('MITSU', 'Wake word failed: ' + (e.message || e));
@@ -1397,6 +1605,8 @@ $('c-save').onclick = async () => {
   profile.always_listen = $('c-always').checked;
   document.body.classList.toggle('paper', profile.theme === 'paper');
   $('froot').value = profile.workspace_dir || '';
+  $('git-cwd').value = profile.workspace_dir || '';
+  $('ci-root').value = profile.workspace_dir || '';
   await fetch('/api/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(profile) });
   $('cfg').classList.add('hidden');
 };
@@ -1956,5 +2166,294 @@ $('termin').addEventListener('keydown', e => {
   }
 });
 $('termin').addEventListener('input', () => { termHistIdx = termHistory.length; });
+
+
+/* ---------- code intelligence (language servers) ---------- */
+let ciServers = [];
+function ciErrText(data, status) {
+  const d = data && data.detail;
+  if (typeof d === 'string') return d;
+  if (d) return JSON.stringify(d);
+  return 'HTTP ' + status;
+}
+async function loadCiServers() {
+  const box = $('ci-srv'); if (!box) return;
+  try {
+    const r = await fetch('/api/codeintel/servers');
+    const d = await r.json();
+    ciServers = d.servers || [];
+    const avail = ciServers.filter(s => s.available);
+    if (!avail.length) {
+      box.textContent = 'No language servers installed yet — results will include the install hint for each language.';
+      return;
+    }
+    box.textContent = 'Language servers: ' + avail.map(s => {
+      const cmd = (s.command || '').split(/\s+/)[0].split('/').pop();
+      return s.label + ' (' + cmd + ')';
+    }).join(' · ');
+  } catch (e) {
+    box.textContent = 'Could not check language servers: ' + (e.message || e);
+  }
+}
+function ciBaseBody() {
+  const file = $('ci-file').value.trim();
+  if (!file) throw new Error('Enter a source file path first.');
+  return { path: file, root: $('ci-root').value.trim() };
+}
+function ciPosBody() {
+  const line = parseInt($('ci-line').value, 10);
+  const ch = parseInt($('ci-char').value, 10);
+  if (!Number.isFinite(line) || line < 1 || !Number.isFinite(ch) || ch < 1) {
+    throw new Error('Enter 1-based line and column numbers.');
+  }
+  return { line, character: ch };
+}
+function ciLocText(loc) {
+  const r = (loc && loc.range) || {};
+  const st = r.start || {};
+  const where = (loc && (loc.relative || loc.path || loc.uri)) || '?';
+  return where + (st.line ? ':' + st.line + ':' + st.character : '');
+}
+function formatCi(kind, d) {
+  if (kind === 'diagnostics') {
+    const items = d.diagnostics || [];
+    const where = d.relative || d.path || '';
+    let head = where + ' · ' + d.server + ' · ' + (d.errors || 0) + ' error(s), ' +
+      (d.warnings || 0) + ' warning(s), ' + (d.count || 0) + ' total';
+    if (!d.received) head += '\n(no diagnostics published before the wait ended)';
+    const rows = items.map(x => {
+      const st = ((x.range || {}).start) || {};
+      const tag = x.source ? ' [' + x.source + (x.code ? ' ' + x.code : '') + ']' : '';
+      return where + ':' + (st.line || '?') + ':' + (st.character || '?') + ': ' +
+        x.severity_name + ': ' + x.message + tag;
+    });
+    return head + (rows.length ? '\n' + rows.join('\n') : '\nNo diagnostics reported.');
+  }
+  if (kind === 'symbols') {
+    const syms = d.symbols || [];
+    if (!syms.length) return d.server + ': no symbols' + (d.error ? ' — ' + d.error : '.');
+    const scope = d.query ? ' matching "' + d.query + '"' : '';
+    const rows = syms.slice(0, 150).map(s => {
+      const st = ((s.range || {}).start) || {};
+      const where = (s.relative || d.relative || d.path || '');
+      const pos = st.line ? where + ':' + st.line : where;
+      return '  ' + pos + ': ' + s.kind_name + ' ' + s.name +
+        (s.container ? ' in ' + s.container : '') +
+        (s.detail ? ' — ' + String(s.detail).slice(0, 100) : '');
+    });
+    return d.server + ' · ' + syms.length + ' symbol(s)' + scope + '\n' + rows.join('\n');
+  }
+  if (kind === 'definition' || kind === 'references') {
+    const locs = d.locations || [];
+    return d.server + ' · ' + locs.length + ' location(s)\n' +
+      (locs.length ? locs.map(l => '  ' + ciLocText(l)).join('\n') : '  (none)');
+  }
+  if (kind === 'hover') return d.server + ' · ' + (d.relative || d.path) + '\n' + (d.text || '(no hover information)');
+  if (kind === 'completion') {
+    const items = d.items || [];
+    return d.server + ' · ' + items.length + ' completion(s)\n' +
+      (items.length ? items.map(i => '  ' + i.label + (i.kind ? ' [' + i.kind + ']' : '') +
+        (i.detail ? ' — ' + i.detail : '')).join('\n') : '  (none)');
+  }
+  if (kind === 'rename') {
+    const app = d.applied || [];
+    const head = 'Renamed to ' + d.new_name + ' using ' + d.server + ': ' +
+      (d.edits || 0) + ' edit(s) in ' + (d.files || 0) + ' file(s)';
+    return head + (app.length ? '\n' + app.map(x => '  ' + x.relative + ' (' + x.edits + ')').join('\n') : '');
+  }
+  return JSON.stringify(d);
+}
+async function ciCall(kind, extra, button) {
+  const out = $('ci-out');
+  out.classList.remove('hidden');
+  let body;
+  try { body = Object.assign(ciBaseBody(), extra || {}); }
+  catch (e) { out.textContent = e.message; return null; }
+  if (button) button.disabled = true;
+  out.textContent = 'Querying language server…';
+  try {
+    const r = await fetch('/api/codeintel/' + kind, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(ciErrText(d, r.status));
+    out.textContent = formatCi(kind, d);
+    return d;
+  } catch (e) {
+    out.textContent = kind + ' failed: ' + (e.message || e);
+    return null;
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+$('ci-diag').onclick = e => ciCall('diagnostics', {}, e.currentTarget);
+$('ci-symbols').onclick = e => ciCall('symbols', {}, e.currentTarget);
+$('ci-def').onclick = e => {
+  let pos; try { pos = ciPosBody(); } catch (err) { $('ci-out').classList.remove('hidden'); $('ci-out').textContent = err.message; return; }
+  ciCall('definition', pos, e.currentTarget);
+};
+$('ci-refs').onclick = e => {
+  let pos; try { pos = ciPosBody(); } catch (err) { $('ci-out').classList.remove('hidden'); $('ci-out').textContent = err.message; return; }
+  ciCall('references', pos, e.currentTarget);
+};
+$('ci-hover').onclick = e => {
+  let pos; try { pos = ciPosBody(); } catch (err) { $('ci-out').classList.remove('hidden'); $('ci-out').textContent = err.message; return; }
+  ciCall('hover', pos, e.currentTarget);
+};
+$('ci-complete').onclick = e => {
+  let pos; try { pos = ciPosBody(); } catch (err) { $('ci-out').classList.remove('hidden'); $('ci-out').textContent = err.message; return; }
+  ciCall('completion', pos, e.currentTarget);
+};
+$('ci-find').onclick = e => ciCall('symbols', {
+  query: $('ci-query').value.trim(), scope: 'workspace'
+}, e.currentTarget);
+$('ci-rename').onclick = async e => {
+  const btn = e.currentTarget, out = $('ci-out');
+  out.classList.remove('hidden');
+  let base, pos;
+  try { base = ciBaseBody(); pos = ciPosBody(); }
+  catch (err) { out.textContent = err.message; return; }
+  const newName = $('ci-name').value.trim();
+  if (!newName) { out.textContent = 'Enter a new symbol name.'; return; }
+  const label = 'rename symbol in ' + base.path + ' to "' + newName + '"';
+  const token = await requestApproval(label);
+  if (!token) { out.textContent = 'Rename cancelled.'; return; }
+  await ciCall('rename', Object.assign({}, base, pos, { new_name: newName, token }), btn);
+};
+
+/* ---------- deep git workflows (approval-gated mutations) ---------- */
+let gitLast = null;
+function gitCwd() {
+  return $('git-cwd').value.trim() || profile.workspace_dir || '~';
+}
+function formatGitStatus(d) {
+  const lines = [];
+  const br = d.branch || '(detached HEAD)';
+  let head = 'branch ' + br;
+  if (d.upstream) head += ' → ' + d.upstream + ' (+' + (d.ahead || 0) + '/-' + (d.behind || 0) + ')';
+  lines.push(head);
+  if (d.head) lines.push('last: ' + d.head.short + ' ' + d.head.subject + ' — ' + d.head.author);
+  if (d.clean) lines.push('working tree clean');
+  [['staged', 'staged'], ['unstaged', 'unstaged'], ['conflicted', 'conflicted']].forEach(pair => {
+    const arr = d[pair[0]] || [];
+    if (!arr.length) return;
+    lines.push(pair[1] + ' (' + arr.length + '):');
+    arr.slice(0, 25).forEach(x => lines.push('  ' + x.status + ' ' + x.path + (x.orig_path ? ' (from ' + x.orig_path + ')' : '')));
+    if (arr.length > 25) lines.push('  … ' + (arr.length - 25) + ' more');
+  });
+  const unt = d.untracked || [];
+  if (unt.length) {
+    lines.push('untracked (' + unt.length + '):');
+    unt.slice(0, 25).forEach(p => lines.push('  ? ' + p));
+    if (unt.length > 25) lines.push('  … ' + (unt.length - 25) + ' more');
+  }
+  if ((d.stashes || []).length) lines.push('stashes: ' + d.stashes.length);
+  return lines.join('\n');
+}
+function showGitOut(text) {
+  const out = $('git-out');
+  out.classList.remove('hidden');
+  out.textContent = text || '';
+}
+async function refreshGit(quiet) {
+  const box = $('git-status');
+  try {
+    const r = await fetch('/api/git/status?cwd=' + encodeURIComponent(gitCwd()));
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(ciErrText(d, r.status));
+    gitLast = d;
+    box.textContent = formatGitStatus(d);
+    if (!quiet) $('git-note').textContent = '';
+  } catch (e) {
+    if (quiet) { box.textContent = 'No git repository loaded. Set a folder and press Status.'; return; }
+    box.textContent = 'Git: ' + (e.message || e);
+  }
+}
+async function gitRead(path, params, button, format) {
+  if (button) button.disabled = true;
+  const q = new URLSearchParams(Object.assign({ cwd: gitCwd() }, params || {}));
+  try {
+    const r = await fetch('/api/git/' + path + '?' + q.toString());
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(ciErrText(d, r.status));
+    showGitOut(format(d));
+  } catch (e) {
+    showGitOut(path + ' failed: ' + (e.message || e));
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+async function gitMutation(label, path, payload, button) {
+  const cwd = gitCwd();
+  const token = await requestApproval(label + ' in ' + cwd);
+  if (!token) { $('git-note').textContent = 'Cancelled.'; return null; }
+  if (button) button.disabled = true;
+  try {
+    const r = await fetch('/api/git/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ cwd }, payload || {}, { token }))
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(ciErrText(d, r.status));
+    $('git-note').textContent = d.message || 'Done.';
+    if (d.status) {
+      gitLast = d.status;
+      $('git-status').textContent = formatGitStatus(d.status);
+    }
+    if (d.output) showGitOut(d.output.slice(-4000));
+    else if (d.url) showGitOut(d.url);
+    return d;
+  } catch (e) {
+    $('git-note').textContent = label + ' failed: ' + (e.message || e);
+    return null;
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+$('git-refresh').onclick = async e => {
+  e.currentTarget.disabled = true;
+  await refreshGit(false);
+  e.currentTarget.disabled = false;
+};
+$('git-diff-btn').onclick = e => gitRead('diff', { staged: $('git-staged').checked ? 'true' : 'false' },
+  e.currentTarget, d => d.empty ? '(no diff)' : (d.text || '(no diff)'));
+$('git-log-btn').onclick = e => gitRead('log', { limit: '15' }, e.currentTarget,
+  d => (d.commits || []).length
+    ? d.commits.map(c => c.short + ' ' + c.date.slice(0, 10) + ' ' + c.author + ': ' + c.subject + (c.refs ? ' (' + c.refs + ')' : '')).join('\n')
+    : 'No commits yet.');
+$('git-stage').onclick = e => gitMutation('stage all changes', 'stage', { all: true }, e.currentTarget);
+$('git-commit').onclick = e => {
+  const msg = $('git-msg').value.trim();
+  if (!msg) { $('git-note').textContent = 'Type a commit message first.'; return; }
+  gitMutation('commit: ' + msg.split('\n')[0].slice(0, 80), 'commit', { message: msg }, e.currentTarget)
+    .then(d => { if (d) $('git-msg').value = ''; });
+};
+$('git-branch-btn').onclick = e => {
+  const name = $('git-branch-name').value.trim();
+  if (!name) { $('git-note').textContent = 'Type a branch name first.'; return; }
+  gitMutation('create branch ' + name, 'branch', { name, checkout: true }, e.currentTarget)
+    .then(d => { if (d) $('git-branch-name').value = ''; });
+};
+$('git-push').onclick = e => gitMutation('push to remote', 'push', {
+  remote: 'origin',
+  branch: $('git-branch-name').value.trim(),
+  set_upstream: $('git-upstream').checked
+}, e.currentTarget);
+$('git-stash').onclick = e => gitMutation('stash local changes', 'stash', { action: 'push' }, e.currentTarget);
+$('git-pop').onclick = e => gitMutation('pop latest stash', 'stash', { action: 'pop', index: 0 }, e.currentTarget);
+$('git-prs').onclick = e => gitRead('prs', { state: 'open', limit: '10' }, e.currentTarget,
+  d => (d.prs || []).length
+    ? d.prs.map(p => '#' + p.number + ' [' + p.state + '] ' + p.title + ' (' + p.head + ' → ' + p.base + ') ' + p.url).join('\n')
+    : 'No open pull requests.');
+$('git-pr').onclick = e => {
+  const title = $('git-pr-title').value.trim();
+  if (!title) { $('git-note').textContent = 'Type a PR title first.'; return; }
+  gitMutation('open pull request: ' + title.slice(0, 80), 'pr', {
+    title, body: $('git-pr-body').value
+  }, e.currentTarget).then(d => {
+    if (d) { $('git-pr-title').value = ''; $('git-pr-body').value = ''; }
+  });
+};
 
 boot();

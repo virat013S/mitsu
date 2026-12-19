@@ -2,7 +2,7 @@
 
 No pretrained 'mitsu' weights exist anywhere, so Mitsu learns YOUR voice:
 say 'mitsu' 3 times → MFCC templates stored locally → rolling DTW match.
-Runs alongside the 'hey jarvis' engine; either can wake. All offline.
+It is the only wake word (no other assistant's name is bundled). All offline.
 """
 from __future__ import annotations
 

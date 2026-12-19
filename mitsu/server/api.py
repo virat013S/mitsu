@@ -13,6 +13,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ..brain import agent as agent_layer
+from ..agents import live as live_runs
+from ..agents import questions as question_registry
 from ..brain.chat import reply, reply_stream
 from ..core.paths import APP_HOST, APP_PORT
 from ..brain.memory.store import MemoryStore
@@ -274,6 +276,62 @@ async def resume_task(tid: str):
     return {"ok": True}
 
 
+class ModelSwitchIn(BaseModel):
+    provider: str
+    model: str
+    task: str = ""
+
+
+@app.post("/api/tasks/{tid}/model")
+async def switch_task_model(tid: str, body: ModelSwitchIn):
+    """Switch the live model for one active coding task (or desk scope)."""
+    res = live_runs.switch_model(tid or body.task, body.provider, body.model,
+                                 _profile)
+    await broadcast({"type": "model.switched", **res})
+    return res
+
+
+@app.post("/api/model/switch")
+async def switch_model(body: ModelSwitchIn):
+    res = live_runs.switch_model(body.task or None, body.provider, body.model,
+                                 _profile)
+    await broadcast({"type": "model.switched", **res})
+    return res
+
+
+@app.get("/api/agents/live")
+async def live_agents():
+    return {"sessions": live_runs.active_sessions(),
+            "questions": question_registry.list_pending()}
+
+
+@app.get("/api/questions")
+async def list_questions():
+    return question_registry.list_pending()
+
+
+class QuestionAnswerIn(BaseModel):
+    text: str = ""
+    speak: bool = True
+
+
+@app.post("/api/questions/{qid}/answer")
+async def answer_question_route(qid: str, body: QuestionAnswerIn):
+    result = await agent_layer.answer_question(qid, body.text, _profile)
+    await broadcast({"type": "question.answered", "id": qid,
+                     "text": body.text, "kind": result.get("kind", "")})
+    if result.get("kind") == "desk" and result.get("text"):
+        frame = {"type": "message", "text": result.get("text", ""),
+                 "provider": "mitsu", "model": "agent",
+                 "route": result.get("route", "agent: desk work")}
+        if result.get("approval"):
+            frame["approval"] = result["approval"]
+        if result.get("question"):
+            frame["question"] = result["question"]
+        await broadcast(frame)
+    return result
+
+
 @app.post("/api/stt/cancel")
 async def stt_cancel():
     """Stop an in-flight capture (TTS started — don't record our own voice)."""
@@ -425,6 +483,8 @@ async def chat(c: ChatIn):
         out["approval"] = r.approval
     if r.image:
         out["image"] = r.image
+    if r.question:
+        out["question"] = r.question
     if c.speak:
         out["speak"] = BrowserTTS().directive(
             r.text, VoiceSpec(_profile.voice, _profile.language, _profile.speech_rate)).get("text")
@@ -500,6 +560,9 @@ async def ws_chat(ws: WebSocket):
                 if isinstance(next_approval, dict) and next_approval.get("id"):
                     out["approval"] = next_approval
                     approval_speak[str(next_approval["id"])] = speak_pref
+                next_question = result.get("question")
+                if isinstance(next_question, dict) and next_question.get("id"):
+                    out["question"] = next_question
                 await ws.send_text(json.dumps(out))
                 if speak_pref and out["text"]:
                     await ws.send_text(json.dumps({"type": "speak",
@@ -507,6 +570,62 @@ async def ws_chat(ws: WebSocket):
                                                    "voice": _profile.voice,
                                                    "rate": _profile.speech_rate,
                                                    "lang": _profile.language}))
+                await ws.send_text(json.dumps({"type": "idle"}))
+                continue
+            if msg.get("type") == "question.answer":
+                qid = str(msg.get("id", ""))
+                answer = str(msg.get("text", ""))
+                try:
+                    result = await agent_layer.answer_question(qid, answer, _profile)
+                except Exception as e:
+                    result = {"ok": False, "kind": "error",
+                              "text": f"The answer didn't reach the agent: {e}",
+                              "route": "agent: question failed"}
+                await broadcast({"type": "question.answered", "id": qid,
+                                 "text": answer,
+                                 "kind": result.get("kind", "")})
+                kind = result.get("kind", "")
+                if kind == "desk":
+                    out = {"type": "message", "text": result.get("text", ""),
+                           "provider": "mitsu", "model": "agent",
+                           "route": result.get("route", "agent: desk work")}
+                    if result.get("image"):
+                        out["image"] = result["image"]
+                    next_approval = result.get("approval")
+                    if isinstance(next_approval, dict) and next_approval.get("id"):
+                        out["approval"] = next_approval
+                        approval_speak[str(next_approval["id"])] = msg.get("speak", True)
+                    next_question = result.get("question")
+                    if isinstance(next_question, dict) and next_question.get("id"):
+                        out["question"] = next_question
+                    await ws.send_text(json.dumps(out))
+                    if msg.get("speak", True) and out["text"]:
+                        await ws.send_text(json.dumps({
+                            "type": "speak", "text": out["text"],
+                            "voice": _profile.voice,
+                            "rate": _profile.speech_rate,
+                            "lang": _profile.language}))
+                elif kind == "coder":
+                    await ws.send_text(json.dumps({
+                        "type": "activity",
+                        "text": "Answer delivered — the agent is continuing…"}))
+                else:
+                    await ws.send_text(json.dumps({
+                        "type": "message",
+                        "text": result.get("text", "That question is no longer active."),
+                        "provider": "mitsu", "model": "agent",
+                        "route": result.get("route", "agent")}))
+                await ws.send_text(json.dumps({"type": "idle"}))
+                continue
+            if msg.get("type") == "model.switch":
+                res = live_runs.switch_model(
+                    msg.get("task"), msg.get("provider", ""),
+                    msg.get("model", ""), _profile)
+                await broadcast({"type": "model.switched", **res})
+                await ws.send_text(json.dumps({
+                    "type": "message", "text": live_runs.summary(res),
+                    "provider": "mitsu", "model": "agent",
+                    "route": "agent: model switch"}))
                 await ws.send_text(json.dumps({"type": "idle"}))
                 continue
             if msg.get("type") == "chat.resume":
@@ -930,6 +1049,90 @@ async def ws_terminal(ws: WebSocket, sid: str):
             pass
 
 
+# ---------------------------------------------------------------------------
+# Code intelligence + deep git workflows (workspace-confined)
+# ---------------------------------------------------------------------------
+
+def _allowed_roots() -> list[Path]:
+    """Folders the local UI/API may inspect or mutate: HOME + workspace."""
+    roots: list[Path] = []
+    candidates = [Path.home()]
+    if (_profile.workspace_dir or "").strip():
+        candidates.append(Path(_profile.workspace_dir).expanduser())
+    for cand in candidates:
+        try:
+            resolved = cand.expanduser().resolve()
+        except OSError:
+            continue
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
+def _inside_any(path: Path, roots: list[Path]) -> bool:
+    return any(path == root or root in path.parents for root in roots)
+
+
+def _ci_http_error(exc: Exception) -> HTTPException:
+    from .. import codeintel
+    if isinstance(exc, codeintel.ServerUnavailable):
+        return HTTPException(status_code=422, detail=str(exc))
+    if isinstance(exc, PermissionError):
+        return HTTPException(status_code=403, detail=str(exc))
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+def _ci_paths(path: str, root: str = "") -> tuple[str, str | None]:
+    raw = str(path or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="A source file path is required.")
+    roots = _allowed_roots()
+    default_base = (Path(_profile.workspace_dir).expanduser()
+                    if (_profile.workspace_dir or "").strip() else Path.home())
+    root_dir: Path | None = None
+    if str(root or "").strip():
+        try:
+            root_dir = Path(root).expanduser().resolve()
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid root: {exc}")
+        if not _inside_any(root_dir, roots):
+            raise HTTPException(status_code=403,
+                                detail=f"Workspace root is outside the allowed folders: {root_dir}")
+        if not root_dir.is_dir():
+            raise HTTPException(status_code=400,
+                                detail=f"Workspace root is not a folder: {root_dir}")
+        base = root_dir
+    else:
+        base = default_base
+    cand = Path(raw).expanduser()
+    if not cand.is_absolute():
+        cand = base / cand
+    try:
+        file_path = cand.resolve()
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid file path: {exc}")
+    if not _inside_any(file_path, roots):
+        raise HTTPException(status_code=403,
+                            detail=f"File is outside the allowed folders: {file_path}")
+    if root_dir is not None and file_path != root_dir and root_dir not in file_path.parents:
+        raise HTTPException(status_code=403,
+                            detail=f"File is outside the requested workspace root: {file_path}")
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
+    if not file_path.is_file():
+        raise HTTPException(status_code=400, detail=f"Not a source file: {file_path}")
+    return str(file_path), (str(root_dir) if root_dir else None)
+
+
+async def _git_endpoint(coro):
+    try:
+        return await coro
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except git_tools.GitError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 class GitIn(BaseModel):
     args: list[str] = []
     cwd: str = "."
@@ -938,7 +1141,293 @@ class GitIn(BaseModel):
 
 @app.post("/api/git")
 async def git_op(g: GitIn):
-    return await git_tools.run_git(g.args, cwd=g.cwd, granted_token=g.token)
+    """Legacy read-only git dispatcher (status/diff/log/branch)."""
+    return await _git_endpoint(git_tools.run_git(
+        g.args, cwd=g.cwd, granted_token=g.token, allowed_roots=_allowed_roots()))
+
+
+@app.get("/api/codeintel/servers")
+async def codeintel_servers():
+    from .. import codeintel
+    return {"ok": True, "servers": codeintel.detect_servers(),
+            "roots": [str(r) for r in _allowed_roots()]}
+
+
+class CiFileIn(BaseModel):
+    path: str
+    root: str = ""
+
+
+class CiPosIn(CiFileIn):
+    line: int = 0
+    character: int = 0
+
+
+class CiSymbolsIn(CiFileIn):
+    query: str = ""
+    scope: str = ""
+
+
+class CiRenameIn(CiPosIn):
+    new_name: str = ""
+    token: str = ""
+
+
+@app.post("/api/codeintel/diagnostics")
+async def codeintel_diagnostics(a: CiFileIn):
+    from .. import codeintel
+    file, root = _ci_paths(a.path, a.root)
+    try:
+        return await codeintel.diagnostics(file, root)
+    except (codeintel.CodeIntelError, PermissionError) as exc:
+        raise _ci_http_error(exc)
+
+
+@app.post("/api/codeintel/definition")
+async def codeintel_definition(a: CiPosIn):
+    from .. import codeintel
+    file, root = _ci_paths(a.path, a.root)
+    try:
+        return await codeintel.definition(file, a.line, a.character, root)
+    except (codeintel.CodeIntelError, PermissionError) as exc:
+        raise _ci_http_error(exc)
+
+
+@app.post("/api/codeintel/references")
+async def codeintel_references(a: CiPosIn):
+    from .. import codeintel
+    file, root = _ci_paths(a.path, a.root)
+    try:
+        return await codeintel.references(file, a.line, a.character, root)
+    except (codeintel.CodeIntelError, PermissionError) as exc:
+        raise _ci_http_error(exc)
+
+
+@app.post("/api/codeintel/hover")
+async def codeintel_hover(a: CiPosIn):
+    from .. import codeintel
+    file, root = _ci_paths(a.path, a.root)
+    try:
+        return await codeintel.hover(file, a.line, a.character, root)
+    except (codeintel.CodeIntelError, PermissionError) as exc:
+        raise _ci_http_error(exc)
+
+
+@app.post("/api/codeintel/completion")
+async def codeintel_completion(a: CiPosIn):
+    from .. import codeintel
+    file, root = _ci_paths(a.path, a.root)
+    try:
+        return await codeintel.completion(file, a.line, a.character, root)
+    except (codeintel.CodeIntelError, PermissionError) as exc:
+        raise _ci_http_error(exc)
+
+
+@app.post("/api/codeintel/symbols")
+async def codeintel_symbols(a: CiSymbolsIn):
+    from .. import codeintel
+    file, root = _ci_paths(a.path, a.root)
+    scope = str(a.scope or "").strip().lower()
+    try:
+        if a.query.strip() or scope in ("workspace", "project", "all"):
+            return await codeintel.workspace_symbols(a.query, file, root)
+        return await codeintel.document_symbols(file, root)
+    except (codeintel.CodeIntelError, PermissionError) as exc:
+        raise _ci_http_error(exc)
+
+
+@app.post("/api/codeintel/rename")
+async def codeintel_rename(a: CiRenameIn):
+    from .. import codeintel
+    from ..codeintel import service as ci_service
+    file, root = _ci_paths(a.path, a.root)
+    new_name = str(a.new_name or "").strip()
+    if not new_name:
+        raise HTTPException(status_code=400, detail="new_name is required.")
+    if not a.token or not policy.is_granted(a.token):
+        policy.log("codeintel", f"rename to {new_name} (denied: no grant)",
+                   policy.CONFIRM, granted=False)
+        raise HTTPException(
+            status_code=403,
+            detail="Renaming code needs user approval (CONFIRM). Approve in Mitsu first.")
+    try:
+        try:
+            plan = await codeintel.rename(file, a.line, a.character, new_name, root)
+        except (codeintel.CodeIntelError, PermissionError) as exc:
+            raise _ci_http_error(exc)
+        roots = _allowed_roots()
+        apply_root = Path(root).resolve() if root else ci_service.detect_root(file).resolve()
+        if not _inside_any(apply_root, roots):
+            raise HTTPException(status_code=403,
+                                detail=f"Rename root is outside the allowed folders: {apply_root}")
+        try:
+            applied = codeintel.apply_workspace_edit(plan, apply_root)
+        except (codeintel.CodeIntelError, PermissionError) as exc:
+            raise _ci_http_error(exc)
+        policy.log("codeintel", f"rename to {new_name} in {apply_root}", policy.CONFIRM)
+        return {"ok": True, "server": plan["server"], "new_name": new_name,
+                "root": str(apply_root), "changes": plan["changes"],
+                "files": applied.get("files"), "edits": applied.get("edits"),
+                "applied": applied.get("applied")}
+    finally:
+        policy.revoke(a.token)
+
+
+# ---- deep git workflows ----
+
+@app.get("/api/git/status")
+async def git_status(cwd: str = "."):
+    return await _git_endpoint(git_tools.status(cwd, allowed_roots=_allowed_roots()))
+
+
+@app.get("/api/git/diff")
+async def git_diff(cwd: str = ".", staged: bool = False, ref: str = "",
+                   path: str = "", context: int = 3):
+    return await _git_endpoint(git_tools.diff(
+        cwd, staged=staged, ref=ref, path=path, context=context,
+        allowed_roots=_allowed_roots()))
+
+
+@app.get("/api/git/log")
+async def git_log(cwd: str = ".", limit: int = 20, path: str = "",
+                  ref: str = "HEAD"):
+    return await _git_endpoint(git_tools.log(
+        cwd, limit=limit, path=path, ref=ref, allowed_roots=_allowed_roots()))
+
+
+@app.get("/api/git/branches")
+async def git_branches(cwd: str = "."):
+    return await _git_endpoint(git_tools.branches(cwd, allowed_roots=_allowed_roots()))
+
+
+@app.get("/api/git/stashes")
+async def git_stashes(cwd: str = "."):
+    return await _git_endpoint(git_tools.stashes(cwd, allowed_roots=_allowed_roots()))
+
+
+@app.get("/api/git/prs")
+async def git_prs(cwd: str = ".", limit: int = 10, state: str = "open"):
+    return await _git_endpoint(git_tools.pr_list(
+        cwd, limit=limit, state=state, allowed_roots=_allowed_roots()))
+
+
+class GitStageIn(BaseModel):
+    cwd: str = "."
+    paths: list[str] = []
+    all: bool = False
+    token: str = ""
+
+
+@app.post("/api/git/stage")
+async def git_stage(a: GitStageIn):
+    try:
+        return await _git_endpoint(git_tools.stage(
+            a.cwd, paths=a.paths, all=a.all, token=a.token,
+            allowed_roots=_allowed_roots()))
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+
+
+class GitCommitIn(BaseModel):
+    cwd: str = "."
+    message: str = ""
+    stage_all: bool = False
+    amend: bool = False
+    token: str = ""
+
+
+@app.post("/api/git/commit")
+async def git_commit(a: GitCommitIn):
+    try:
+        return await _git_endpoint(git_tools.commit(
+            a.cwd, a.message, token=a.token, stage_all=a.stage_all,
+            amend=a.amend, allowed_roots=_allowed_roots()))
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+
+
+class GitBranchIn(BaseModel):
+    cwd: str = "."
+    name: str = ""
+    checkout: bool = True
+    start_point: str = ""
+    token: str = ""
+
+
+@app.post("/api/git/branch")
+async def git_branch(a: GitBranchIn):
+    try:
+        return await _git_endpoint(git_tools.branch_create(
+            a.cwd, a.name, checkout=a.checkout, start_point=a.start_point,
+            token=a.token, allowed_roots=_allowed_roots()))
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+
+
+class GitStashIn(BaseModel):
+    cwd: str = "."
+    action: str = "push"
+    message: str = ""
+    index: int = 0
+    include_untracked: bool = False
+    token: str = ""
+
+
+@app.post("/api/git/stash")
+async def git_stash(a: GitStashIn):
+    try:
+        return await _git_endpoint(git_tools.stash(
+            a.cwd, action=a.action, message=a.message, index=a.index,
+            include_untracked=a.include_untracked, token=a.token,
+            allowed_roots=_allowed_roots()))
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+
+
+class GitPushIn(BaseModel):
+    cwd: str = "."
+    remote: str = "origin"
+    branch: str = ""
+    set_upstream: bool = False
+    token: str = ""
+
+
+@app.post("/api/git/push")
+async def git_push(a: GitPushIn):
+    try:
+        return await _git_endpoint(git_tools.push(
+            a.cwd, remote=a.remote, branch=a.branch,
+            set_upstream=a.set_upstream, token=a.token,
+            allowed_roots=_allowed_roots()))
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+
+
+class GitPrIn(BaseModel):
+    cwd: str = "."
+    title: str = ""
+    body: str = ""
+    base: str = ""
+    head: str = ""
+    draft: bool = False
+    token: str = ""
+
+
+@app.post("/api/git/pr")
+async def git_pr(a: GitPrIn):
+    try:
+        return await _git_endpoint(git_tools.pr_create(
+            a.cwd, title=a.title, body=a.body, base_branch=a.base,
+            head=a.head, draft=a.draft, token=a.token,
+            allowed_roots=_allowed_roots()))
+    finally:
+        if a.token:
+            policy.revoke(a.token)
 
 
 class BuildIn(BaseModel):
