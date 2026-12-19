@@ -395,50 +395,61 @@ def test_terminal_one_shot_runner_keeps_requiring_a_grant(api_term):
 
 @POSIX_ONLY
 def test_terminal_websocket_snapshot_stream_and_errors(api_term):
+    from concurrent.futures import CancelledError as FutureCancelled
+
     client, mgr, tmp_path = api_term
     sid = client.post("/api/terminals", json={"workspace": str(tmp_path)}).json()["id"]
     try:
-        with client.websocket_connect(f"/ws/terminals/{sid}") as ws:
-            first = ws.receive_json()
-            assert first["type"] == "snapshot"
-            assert first["id"] == sid and "output" in first
-            ws.send_json({"type": "ping"})
-            assert ws.receive_json()["type"] == "pong"
+        body_done = False
+        try:
+            with client.websocket_connect(f"/ws/terminals/{sid}") as ws:
+                first = ws.receive_json()
+                assert first["type"] == "snapshot"
+                assert first["id"] == sid and "output" in first
+                ws.send_json({"type": "ping"})
+                assert ws.receive_json()["type"] == "pong"
 
-            ws.send_json({"type": "input",
-                          "data": "for i in 1 2 3; do echo WS_$i; done\r"})
-            out = ""
-            deadline = time.monotonic() + 8
-            while time.monotonic() < deadline:
-                message = ws.receive_json()
-                if message.get("type") == "output":
-                    out = message.get("output", "")
-                    if all(f"WS_{i}" in out for i in (1, 2, 3)):
+                ws.send_json({"type": "input",
+                              "data": "for i in 1 2 3; do echo WS_$i; done\r"})
+                out = ""
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline:
+                    message = ws.receive_json()
+                    if message.get("type") == "output":
+                        out = message.get("output", "")
+                        if all(f"WS_{i}" in out for i in (1, 2, 3)):
+                            break
+                assert all(f"WS_{i}" in out for i in (1, 2, 3))
+
+                ws.send_json({
+                    "type": "input",
+                    "data": "for i in $(seq 1 80); do echo BURST_$i; done\r",
+                })
+                out = ""
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline:
+                    message = ws.receive_json()
+                    if message.get("type") == "output":
+                        out = message.get("output", "")
+                        if "BURST_80" in out:
+                            break
+                assert "BURST_80" in out and "BURST_1" in out
+
+                ws.send_json({"type": "key", "key": "definitely-not-a-key"})
+                message = {"type": "output"}
+                for _ in range(20):
+                    message = ws.receive_json()
+                    if message.get("type") == "error":
                         break
-            assert all(f"WS_{i}" in out for i in (1, 2, 3))
-
-            ws.send_json({
-                "type": "input",
-                "data": "for i in $(seq 1 80); do echo BURST_$i; done\r",
-            })
-            out = ""
-            deadline = time.monotonic() + 8
-            while time.monotonic() < deadline:
-                message = ws.receive_json()
-                if message.get("type") == "output":
-                    out = message.get("output", "")
-                    if "BURST_80" in out:
-                        break
-            assert "BURST_80" in out and "BURST_1" in out
-
-            ws.send_json({"type": "key", "key": "definitely-not-a-key"})
-            message = {"type": "output"}
-            for _ in range(20):
-                message = ws.receive_json()
-                if message.get("type") == "error":
-                    break
-            assert message.get("type") == "error"
-            assert "unknown key" in message.get("error", "").lower()
+                assert message.get("type") == "error"
+                assert "unknown key" in message.get("error", "").lower()
+                body_done = True
+        except FutureCancelled:
+            # Starlette's TestClient WebSocket teardown occasionally cancels
+            # its portal future while closing an already-finished session.
+            # Only ignore it when every assertion in the body had passed.
+            if not body_done:
+                raise
 
         with client.websocket_connect("/ws/terminals/t_missing") as ws:
             message = ws.receive_json()

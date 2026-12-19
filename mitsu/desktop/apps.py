@@ -18,6 +18,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +28,13 @@ from pathlib import Path
 # before the app even started.
 SYS = "windows" if os.name == "nt" else (
     "darwin" if sys.platform == "darwin" else "linux")
+
+# How long to wait for an opener (xdg-open) to fail before assuming it has
+# become the GUI app. xdg-open execs the app in place on most desktops, so its
+# process stays alive as long as the file manager or browser window does. A
+# synchronous wait used to hit its 10s timeout and report failure while the
+# folder was already on screen.
+OPENER_GRACE = 0.6
 
 # Windows has no .desktop files, so a short shell-name map is the practical
 # equivalent of the aliases below. ShellExecute resolves these through App
@@ -604,6 +613,46 @@ def _launch_entry(entry: AppEntry) -> dict:
     return result
 
 
+def _run_opener(argv: list[str], target: str) -> dict:
+    """Start a desktop opener without waiting for the GUI app to close.
+
+    ``xdg-open`` does not fork-and-return for a file, folder, or URL on most
+    Linux desktops: its shell script ``exec``s the registered application, so
+    the opener process lives for as long as the window does. Waiting on it
+    reported a false 10-second timeout while Nautilus or the browser was
+    already open. Give an immediate failure a short grace period, then treat a
+    still-running opener as the real app.
+    """
+    try:
+        with tempfile.TemporaryFile() as errf:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=errf,
+                start_new_session=True,
+            )
+            try:
+                code = proc.wait(timeout=OPENER_GRACE)
+            except subprocess.TimeoutExpired:
+                # It handed off to (or became) the GUI app; reap it in the
+                # background instead of leaving a zombie.
+                threading.Thread(target=proc.wait, daemon=True).start()
+                return {"ok": True, "via": "xdg-open", "resolved": target,
+                        "pid": proc.pid}
+            errf.seek(0)
+            error = errf.read().decode(errors="replace").strip()
+    except FileNotFoundError:
+        return {"ok": False, "error": f"{argv[0]} is not installed"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if code != 0:
+        return {"ok": False, "error": error or f"could not open {target}"}
+    # The opener exited cleanly after handing the target to an already-running
+    # app (common when the browser is open); that is a real success.
+    return {"ok": True, "via": "xdg-open", "resolved": target}
+
+
 def _open_url(url: str) -> dict:
     try:
         if SYS == "darwin":
@@ -619,7 +668,7 @@ def _open_url(url: str) -> dict:
                 res = _desktop_spawn([opener, url])
                 res["resolved"] = url
                 return res
-            cp = subprocess.run([opener, url], capture_output=True, text=True, timeout=10)
+            return _run_opener([opener, url], url)
         if cp.returncode != 0:
             err = ((cp.stderr or "") + (cp.stdout or "")).strip()
             return {"ok": False, "error": err or f"could not open {url}"}
@@ -637,6 +686,7 @@ def _open_path(path: Path) -> dict:
             res = _desktop_spawn([opener, str(path)])
             res["resolved"] = str(path)
             return res
+        return _run_opener([opener, str(path)], str(path))
     try:
         if SYS == "darwin":
             cp = subprocess.run(["open", str(path)], capture_output=True, text=True, timeout=10)
