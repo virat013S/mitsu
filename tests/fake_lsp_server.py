@@ -1,5 +1,6 @@
 """A tiny real LSP server over stdio used by codeintel tests."""
 import json
+import os
 import sys
 
 
@@ -50,6 +51,7 @@ def publish(uri, text):
 
 def main():
     open_docs = {}
+    rename_calls = 0
     while True:
         msg = read_message()
         if msg is None:
@@ -131,6 +133,10 @@ def main():
                 {"label": "goodbye", "kind": 3, "detail": "def goodbye() -> str"},
             ]}})
         elif method == "textDocument/rename":
+            rename_calls += 1
+            if os.environ.get("FAKE_LSP_NULL_RENAME_ONCE") and rename_calls == 1:
+                send({"jsonrpc": "2.0", "id": rid, "result": None})
+                continue
             uri = (params.get("textDocument") or {}).get("uri")
             new_name = params.get("newName", "")
             send({"jsonrpc": "2.0", "id": rid, "result": {"changes": {uri: [

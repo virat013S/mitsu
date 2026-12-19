@@ -146,6 +146,23 @@ def test_rename_validation_and_escape_protection(tmp_path):
         codeintel.apply_workspace_edit(overlap, root)
 
 
+def test_rename_retries_a_transient_null_result(tmp_path, monkeypatch):
+    _use_fake(monkeypatch)
+    monkeypatch.setenv("FAKE_LSP_NULL_RENAME_ONCE", "1")
+    root = tmp_path / "proj"
+    root.mkdir()
+    f = root / "sample.py"
+    f.write_text(SAMPLE)
+
+    async def run():
+        ren = await codeintel.rename(f, 2, 5, "hello", root)
+        assert ren["files"] == 1 and ren["edits"] == 2
+        assert ren["attempts"] == 2
+        assert ren["changes"][0]["edits"][0]["newText"] == "hello"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("bad", ["", "   ", "a\nb", "x" * 201])
 def test_rename_rejects_bad_names(tmp_path, monkeypatch, bad):
     _use_fake(monkeypatch)

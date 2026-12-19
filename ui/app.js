@@ -386,17 +386,18 @@ async function boot() {
     addMsg('MITSU', g);
     if (profile.speak_up !== false) setTimeout(() => speak(g), 1200);
   }
-  connect(); loadAuto(); loadSkills(); refreshTasks(); loadMem(); loadWake(); refreshOllama();
-  refreshQuestions(); fillLiveModels();
-  loadCiServers(); refreshGit(true);
-  refreshTerminals();
-  // Open the mic on boot. The Start click already unlocked audio.
-  // Opt out in Settings, or with Alt+A / /always.
-  if (profile.always_listen !== false) setAlways(true);
   document.body.classList.toggle('paper', (profile.theme || 'void') === 'paper');
   $('froot').value = profile.workspace_dir || '';
   $('git-cwd').value = profile.workspace_dir || '';
   $('ci-root').value = profile.workspace_dir || '';
+  connect(); loadAuto(); loadSkills(); refreshTasks(); loadMem(); loadWake(); refreshOllama();
+  refreshQuestions(); fillLiveModels();
+  loadCiServers();
+  if ((profile.workspace_dir || '').trim()) refreshGit(true);
+  refreshTerminals();
+  // Open the mic on boot. The Start click already unlocked audio.
+  // Opt out in Settings, or with Alt+A / /always.
+  if (profile.always_listen !== false) setAlways(true);
   try {
     const w = await (await fetch('/api/wake')).json();
     $('wake').checked = !!w.listening;
@@ -2412,9 +2413,10 @@ async function gitMutation(label, path, payload, button) {
   }
 }
 $('git-refresh').onclick = async e => {
-  e.currentTarget.disabled = true;
+  const btn = e.currentTarget;
+  btn.disabled = true;
   await refreshGit(false);
-  e.currentTarget.disabled = false;
+  btn.disabled = false;
 };
 $('git-diff-btn').onclick = e => gitRead('diff', { staged: $('git-staged').checked ? 'true' : 'false' },
   e.currentTarget, d => d.empty ? '(no diff)' : (d.text || '(no diff)'));

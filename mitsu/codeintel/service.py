@@ -371,9 +371,25 @@ async def rename(path: str | Path, line: int, character: int, new_name: str,
     client, p, root_dir = await _client_for(path, root)
     await client.prepare(p)
     uri, extra = _pos_params(p, line, character)
-    raw = await client.request("textDocument/rename", {
-        "textDocument": {"uri": uri}, "position": extra["position"],
-        "newName": new_name}, timeout=timeout)
+    raw = None
+    attempts = 0
+    # A warm server that has just re-indexed after didChange can answer null
+    # once; retry briefly before telling the user the symbol isn't renameable.
+    for attempt in range(2):
+        attempts = attempt + 1
+        raw = await client.request("textDocument/rename", {
+            "textDocument": {"uri": uri}, "position": extra["position"],
+            "newName": new_name}, timeout=timeout)
+        if isinstance(raw, dict):
+            break
+        if attempt == 0:
+            await asyncio.sleep(0.35)
+            await client.prepare(p)
+    if raw is None:
+        raise CodeIntelError(
+            f"{client.spec.label} could not rename the symbol at "
+            f"{line}:{character} — the position may not be a renameable "
+            "symbol, or the server is still indexing. Try again.")
     changes: list[dict] = []
     if isinstance(raw, dict):
         raw_changes = raw.get("changes")
@@ -404,7 +420,8 @@ async def rename(path: str | Path, line: int, character: int, new_name: str,
         raise CodeIntelError("language server returned an unsupported rename edit")
     return {"ok": True, "server": client.spec.key, "path": str(p),
             "relative": _rel(str(p), root_dir), "new_name": new_name,
-            "changes": changes, "files": len(changes), "edits": total}
+            "changes": changes, "files": len(changes), "edits": total,
+            "attempts": attempts}
 
 
 def _offset_of(text: str, line: int, character: int) -> int:
