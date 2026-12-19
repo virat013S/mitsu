@@ -30,6 +30,13 @@ normal app you install and run, not a character.
   with the header button or `Alt+T`, create tabs, type commands, send Ctrl+C,
   clear output, and keep the GUI controls alongside it. Commands Mitsu itself
   sends to a terminal wait for your approval with a preview.
+- Diagnoses and fixes local computer problems on the real machine. When you
+  describe a broken device or say "look at it yourself" / "use the terminal
+  yourself", Mitsu runs actual approval-gated checks, reads their output, and
+  either asks the selected model for the next step or follows a built-in
+  diagnostic plan if the model is unavailable or refuses. It never answers a
+  local problem by claiming it is a cloud AI with no access, and never narrates
+  fake actions it did not run.
 - Has a real multi-step coding agent that reads, writes, runs, and verifies
   project code in a folder you choose. It can pause, resume, or cancel, and
   reports failed checks instead of calling a broken project done.
@@ -192,6 +199,9 @@ fix the greeting in app.py
   volume up/down/set/mute, play/pause/next/previous, brightness up/down/set,
   screen lock, battery, Wi-Fi and Bluetooth status. Turning Wi-Fi or Bluetooth
   on or off asks for approval first. A missing tool is reported by name.
+- **Local troubleshooting** handles broken hardware and system problems with
+  real commands instead of a generic checklist or a denial. See
+  [Local troubleshooting](#local-troubleshooting).
 - **Windows** can be focused or closed by app name. Closing is approval-gated,
   and closing the browser Mitsu opened closes only that browser window. On
   Linux it queries the real compositor — Hyprland (`hyprctl`) or niri — verifies
@@ -216,6 +226,55 @@ fix the greeting in app.py
 - If a small local model returns a placeholder such as `auto-ok`, Mitsu retries
   once with a direct instruction and otherwise says it did not get an answer.
   It does not show the placeholder as if it were a reply.
+
+```text
+solve my computer problem, my bluetooth doesn't work with my earphones
+fix my wifi
+why is my microphone not working?
+check my disk space
+you can look that by yourself
+you have access to the terminal, do it by yourself
+done?
+```
+
+- **Real checks, one approval at a time.** Mitsu identifies the topic
+  (Bluetooth, Wi-Fi, audio, camera, printer, display, disk, performance,
+  input devices, packages, USB, or general system health) and queues a safe,
+  read-only diagnostic command such as `rfkill list bluetooth` or
+  `systemctl status bluetooth` as an approval card. Nothing runs until you
+  approve; denying cancels it.
+- **Output drives the next step.** After a command finishes, its actual
+  stdout/stderr/exit code is recorded and sent as an observation to the model
+  you selected in Settings. The model can call one JSON tool per turn —
+  `run_command`, `read_file`, `list_files`, `search_files`, `write_file`,
+  `edit_file`, or `finish`. Read-only tools run directly; every command, write,
+  and edit waits for its own one-click approval. Chained approvals appear in
+  the same chat and keep your speech preference. If the model proposes a
+  destructive command on the blocklist, Mitsu refuses it and tells the model
+  why instead of running it.
+- **Honest fallback, no silent local switch.** If the selected model is
+  rate-limited or temporarily unavailable, Mitsu retries once, then tries
+  another configured model (never silently switching a cloud choice to local
+  Ollama). If the model still fails or replies with prose/refusal instead of a
+  tool call, Mitsu continues with the built-in diagnostic plan for that topic.
+  When a read-only check shows an obvious fix (for example rfkill reports
+  Bluetooth soft-blocked), Mitsu proposes that exact fix as the next approval;
+  it never claims a fix was applied unless the command actually ran and
+  succeeded.
+- **Honest summaries and status.** Every final answer lists the real checks
+  and their output excerpts, states plainly when only read-only checks ran and
+  no changes were made, and reports each change as succeeded or failed. Asking
+  "done?", "did you fix it?", or "status" re-attaches the pending approval if
+  one is waiting, and otherwise reports whether the last run actually changed
+  anything.
+- **No cloud-AI denial or fake narration.** Mitsu runs locally on your machine
+  with real approval-gated terminal, filesystem, app, and desktop tools. Its
+  prompt in every personality preset — including Minimal and Custom — forbids
+  claiming it is a cloud AI with no local access, telling you to paste commands
+  it can run itself, or writing fake stage directions such as
+  `*(Running a quick diagnostic check...)*`. Follow-up phrases like "look at
+  it yourself" resolve to the recent problem topic from conversation memory and
+  continue the real approval flow.
 
 ## Terminal sessions
 
@@ -379,6 +438,12 @@ Model:
 - **Auto** — local first. It uses Ollama when it is available and falls back to
   keyless Pollinations when it is not. It does not spend a paid key unless you
   pick that provider.
+
+The selected provider/model is used for local troubleshooting turns too: the
+model receives each approved command's real output to choose the next step. A
+cloud selection is never silently replaced by local Ollama; if the selected
+model cannot answer, Mitsu retries or falls back only to another configured
+model, and otherwise continues with its built-in diagnostic plan.
 
 The pill in the header shows what the current turn uses: `local`, `cloud`, or
 `auto`. It follows the provider you selected, not whether Ollama happens to be

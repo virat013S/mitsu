@@ -495,8 +495,13 @@ async def ws_chat(ws: WebSocket):
                        "route": result.get("route", "agent")}
                 if result.get("image"):
                     out["image"] = result["image"]
+                speak_pref = approval_speak.pop(pid, True)
+                next_approval = result.get("approval")
+                if isinstance(next_approval, dict) and next_approval.get("id"):
+                    out["approval"] = next_approval
+                    approval_speak[str(next_approval["id"])] = speak_pref
                 await ws.send_text(json.dumps(out))
-                if approval_speak.pop(pid, True) and out["text"]:
+                if speak_pref and out["text"]:
                     await ws.send_text(json.dumps({"type": "speak",
                                                    "text": out["text"],
                                                    "voice": _profile.voice,

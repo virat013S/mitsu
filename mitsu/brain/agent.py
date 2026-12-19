@@ -165,6 +165,24 @@ def _format_shell(result: dict, cmd: str) -> str:
     return text
 
 
+async def _desk_continue(kind: str, args: dict, result: dict,
+                         profile: UserProfile, raw: dict | None = None) -> dict:
+    loop_state = args.get("loop") if isinstance(args, dict) else None
+    if not isinstance(loop_state, dict):
+        return result
+    try:
+        from ..agents import deskwork
+        return await deskwork.continue_after(
+            loop_state, kind, args, result, profile, raw=raw)
+    except Exception as exc:
+        base = (result.get("text") or "").strip()
+        return {"ok": False,
+                "text": ((base + "\n\n") if base else "")
+                        + f"I couldn't continue the follow-up checks: {exc}",
+                "route": "agent: desk loop failed",
+                "activity": "Follow-up stopped"}
+
+
 async def execute_pending(pid: str, token: str, profile: UserProfile,
                           password_provider=None) -> dict:
     """Run a previously queued action after the UI issued a token."""
@@ -194,12 +212,27 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
     try:
         if kind == "run_command":
             from ..tools import shell
-            result = await shell.run(args["cmd"], cwd=args.get("cwd", "."),
-                                     granted_token=token,
-                                     password_provider=password_provider)
+            has_loop = isinstance(args, dict) and isinstance(args.get("loop"), dict)
+            try:
+                result = await shell.run(args["cmd"], cwd=args.get("cwd", "."),
+                                         granted_token=token,
+                                         password_provider=password_provider)
+            except Exception as exc:
+                if not has_loop:
+                    raise
+                base = {"ok": False,
+                        "text": f"That command didn't finish: {exc}",
+                        "route": "agent: command failed",
+                        "activity": "Command failed"}
+                return await _desk_continue(
+                    kind, args, base, profile,
+                    raw={"rc": -1, "stdout": "", "stderr": str(exc)})
             policy.log("agent", f"ran {args['cmd']}", policy.CONFIRM)
-            return {"ok": True, "text": _format_shell(result, args["cmd"]),
+            base = {"ok": True, "text": _format_shell(result, args["cmd"]),
                     "route": "agent: command finished", "activity": "Command finished."}
+            if has_loop:
+                return await _desk_continue(kind, args, base, profile, raw=result)
+            return base
 
         if kind == "terminal_run":
             from ..tools import terminals
@@ -247,9 +280,12 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
                 handle.write(content)
             policy.log("files", f"write {path}", policy.CONFIRM)
             verb = "Appended to" if mode == "a" else "Saved"
-            return {"ok": True,
+            base = {"ok": True,
                     "text": f"{verb} {path} ({len(content)} chars).{backup}",
                     "route": "agent: file saved", "activity": "File saved."}
+            if isinstance(args, dict) and isinstance(args.get("loop"), dict):
+                return await _desk_continue(kind, args, base, profile)
+            return base
 
         if kind == "edit_file":
             path = safe_path(args["path"], profile)
@@ -257,24 +293,33 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
             new = str(args.get("new", ""))
             replace_all = bool(args.get("all", False))
             if not path.exists() or path.is_dir():
-                return {"ok": False, "text": f"{path} isn't a file I can edit.",
+                base = {"ok": False, "text": f"{path} isn't a file I can edit.",
                         "route": "agent: edit missing", "activity": "File missing"}
+                if isinstance(args, dict) and isinstance(args.get("loop"), dict):
+                    return await _desk_continue(kind, args, base, profile)
+                return base
             body = path.read_text(encoding="utf-8")
             count = body.count(old)
             if count == 0:
-                return {"ok": False,
+                base = {"ok": False,
                         "text": f"I couldn't find {old!r} in {path}, so nothing changed.",
                         "route": "agent: edit not found", "activity": "No change"}
+                if isinstance(args, dict) and isinstance(args.get("loop"), dict):
+                    return await _desk_continue(kind, args, base, profile)
+                return base
             updated = body.replace(old, new) if replace_all else body.replace(old, new, 1)
             with path.open("w", encoding="utf-8", newline="") as handle:
                 handle.write(updated)
             changed = count if replace_all else 1
             policy.log("files", f"edit {path} ({changed} replacement(s))", policy.CONFIRM)
-            return {"ok": True,
+            base = {"ok": True,
                     "text": f"Updated {path}: replaced {changed} "
                             f"occurrence{'s' if changed != 1 else ''} of {old!r} "
                             f"with {new!r}.",
                     "route": "agent: file edited", "activity": "File updated."}
+            if isinstance(args, dict) and isinstance(args.get("loop"), dict):
+                return await _desk_continue(kind, args, base, profile)
+            return base
 
         if kind == "screenshot":
             from ..desktop.control import act
@@ -596,8 +641,12 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
         return {"ok": False, "text": f"Unknown pending action: {kind}",
                 "route": "agent: unknown action", "activity": "Nothing ran"}
     except Exception as exc:
-        return {"ok": False, "text": f"That didn't work: {exc}",
+        base = {"ok": False, "text": f"That didn't work: {exc}",
                 "route": f"agent: {kind} failed", "activity": "Action failed"}
+        if (isinstance(args, dict) and isinstance(args.get("loop"), dict)
+                and kind in ("run_command", "write_file", "edit_file")):
+            return await _desk_continue(kind, args, base, profile)
+        return base
     finally:
         policy.revoke(token)
 
@@ -3669,6 +3718,110 @@ async def _ai_action(text: str, profile: UserProfile, mem: MemoryStore,
         f"agent: ask {provider}")
 
 
+def _pending_approval(item: dict) -> dict:
+    return {"id": item["id"], "summary": item["summary"],
+            "action": item["kind"], "level": item["level"]}
+
+
+def _desk_pending(subject: str | None = None,
+                  newest: bool = False) -> dict | None:
+    _prune_pending()
+    matches = []
+    for item in _PENDING.values():
+        args = item.get("args")
+        if not isinstance(args, dict):
+            continue
+        loop_state = args.get("loop")
+        if not isinstance(loop_state, dict):
+            continue
+        if subject and loop_state.get("subject") != subject:
+            continue
+        matches.append(item)
+    if not matches:
+        return None
+    matches.sort(key=lambda item: float(item.get("created", 0)), reverse=True)
+    return matches[0] if newest else matches[-1]
+
+
+async def _desk_action(text: str, profile: UserProfile, mem: MemoryStore,
+                       provider_name: str | None, model: str | None,
+                       emit: Emit, activity: list[str]) -> AgentReply | None:
+    from ..agents import deskwork
+    req = deskwork.plan_request(text, mem)
+    if not req:
+        return None
+    # A DIY follow-up while a matching check is already waiting must not
+    # queue a duplicate. Point at the real pending approval instead.
+    existing = _desk_pending(req["subject"])
+    if (existing is None and not req.get("context")
+            and deskwork.detect_subject(text) is None):
+        # Generic "use the terminal yourself" without a named topic still
+        # continues the check already waiting instead of starting another.
+        existing = _desk_pending(newest=True)
+    if existing is not None:
+        cmd = existing["args"].get("cmd") or existing["args"].get("path") or ""
+        loop_state = existing["args"].get("loop") or {}
+        subject = str(loop_state.get("subject") or req["subject"])
+        await _say(emit, activity, "Still waiting for your approval on the current check…")
+        return AgentReply(
+            f"I'm ready to keep going on your {subject}, but I still "
+            f"need your approval to {existing['summary']}.\n\n"
+            + (f"`{cmd}`\n\n" if cmd else "")
+            + "Approve it and I'll run it and read the real output.",
+            "agent: desk waiting approval",
+            approval=_pending_approval(existing))
+    await _say(emit, activity,
+               f"Starting a real check on your {req['subject']}…")
+    return await deskwork.begin(req, profile, provider_name, model)
+
+
+def _desk_status_action(text: str) -> AgentReply | None:
+    from ..agents import deskwork
+    if not deskwork.is_status_request(text):
+        return None
+    _prune_pending()
+    pending = sorted(_PENDING.values(),
+                     key=lambda item: float(item.get("created", 0)),
+                     reverse=True)
+    if pending:
+        item = pending[0]
+        cmd = ""
+        args = item.get("args")
+        if isinstance(args, dict):
+            cmd = str(args.get("cmd") or args.get("path") or "")
+        msg = (f"Not yet — I'm waiting for your approval to {item['summary']}. "
+               "Approve it and I'll run it and report the real result.")
+        if cmd and item["kind"] == "run_command":
+            msg += f"\n\n`{cmd}`"
+        return AgentReply(msg, "agent: status waiting approval",
+                          [f"Still waiting on approval: {item['summary']}."],
+                          approval=_pending_approval(item))
+    last = deskwork.last_result()
+    if last:
+        state = last.get("state") or {}
+        ran = state.get("ran") or []
+        changes = state.get("changes") or []
+        if changes:
+            lines = []
+            for change in changes:
+                status = "succeeded" if change.get("ok") else "failed"
+                lines.append(f"`{change.get('detail')}` ({status})")
+            return AgentReply(
+                f"Yes — I ran {len(ran)} check"
+                f"{'s' if len(ran) != 1 else ''} and took these actions: "
+                + "; ".join(lines) + ".",
+                "agent: status done",
+                ["Reported the real outcome."])
+        return AgentReply(
+            f"Not yet — I ran {len(ran)} read-only check"
+            f"{'s' if len(ran) != 1 else ''} and haven't changed anything. "
+            "The findings are in my last message; tell me if you want me to "
+            "try the suggested fix and I'll ask for approval first.",
+            "agent: status not changed",
+            ["Reported read-only diagnostics."])
+    return None
+
+
 # ---------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------
@@ -3688,6 +3841,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return rep
 
     reply = _recall(text, mem)
+    if reply:
+        return finalize(reply)
+
+    reply = _desk_status_action(text)
     if reply:
         return finalize(reply)
 
@@ -3735,6 +3892,11 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = _work_action(text, profile)
+    if reply:
+        return finalize(reply)
+
+    reply = await _desk_action(text, profile, mem, provider_name, model,
+                               emit, activity)
     if reply:
         return finalize(reply)
 
