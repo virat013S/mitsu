@@ -587,6 +587,39 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
             return {"ok": False, "text": f"Unknown desktop action: {args}",
                     "route": "agent: unknown action", "activity": "Nothing ran"}
 
+        if kind == "mcp":
+            from ..mcp import manager as mcp_manager
+            from ..mcp.client import McpError as _McpError
+            from ..mcp.config import McpConfigError
+            server = str(args.get("server") or "")
+            tool = str(args.get("tool") or "")
+            call_args = args.get("arguments") if isinstance(
+                args.get("arguments"), dict) else {}
+            try:
+                result = await mcp_manager.call_tool(server, tool, call_args,
+                                                     token)
+            except (PermissionError, McpConfigError) as exc:
+                return {"ok": False,
+                        "text": f"I couldn't call that MCP tool: {exc}",
+                        "route": "agent: mcp call failed",
+                        "activity": "MCP call failed"}
+            except _McpError as exc:
+                return {"ok": False,
+                        "text": f"The MCP server didn't complete {server}/{tool}: "
+                                f"{exc}",
+                        "route": "agent: mcp call failed",
+                        "activity": "MCP call failed"}
+            body = result.get("text") or "(no output)"
+            if not result.get("ok"):
+                return {"ok": False,
+                        "text": f"{server}/{tool} reported an error:\n\n{body[:12000]}",
+                        "route": "agent: mcp tool error",
+                        "activity": "MCP tool reported an error"}
+            return {"ok": True,
+                    "text": f"{server}/{tool} returned:\n\n{body[:12000]}",
+                    "route": "agent: mcp call",
+                    "activity": "MCP tool finished."}
+
         if kind == "file_op":
             action = str(args.get("action") or "")
             if action in ("move", "copy"):
@@ -779,6 +812,34 @@ _SKILLS = re.compile(
     r"^(?:/skills|list skills|show skills|what skills(?: do you have| are available)?|"
     r"which skills(?: do you have)?|skills)\b"
     r"\s*(?:for|about|matching|with)?\s*(.*)$",
+    re.I,
+)
+
+_MCP_SERVERS = re.compile(
+    r"^(?:/mcp|mcp servers|list mcp servers|show mcp servers|"
+    r"what mcp servers(?: (?:are|do i have) (?:configured|available|installed))?|"
+    r"what servers are configured)\??$",
+    re.I,
+)
+_MCP_TOOLS = re.compile(
+    r"^(?:"
+    r"(?:mcp|list mcp|show mcp|list the mcp|show the mcp)\s+tools"
+    r"(?:\s+(?:for|on|of|from))?"
+    r"|(?:what|which|list|show)(?:\s+are)?\s+(?:the\s+)?tools\s+"
+    r"(?:for|on|of|from)(?:\s+the)?(?:\s+mcp)?(?:\s+server)?"
+    r")\s*(?P<server>[A-Za-z0-9][A-Za-z0-9._-]*)?(?:\s+server)?\s*\??$",
+    re.I,
+)
+_MCP_CALL = re.compile(
+    r"^(?:call|run|invoke|execute)\s+(?:the\s+)?mcp(?:\s+(?:tool|server))?\s+"
+    r"(?P<server>[A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:/|\s+|:)\s*"
+    r"(?P<tool>[A-Za-z0-9_][A-Za-z0-9_.-]*)"
+    r"(?:\s+(?:with|using|args?|arguments?)?\s*(?P<args>\{.*\}))?\s*$",
+    re.I | re.S,
+)
+_PLUGINS = re.compile(
+    r"^(?:/plugins|plugins|list plugins|show plugins|"
+    r"what plugins(?: (?:are\s+)?(?:installed|do you have|are there))?)\??$",
     re.I,
 )
 
@@ -1840,6 +1901,156 @@ def _skills_action(text: str) -> AgentReply | None:
         "agent: skills",)
 
 
+def _plugins_action(text: str) -> AgentReply | None:
+    if not _PLUGINS.match(text.strip()):
+        return None
+    try:
+        from ..plugins import manager as plugins_manager
+        plugins = plugins_manager.discover()
+    except Exception as exc:
+        return AgentReply(f"I couldn't read the plugin folders: {exc}",
+                          "agent: plugins failed")
+    if not plugins:
+        return AgentReply(
+            "No plugins are installed. Add a local plugin folder, .zip or "
+            ".tar.gz in the Plugins card in the sidebar; plugins can add "
+            "skills and MCP servers.",
+            "agent: plugins empty",
+        )
+    lines = []
+    for p in plugins:
+        state = "enabled" if p["enabled"] else "disabled"
+        bits = []
+        if p["skills"]:
+            bits.append(f"{len(p['skills'])} skill(s): {', '.join(p['skills'][:5])}")
+        if p["mcp_servers"]:
+            bits.append(f"MCP: {', '.join(p['mcp_servers'][:5])}")
+        extra = " · " + "; ".join(bits) if bits else ""
+        desc = f" — {p['description'][:100]}" if p.get("description") else ""
+        lines.append(f"• {p['name']} v{p['version']} [{state}, {p['source']}]{desc}{extra}")
+    return AgentReply(
+        f"{len(plugins)} plugin(s):\n" + "\n".join(lines),
+        "agent: plugins",
+    )
+
+
+async def _mcp_action(text: str) -> AgentReply | None:
+    from ..mcp import manager as mcp_manager
+    stripped = text.strip().rstrip("?!. ")
+    if _MCP_SERVERS.match(stripped):
+        servers = mcp_manager.list_servers()
+        if not servers:
+            return AgentReply(
+                "No MCP servers are configured yet. Add one in the MCP servers "
+                "card in the sidebar, or install a plugin that provides MCP servers.",
+                "agent: mcp servers")
+        lines = []
+        for s in servers:
+            state = "enabled" if s["enabled"] else "disabled"
+            target = s.get("command") or s.get("url") or ""
+            if s.get("args"):
+                target = (target + " " + " ".join(str(a) for a in s["args"])).strip()
+            extra = f" — `{target[:100]}`" if target else ""
+            lines.append(f"• {s['name']} ({s['transport']}, {state}, "
+                         f"{s['source']}){extra}")
+        return AgentReply(
+            f"{len(servers)} MCP server(s) configured:\n" + "\n".join(lines) +
+            "\n\nTry “mcp tools <server>” to list its tools, or "
+            "“call mcp <server> <tool> {…}” (asks for your approval).",
+            "agent: mcp servers")
+
+    match = _MCP_TOOLS.match(text.strip())
+    if match:
+        servers = mcp_manager.list_servers()
+        enabled = [s for s in servers if s["enabled"]]
+        server = (match.group("server") or "").strip()
+        if not server:
+            if len(enabled) == 1:
+                server = enabled[0]["name"]
+            elif not enabled:
+                return AgentReply(
+                    "No enabled MCP servers. Add or enable one in the MCP "
+                    "servers card first.", "agent: mcp tools")
+            else:
+                return AgentReply(
+                    "Which MCP server? Enabled servers: " +
+                    ", ".join(s["name"] for s in enabled),
+                    "agent: mcp tools needs server")
+        from ..mcp.client import McpError as _McpError
+        from ..mcp.config import McpConfigError
+        try:
+            tools = await mcp_manager.list_tools(server)
+        except (_McpError, McpConfigError, PermissionError) as exc:
+            return AgentReply(
+                f"I couldn't list tools for MCP server {server!r}: {exc}",
+                "agent: mcp tools failed")
+        if not tools:
+            return AgentReply(f"MCP server {server} exposes no tools.",
+                              "agent: mcp tools")
+        lines = [f"{server} exposes {len(tools)} MCP tool(s):"]
+        for t in tools[:40]:
+            hints = []
+            if t.get("readOnlyHint"):
+                hints.append("read-only")
+            if t.get("destructiveHint"):
+                hints.append("destructive")
+            hint = f" [{' | '.join(hints)}]" if hints else ""
+            desc = " ".join(str(t.get("description") or "").split())[:140]
+            lines.append(f"• {t['name']}{hint}" + (f" — {desc}" if desc else ""))
+        lines.append("\nCall one with: call mcp <server> <tool> {…} — "
+                     "I'll ask for your approval before running it.")
+        return AgentReply("\n".join(lines), "agent: mcp tools")
+
+    match = _MCP_CALL.match(text.strip())
+    if match:
+        from ..mcp.client import McpError as _McpError
+        from ..mcp.config import McpConfigError
+        server = match.group("server")
+        tool = match.group("tool")
+        raw_args = (match.group("args") or "").strip()
+        call_args: dict = {}
+        if raw_args:
+            try:
+                call_args = json.loads(raw_args)
+            except Exception as exc:
+                return AgentReply(
+                    f"The tool arguments aren't valid JSON ({exc}). Example: "
+                    f"call mcp {server} {tool} {{\"path\": \"README.md\"}}",
+                    "agent: mcp call bad json")
+            if not isinstance(call_args, dict):
+                return AgentReply(
+                    "MCP tool arguments must be a JSON object, e.g. "
+                    "{\"path\": \"README.md\"}.", "agent: mcp call bad args")
+        try:
+            tools = await mcp_manager.list_tools(server)
+        except (_McpError, McpConfigError, PermissionError) as exc:
+            return AgentReply(f"I couldn't reach MCP server {server!r}: {exc}",
+                              "agent: mcp call failed")
+        desc = next((t for t in tools if t.get("name") == tool), None)
+        if desc is None:
+            names = ", ".join(t.get("name", "?") for t in tools) or "(none)"
+            return AgentReply(
+                f"MCP server {server!r} has no tool named {tool!r}. "
+                f"Its tools: {names}.", "agent: mcp call unknown tool")
+        level = policy.SENSITIVE if desc.get("destructiveHint") else policy.CONFIRM
+        arg_text = json.dumps(call_args, ensure_ascii=False) if call_args else "{}"
+        if len(arg_text) > 300:
+            arg_text = arg_text[:297] + "…"
+        summary = f"call MCP tool {server}/{tool} with {arg_text}"
+        approval = queue_action("mcp", {
+            "server": server, "tool": tool, "arguments": call_args,
+        }, summary, level)
+        note = (" It's marked destructive." if level == policy.SENSITIVE else "")
+        return AgentReply(
+            f"I'll call MCP tool `{server}/{tool}` with `{arg_text}` once you "
+            f"approve it.{note}",
+            "agent: mcp approval",
+            activity=["Waiting for your approval…"],
+            approval=approval,
+        )
+    return None
+
+
 def _capabilities(text: str) -> AgentReply | None:
     if not _CAPS.match(text.strip().rstrip("?!. ")):
         return None
@@ -1855,6 +2066,7 @@ def _capabilities(text: str) -> AgentReply | None:
         "• find files on your disk\n"
         "• read and list files\n"
         "• search the web\n"
+        "• use MCP server tools and plugins (call one with your approval)\n"
         "• look at your screen, control volume, brightness, windows, battery, Wi-Fi, and Bluetooth\n"
         "• remember things automatically\n"
         "• run terminal commands and write files after you approve them\n\n"
@@ -3931,6 +4143,14 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = _skills_action(text)
+    if reply:
+        return finalize(reply)
+
+    reply = _plugins_action(text)
+    if reply:
+        return finalize(reply)
+
+    reply = await _mcp_action(text)
     if reply:
         return finalize(reply)
 

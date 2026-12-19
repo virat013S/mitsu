@@ -1631,6 +1631,266 @@ async def skills_toggle(name: str, body: dict):
     return {"ok": True}
 
 
+# ---- MCP servers ----
+
+def _mcp_http_error(exc: Exception) -> HTTPException:
+    from ..mcp.client import McpError
+    from ..mcp.config import McpConfigError
+    from ..mcp.manager import McpNotFound
+    if isinstance(exc, McpConfigError):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, McpNotFound):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, PermissionError):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, McpError):
+        return HTTPException(status_code=422, detail=str(exc))
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+class McpServerIn(BaseModel):
+    name: str = ""
+    transport: str = "stdio"
+    command: str = ""
+    args: list[str] = []
+    env: dict[str, str] = {}
+    cwd: str = ""
+    url: str = ""
+    headers: dict[str, str] = {}
+    enabled: bool = True
+    description: str = ""
+    timeout: float = 30.0
+    token: str = ""
+
+
+class McpCallIn(BaseModel):
+    server: str = ""
+    tool: str = ""
+    arguments: dict = {}
+    token: str = ""
+    timeout: float | None = None
+
+
+class McpToggleIn(BaseModel):
+    enabled: bool = True
+
+
+class McpResourceIn(BaseModel):
+    server: str = ""
+    uri: str = ""
+    timeout: float | None = None
+
+
+class McpPromptIn(BaseModel):
+    server: str = ""
+    name: str = ""
+    arguments: dict = {}
+    timeout: float | None = None
+
+
+class TokenIn(BaseModel):
+    token: str = ""
+
+
+@app.get("/api/mcp/servers")
+async def mcp_servers_list():
+    from ..mcp import manager as mcp_manager
+    return {"servers": mcp_manager.list_servers()}
+
+
+@app.post("/api/mcp/servers")
+async def mcp_server_add(a: McpServerIn):
+    from ..mcp import manager as mcp_manager
+    from ..mcp.client import McpError
+    from ..mcp.config import McpConfigError
+    raw = a.model_dump(exclude={"token"})
+    try:
+        return await mcp_manager.add_server(raw, a.token)
+    except (McpError, McpConfigError, PermissionError) as exc:
+        raise _mcp_http_error(exc)
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+
+
+@app.delete("/api/mcp/servers/{name}")
+async def mcp_server_delete(name: str, a: TokenIn | None = None,
+                            token: str = ""):
+    from ..mcp import manager as mcp_manager
+    from ..mcp.client import McpError
+    from ..mcp.config import McpConfigError
+    tok = (a.token if a else "") or token
+    try:
+        return await mcp_manager.remove_server(name, tok)
+    except (McpError, McpConfigError, PermissionError) as exc:
+        raise _mcp_http_error(exc)
+    finally:
+        if tok:
+            policy.revoke(tok)
+
+
+@app.post("/api/mcp/servers/{name}/toggle")
+async def mcp_server_toggle(name: str, a: McpToggleIn):
+    from ..mcp import manager as mcp_manager
+    from ..mcp.client import McpError
+    from ..mcp.config import McpConfigError
+    try:
+        return await mcp_manager.set_enabled(name, a.enabled)
+    except (McpError, McpConfigError, PermissionError) as exc:
+        raise _mcp_http_error(exc)
+
+
+@app.get("/api/mcp/servers/{name}/tools")
+@app.post("/api/mcp/servers/{name}/tools")
+async def mcp_server_tools(name: str, timeout: float | None = None):
+    from ..mcp import manager as mcp_manager
+    from ..mcp.client import McpError
+    from ..mcp.config import McpConfigError
+    try:
+        tools = await mcp_manager.list_tools(name, timeout=timeout)
+    except (McpError, McpConfigError, PermissionError) as exc:
+        raise _mcp_http_error(exc)
+    return {"server": name, "tools": tools}
+
+
+@app.post("/api/mcp/call")
+async def mcp_call(a: McpCallIn):
+    from ..mcp import manager as mcp_manager
+    from ..mcp.client import McpError
+    from ..mcp.config import McpConfigError
+    try:
+        return await mcp_manager.call_tool(a.server, a.tool, a.arguments,
+                                           a.token, timeout=a.timeout)
+    except (McpError, McpConfigError, PermissionError) as exc:
+        raise _mcp_http_error(exc)
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+
+
+@app.get("/api/mcp/servers/{name}/resources")
+async def mcp_server_resources(name: str, timeout: float | None = None):
+    from ..mcp import manager as mcp_manager
+    from ..mcp.client import McpError
+    from ..mcp.config import McpConfigError
+    try:
+        resources = await mcp_manager.list_resources(name, timeout=timeout)
+    except (McpError, McpConfigError, PermissionError) as exc:
+        raise _mcp_http_error(exc)
+    return {"server": name, "resources": resources}
+
+
+@app.post("/api/mcp/resources/read")
+async def mcp_resource_read(a: McpResourceIn):
+    from ..mcp import manager as mcp_manager
+    from ..mcp.client import McpError
+    from ..mcp.config import McpConfigError
+    try:
+        return await mcp_manager.read_resource(a.server, a.uri,
+                                               timeout=a.timeout)
+    except (McpError, McpConfigError, PermissionError) as exc:
+        raise _mcp_http_error(exc)
+
+
+@app.get("/api/mcp/servers/{name}/prompts")
+async def mcp_server_prompts(name: str, timeout: float | None = None):
+    from ..mcp import manager as mcp_manager
+    from ..mcp.client import McpError
+    from ..mcp.config import McpConfigError
+    try:
+        prompts = await mcp_manager.list_prompts(name, timeout=timeout)
+    except (McpError, McpConfigError, PermissionError) as exc:
+        raise _mcp_http_error(exc)
+    return {"server": name, "prompts": prompts}
+
+
+@app.post("/api/mcp/prompts/get")
+async def mcp_prompt_get(a: McpPromptIn):
+    from ..mcp import manager as mcp_manager
+    from ..mcp.client import McpError
+    from ..mcp.config import McpConfigError
+    try:
+        return await mcp_manager.get_prompt(a.server, a.name, a.arguments,
+                                            timeout=a.timeout)
+    except (McpError, McpConfigError, PermissionError) as exc:
+        raise _mcp_http_error(exc)
+
+
+# ---- plugins ----
+
+def _plugin_http_error(exc: Exception) -> HTTPException:
+    from ..plugins.manager import PluginError, PluginNotFound
+    if isinstance(exc, PluginNotFound):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, PluginError):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, PermissionError):
+        return HTTPException(status_code=403, detail=str(exc))
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+class PluginInstallIn(BaseModel):
+    source: str = ""
+    token: str = ""
+
+
+class PluginToggleIn(BaseModel):
+    enabled: bool = True
+
+
+@app.get("/api/plugins")
+async def plugins_list():
+    from ..plugins import manager as plugins_manager
+    return {"plugins": plugins_manager.discover()}
+
+
+@app.post("/api/plugins/install")
+async def plugins_install(a: PluginInstallIn):
+    from ..plugins import manager as plugins_manager
+    try:
+        return plugins_manager.install_plugin(a.source, a.token)
+    except (plugins_manager.PluginError, PermissionError) as exc:
+        raise _plugin_http_error(exc)
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+
+
+@app.post("/api/plugins/{name}/toggle")
+async def plugins_toggle(name: str, a: PluginToggleIn):
+    from ..plugins import manager as plugins_manager
+    from ..mcp import manager as mcp_manager
+    try:
+        result = plugins_manager.set_enabled(name, a.enabled)
+    except (plugins_manager.PluginError, PermissionError) as exc:
+        raise _plugin_http_error(exc)
+    try:
+        await mcp_manager.disconnect_plugin(name)
+    except Exception:
+        pass
+    return result
+
+
+@app.delete("/api/plugins/{name}")
+async def plugins_uninstall(name: str, a: TokenIn | None = None,
+                            token: str = ""):
+    from ..plugins import manager as plugins_manager
+    from ..mcp import manager as mcp_manager
+    tok = (a.token if a else "") or token
+    try:
+        result = plugins_manager.uninstall_plugin(name, tok)
+    except (plugins_manager.PluginError, PermissionError) as exc:
+        raise _plugin_http_error(exc)
+    finally:
+        if tok:
+            policy.revoke(tok)
+    try:
+        await mcp_manager.disconnect_plugin(name)
+    except Exception:
+        pass
+    return result
+
+
 @app.get("/api/memory/search")
 async def memory_search(q: str):
     from ..brain.memory.search import search
@@ -1909,6 +2169,15 @@ async def stt_record(l: ListenIn):
         r = await reply(res["text"], _profile, _mem, emotion=res.get("emotion"))
         return {**res, "reply": r.text, "provider": r.provider, "model": r.model}
     return res
+
+
+@app.on_event("shutdown")
+async def _shutdown_mcp():
+    try:
+        from ..mcp import manager as mcp_manager
+        await mcp_manager.disconnect_all()
+    except Exception:
+        pass
 
 
 @app.on_event("startup")

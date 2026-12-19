@@ -73,12 +73,23 @@ _AUTO_SAFE = {
 }
 
 
+def _plugin_roots() -> list[Path]:
+    """Skill folders contributed by enabled plugins (source ``plugin``)."""
+    try:
+        from ..plugins.manager import skill_roots
+        return skill_roots()
+    except Exception:
+        return []
+
+
 def _roots() -> list[Path]:
     raw = os.environ.get("MITSU_SKILLS_DIRS")
+    plugin = _plugin_roots()
     if raw is None:
-        roots = [_USER, _OPENCODE]
+        roots = [_USER, *plugin, _OPENCODE]
     else:
         roots = [Path(p).expanduser() for p in raw.split(os.pathsep) if p.strip()]
+        roots += plugin
     roots.append(BUILTIN)
     out: list[Path] = []
     for root in roots:
@@ -147,11 +158,15 @@ def _skill_file(folder: Path) -> Path | None:
     return None
 
 
-def _source(root: Path) -> str:
+def _source(root: Path, plugin_roots: set[Path] | None = None) -> str:
     if root == BUILTIN:
         return "mitsu"
     if root == _OPENCODE:
         return "opencode"
+    if plugin_roots is None:
+        plugin_roots = set(_plugin_roots())
+    if root in plugin_roots:
+        return "plugin"
     return "user"
 
 
@@ -160,6 +175,7 @@ def discover() -> list[dict]:
     flags = _flags()
     out: list[dict] = []
     seen: set[str] = set()
+    plugin_roots = {p.resolve() for p in _plugin_roots()}
     for root in _roots():
         if not root.is_dir():
             continue
@@ -189,7 +205,7 @@ def discover() -> list[dict]:
                 "description": desc,
                 "summary": summary,
                 "enabled": flags.get(name, True),
-                "source": _source(root),
+                "source": _source(root, plugin_roots),
                 "builtin": root == BUILTIN,
                 "path": str(path),
             })

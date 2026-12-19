@@ -51,6 +51,7 @@ TOOL_NAMES = {
     "code_symbols", "code_rename",
     "git_status", "git_diff", "git_log", "git_branch", "git_stage",
     "git_commit", "git_stash", "git_push", "git_pr",
+    "mcp_servers", "mcp_tools", "mcp_call",
 }
 TOOL_ALIASES = {
     "ls": "list_files", "list": "list_files", "tree": "list_files",
@@ -86,6 +87,13 @@ TOOL_ALIASES = {
     "git_stage": "git_stage", "git_add": "git_stage",
     "git_commit": "git_commit", "git_stash": "git_stash",
     "git_push": "git_push", "git_pr": "git_pr",
+    "mcp_servers": "mcp_servers", "mcp_list_servers": "mcp_servers",
+    "list_mcp_servers": "mcp_servers", "list_servers": "mcp_servers",
+    "mcp_tools": "mcp_tools", "mcp_list_tools": "mcp_tools",
+    "list_mcp_tools": "mcp_tools", "mcp_tool_list": "mcp_tools",
+    "mcp_call": "mcp_call", "mcp_tool_call": "mcp_call",
+    "call_mcp_tool": "mcp_call", "call_mcp": "mcp_call",
+    "invoke_mcp_tool": "mcp_call", "mcp_invoke": "mcp_call",
     "done": "finish", "complete": "finish", "final": "finish",
     "finish": "finish", "stop": "finish", "answer": "finish",
 }
@@ -184,7 +192,11 @@ def _project_kind(goal: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _normal_tool(name) -> str:
-    raw = str(name or "").strip().lower()
+    raw = str(name or "").strip()
+    if raw.lower().startswith("mcp__"):
+        # Direct MCP tool call: mcp__<server>__<tool> (case preserved).
+        return "mcp__" + raw[5:]
+    raw = raw.lower()
     if "." in raw:
         raw = raw.rsplit(".", 1)[-1]
     raw = raw.replace("-", "_").replace(" ", "_")
@@ -364,6 +376,16 @@ def describe_action(action: dict) -> str:
         return f"git_pr {str(args.get('title', ''))[:60]!r}".strip()
     if tool.startswith("git_"):
         return tool
+    if tool == "mcp_servers":
+        return "mcp_servers"
+    if tool == "mcp_tools":
+        return f"mcp_tools {args.get('server', args.get('name', '?'))}".strip()
+    if tool == "mcp_call":
+        return (f"mcp_call {args.get('server', '?')}/{args.get('tool', '?')}")
+    if tool.startswith("mcp__"):
+        parts = tool[5:].split("__", 1)
+        if len(parts) == 2:
+            return f"mcp_call {parts[0]}/{parts[1]}"
     if tool == "finish":
         return "finish"
     return str(tool)
@@ -484,8 +506,14 @@ class ToolBox:
         return rel, path
 
     async def execute(self, action: dict) -> dict:
-        tool = TOOL_ALIASES.get(str(action.get("tool") or ""), action.get("tool"))
+        raw_tool = str(action.get("tool") or "").strip()
         args = action.get("args") or {}
+        direct: dict | None = None
+        if raw_tool.lower().startswith("mcp__"):
+            parts = raw_tool[5:].split("__", 1)
+            if len(parts) == 2 and parts[0] and parts[1] and isinstance(args, dict):
+                direct = {"server": parts[0], "tool": parts[1], "arguments": args}
+        tool = "mcp_call" if direct is not None else TOOL_ALIASES.get(raw_tool, raw_tool)
         handlers = {
             "list_files": self._list_files,
             "read_file": self._read_file,
@@ -509,6 +537,9 @@ class ToolBox:
             "git_stash": self._git_stash,
             "git_push": self._git_push,
             "git_pr": self._git_pr,
+            "mcp_servers": self._mcp_servers,
+            "mcp_tools": self._mcp_tools,
+            "mcp_call": self._mcp_call,
         }
         fn = handlers.get(tool)
         if fn is None:
@@ -517,7 +548,7 @@ class ToolBox:
                     "text": (f"Unknown tool {tool!r}. Available tools: "
                              f"{', '.join(sorted(TOOL_NAMES))}.")}
         try:
-            text = await fn(args)
+            text = await fn(direct if direct is not None else args)
             return {"ok": True, "tool": tool, "text": text,
                     "summary": _first_line(text)}
         except AgentCancelled:
@@ -1187,6 +1218,114 @@ class ToolBox:
         except Exception:
             pass
 
+    @staticmethod
+    def _mcp_timeout(args: dict) -> float | None:
+        if not isinstance(args, dict) or "timeout" not in args:
+            return None
+        try:
+            value = float(args.get("timeout"))
+        except (TypeError, ValueError):
+            return None
+        if value <= 0:
+            return None
+        return max(0.1, min(value, 120.0))
+
+    async def _mcp_servers(self, args: dict) -> str:
+        from ..mcp import manager as mcp_manager
+        servers = mcp_manager.list_servers()
+        if not servers:
+            return ("No MCP servers are configured. Add one in Mitsu's "
+                    "MCP servers card or install a plugin that provides servers.")
+        lines = []
+        for s in servers:
+            state = "enabled" if s.get("enabled") else "disabled"
+            target = s.get("command") or s.get("url") or ""
+            if s.get("args"):
+                target = (target + " " + " ".join(str(a) for a in s["args"])).strip()
+            extra = f" · {target[:160]}" if target else ""
+            lines.append(
+                f"- {s['name']} [{s['transport']}, {state}, {s.get('source', 'user')}"
+                f"{', connected' if s.get('connected') else ''}]{extra}")
+        return "MCP servers:\n" + "\n".join(lines)
+
+    async def _mcp_tools(self, args: dict) -> str:
+        from ..mcp import manager as mcp_manager
+        from ..mcp.client import McpError
+        from ..mcp.config import McpConfigError
+        server = str(_arg(args, "server", "server_name", "name", default="") or "").strip()
+        if not server:
+            raise ToolError(
+                "mcp_tools needs a 'server' name. Call mcp_servers first to list them.")
+        try:
+            tools = await mcp_manager.list_tools(server, timeout=self._mcp_timeout(args))
+        except (McpError, McpConfigError, PermissionError) as exc:
+            raise ToolError(str(exc))
+        if not tools:
+            return f"MCP server {server} exposes no tools."
+        lines = [f"MCP server {server}: {len(tools)} tool(s)"]
+        for t in tools:
+            schema = t.get("inputSchema") or {}
+            props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+            required = schema.get("required") if isinstance(schema.get("required"), list) else []
+            sig_parts = []
+            for pname in list(props):
+                sig_parts.append(str(pname) + ("*" if pname in required else ""))
+            hints = []
+            if t.get("readOnlyHint"):
+                hints.append("read-only")
+            if t.get("destructiveHint"):
+                hints.append("destructive")
+            hint_text = f" [{' | '.join(hints)}]" if hints else ""
+            desc = " ".join(str(t.get("description") or "").split())[:240]
+            lines.append(f"- {t['name']}({', '.join(sig_parts)}){hint_text}"
+                         + (f": {desc}" if desc else ""))
+            if props:
+                try:
+                    lines.append("  schema: " + json.dumps(props, ensure_ascii=False)[:400])
+                except Exception:
+                    pass
+        return _clip("\n".join(lines), 7000, tail=2000)
+
+    async def _mcp_call(self, args: dict) -> str:
+        from ..mcp import manager as mcp_manager
+        from ..mcp.client import McpError
+        from ..mcp.config import McpConfigError
+        if not self.grant or not policy.is_granted(self.grant):
+            raise ToolError(
+                "Calling an MCP tool needs the task's live approval grant.")
+        server = str(_arg(args, "server", "server_name", "name", default="") or "").strip()
+        tool = str(_arg(args, "tool", "tool_name", default="") or "").strip()
+        if not server or not tool:
+            raise ToolError("mcp_call needs both 'server' and 'tool'.")
+        raw_args = _arg(args, "arguments", "args", "input", "params", default={})
+        if raw_args is None:
+            raw_args = {}
+        if isinstance(raw_args, str):
+            text = raw_args.strip()
+            if not text:
+                raw_args = {}
+            else:
+                try:
+                    raw_args = json.loads(text)
+                except Exception as exc:
+                    raise ToolError(f"mcp_call arguments are not valid JSON: {exc}")
+        if not isinstance(raw_args, dict):
+            raise ToolError("mcp_call 'arguments' must be a JSON object.")
+        try:
+            result = await mcp_manager.call_tool(
+                server, tool, raw_args, self.grant,
+                timeout=self._mcp_timeout(args))
+        except PermissionError as exc:
+            raise ToolError(str(exc))
+        except (McpError, McpConfigError) as exc:
+            raise ToolError(str(exc))
+        except Exception as exc:
+            raise ToolError(f"MCP call failed: {exc}")
+        if not result.get("ok"):
+            raise ToolError(
+                f"MCP tool {server}/{tool} reported an error: {result.get('text')}")
+        return f"[mcp {server}/{tool}]\n{result.get('text') or '(no output)'}"
+
 
 # ---------------------------------------------------------------------------
 # Independent verification before accepting "finish"
@@ -1308,6 +1447,9 @@ Reply with EXACTLY ONE JSON object per turn and nothing else (no prose, no markd
 {{"tool": "git_stash", "args": {{"action": "list"}}}}
 {{"tool": "git_push", "args": {{"remote": "origin", "branch": "", "set_upstream": false}}}}
 {{"tool": "git_pr", "args": {{"title": "Add feature", "body": "", "base": "", "draft": false}}}}
+{{"tool": "mcp_servers", "args": {{}}}}
+{{"tool": "mcp_tools", "args": {{"server": "filesystem"}}}}
+{{"tool": "mcp_call", "args": {{"server": "filesystem", "tool": "read_file", "arguments": {{"path": "README.md"}}}}}}
 {{"tool": "run_command", "args": {{"command": "python3 -m pytest -q", "timeout": 60}}}}
 {{"tool": "finish", "args": {{"summary": "what was built and how it was verified"}}}}
 
@@ -1320,6 +1462,7 @@ Rules:
 5. After writing code, VERIFY it with run_command (syntax checks, tests, run/import checks, or a build). Read errors and fix them before finishing. For web projects, check that the JS has no syntax errors with `node --check` and the HTML/CSS/JS fit together.
 5b. When the workspace has a language server, use code_diagnostics, code_symbols, code_definition, code_references, code_hover, and code_rename for real editor-grade intelligence before and after edits (positions are 1-based line:character). If no language server is installed for the file type, the tool reports the install hint; fall back to compiler/interpreter checks and text search rather than retrying it.
 5c. If the workspace is a git repository, use git_status, git_diff, and git_log to inspect changes before committing. Stage and commit only work you intend to save, use a clear commit message, never commit secrets or generated junk, and only push or open a pull request when the goal asks for it. Git runs inside this workspace repo and all mutating git tools use this task's existing approval.
+5d. When the goal needs a capability from a configured MCP server, call mcp_servers to see the servers, mcp_tools for that server's real tool names and schemas, then mcp_call with a JSON "arguments" object (or call a tool directly as mcp__<server>__<tool> with its arguments). MCP calls run with this task's approval grant and are audited. Never invent an MCP server or tool that mcp_servers/mcp_tools did not show.
 6. Keep each file focused and reasonably sized; split big projects into multiple modules rather than one giant file.
 7. Work efficiently: write complete files rather than re-writing the same file repeatedly. You have at most {max_steps} model turns.
 8. Call finish ONLY when the goal is complete and checks pass. The finish summary must be honest: mention what works and how it was tested (and anything still broken, if unavoidable).

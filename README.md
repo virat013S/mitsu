@@ -54,6 +54,17 @@ Mitsu and nothing else.
   request creation — in the Git card, through `/api/git/*`, and as agent tools.
   Git runs with fixed argument vectors (never a shell) inside your home or
   workspace.
+- Connects to real Model Context Protocol (MCP) servers over stdio or
+  Streamable HTTP and exposes their tools, resources, and prompts — in the MCP
+  servers card, as coding-agent tools, through `/api/mcp/*`, and in chat with
+  “mcp servers” / “mcp tools <server>” / “call mcp <server> <tool> {…}”.
+  Adding/removing servers and every tool call use one-shot approval tokens and
+  are audited; destructive tools are classified sensitive.
+- Supports declarative plugins: a folder with `plugin.json` can add skills and
+  MCP servers. Install a local folder, `.zip` or `.tar.gz` from the Plugins
+  card with approval, toggle it on/off, or uninstall managed plugins. Archives
+  are validated against path traversal, symlinks, absolute paths, and size
+  limits before anything lands in your plugin folder.
 - Hands real coding work to OpenCode in your workspace when you ask for it
   (`/work fix the failing test`). OpenCode reads, edits, and runs the project;
   Mitsu reports what it changed and which tools it used.
@@ -504,8 +515,9 @@ Mitsu reads skills from these folders, in order:
 
 1. `$MITSU_SKILLS_DIRS` (colon-separated), when set
 2. `~/.config/mitsu/skills`
-3. `~/.config/opencode/skills`
-4. its own built-ins
+3. skill folders contributed by enabled plugins
+4. `~/.config/opencode/skills`
+5. its own built-ins
 
 That means every skill installed for OpenCode is available to Mitsu with no
 copying. The Skills panel in Settings lists all of them (OpenCode, your own,
@@ -528,6 +540,104 @@ from an ordinary sentence; name them explicitly.
 
 `/work` already runs OpenCode in your workspace, so it sees the same skills
 there, including any helper files that live beside `SKILL.md`.
+
+## MCP servers
+
+Mitsu is a real Model Context Protocol client. It speaks JSON-RPC 2.0 directly
+(no MCP SDK is bundled) over two transports:
+
+- **stdio** — runs a command (for example `python3 -m my_mcp_server`) and
+  exchanges newline-delimited JSON-RPC on its stdin/stdout, with stderr captured
+  for error messages.
+- **Streamable HTTP** — posts JSON-RPC to an `http://` or `https://` URL with
+  optional headers, handles JSON or SSE replies, and tracks `Mcp-Session-Id` and
+  `MCP-Protocol-Version`.
+
+Manage servers in the **MCP servers** card in the left sidebar: add a name,
+transport, command/arguments or URL/headers, enable or disable it, list its
+tools, and call a tool with a JSON arguments object. Configuration lives in
+`~/.local/share/mitsu/mcp.json` (or under `$MITSU_DATA_DIR`). Environment values
+and header values are stored locally and never sent back by the API or UI —
+responses show only key names and counts.
+
+Approvals and audit:
+
+- Adding, updating, or removing a server needs a one-shot approval token.
+- Every `tools/call` needs a live approval token. Tools marked destructive in
+  their MCP annotations are queued at `sensitive`; other tools at `confirm`.
+  Calls are recorded in the audit log.
+- Listing servers/tools, connecting lazily, and reading resources or prompts
+  need no approval.
+- Disabling or removing a server closes its warm connection; Mitsu's shutdown
+  closes every child process.
+
+In coding tasks the agent has `mcp_servers`, `mcp_tools`, and `mcp_call` tools
+and can call a tool directly as `mcp__<server>__<tool>`. In chat try:
+
+```text
+mcp servers
+mcp tools filesystem
+call mcp filesystem read_file {"path": "README.md"}
+```
+
+The REST surface is `/api/mcp/servers` (GET/POST),
+`/api/mcp/servers/<name>` (DELETE), `/api/mcp/servers/<name>/toggle`,
+`/api/mcp/servers/<name>/tools`, `/api/mcp/call`,
+`/api/mcp/servers/<name>/resources`, `/api/mcp/resources/read`,
+`/api/mcp/servers/<name>/prompts`, and `/api/mcp/prompts/get`. Approval-gated
+routes consume and revoke the token even when the request fails.
+
+Limitations: Mitsu does not implement MCP's interactive OAuth flow, sampling,
+or server-initiated GET streams. Stdio servers run as your user with the
+environment you configure, so add only servers you trust.
+
+## Plugins
+
+A plugin is a folder with a `plugin.json` manifest that declaratively adds
+skills and MCP server configs:
+
+```json
+{
+  "name": "my-plugin",
+  "version": "1.0.0",
+  "description": "What this adds",
+  "skills": "skills",
+  "mcp": [
+    {"name": "my-tools", "transport": "stdio",
+     "command": "python3", "args": ["server.py"]}
+  ]
+}
+```
+
+`skills` is optional (defaults to a `skills/` folder when present), and can be
+a relative folder or a list of relative folders. Each skill subfolder must
+contain `SKILL.md` (or `skill.md`). `mcp` is optional and each entry uses the
+same fields as a user MCP server. Paths must stay inside the plugin folder.
+
+Plugin folders are read from `$MITSU_PLUGIN_DIRS` (separated by your platform's
+path separator) when set, otherwise `~/.config/mitsu/plugins`. The **Plugins**
+card in the sidebar lists plugins and their contributed skills and MCP servers,
+lets you toggle them on or off, and installs or uninstalls plugins with
+approval.
+
+Installing accepts a local folder, `.zip`, or `.tar.gz`/`.tgz`, validates the
+manifest and every archive member (no path traversal, absolute paths, symlinks,
+or special files; limits of 64 MB archive, 30 MB extracted, 8 MB per file, 600
+files), then copies it into the first plugin folder. Mitsu remembers which
+plugins it installed in `~/.local/share/mitsu/plugin_installs.json`; it will
+not overwrite or uninstall a plugin folder that was placed there by hand.
+Enable flags live in `~/.local/share/mitsu/plugins.json`.
+
+Enabled plugins contribute their skill folders to the Skills list (source
+`plugin`) and their MCP servers to the MCP catalog (source `plugin:<name>`).
+Your own MCP server wins a name conflict, and among plugins the first one wins.
+Plugins do not execute Python code themselves — they are manifests plus files;
+any MCP server they declare still goes through the same approval-gated tool
+calls.
+
+REST routes: `GET /api/plugins`, `POST /api/plugins/install` (approval),
+`POST /api/plugins/<name>/toggle`, and `DELETE /api/plugins/<name>` (approval).
+In chat, `list plugins` shows installed plugins.
 
 ## Personality
 

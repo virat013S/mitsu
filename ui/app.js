@@ -390,7 +390,7 @@ async function boot() {
   $('froot').value = profile.workspace_dir || '';
   $('git-cwd').value = profile.workspace_dir || '';
   $('ci-root').value = profile.workspace_dir || '';
-  connect(); loadAuto(); loadSkills(); refreshTasks(); loadMem(); loadWake(); refreshOllama();
+  connect(); loadAuto(); loadSkills(); loadMcp(); loadPlugins(); refreshTasks(); loadMem(); loadWake(); refreshOllama();
   refreshQuestions(); fillLiveModels();
   loadCiServers();
   if ((profile.workspace_dir || '').trim()) refreshGit(true);
@@ -1535,7 +1535,7 @@ function paintSkills() {
       body: JSON.stringify({ enabled: e.target.checked })
     });
     const sp = document.createElement('span');
-    const tag = s.source === 'opencode' ? ' · OpenCode' : (s.source === 'user' ? ' · yours' : ' · built-in');
+    const tag = s.source === 'opencode' ? ' · OpenCode' : (s.source === 'user' ? ' · yours' : (s.source === 'plugin' ? ' · plugin' : ' · built-in'));
     sp.textContent = ` ${s.name} — ${s.summary || s.description || ''}${tag}`;
     l.append(c, sp);
     $('sklist').appendChild(l);
@@ -1547,6 +1547,305 @@ async function loadSkills() {
   allSkills = Array.isArray(r) ? r : [];
   paintSkills();
 }
+
+/* ---------- MCP servers + plugins (approval-gated) ---------- */
+function mcpOut(text, isErr) {
+  const out = $('mcp-out');
+  if (!out) return;
+  out.classList.remove('hidden');
+  out.textContent = text || '';
+  out.style.borderColor = isErr ? '#b45454' : '';
+}
+function plgOut(text, isErr) {
+  const out = $('plg-out');
+  if (!out) return;
+  out.classList.remove('hidden');
+  out.textContent = text || '';
+  out.style.borderColor = isErr ? '#b45454' : '';
+}
+async function mcpErr(r) {
+  const d = await r.json().catch(() => ({}));
+  return ciErrText(d, r.status);
+}
+function mcpSmallBtn(label, title, fn) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.textContent = label; b.title = title || label;
+  b.style.padding = '5px 8px'; b.style.fontSize = '11px';
+  b.onclick = fn;
+  return b;
+}
+async function loadMcp() {
+  const box = $('mcp-list'); if (!box) return;
+  let d;
+  try {
+    const r = await fetch('/api/mcp/servers');
+    d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(ciErrText(d, r.status));
+  } catch (e) {
+    box.textContent = 'Could not load MCP servers: ' + (e.message || e);
+    return;
+  }
+  const servers = d.servers || [];
+  if ($('mcpcnt')) $('mcpcnt').textContent = `· ${servers.length}`;
+  box.innerHTML = '';
+  if (!servers.length) {
+    box.textContent = 'No MCP servers yet. Add a stdio or HTTP server below.';
+    return;
+  }
+  servers.forEach(s => {
+    const row = document.createElement('div');
+    row.className = 'meta';
+    const lab = document.createElement('label');
+    lab.className = 'chk';
+    lab.title = s.source === 'user' ? 'Enable or disable this server' : `Provided by ${s.source}`;
+    const cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.checked = !!s.enabled; cb.disabled = s.source !== 'user';
+    cb.onchange = async () => {
+      const r = await fetch('/api/mcp/servers/' + encodeURIComponent(s.name) + '/toggle', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: cb.checked })
+      });
+      if (!r.ok) mcpOut('Toggle failed: ' + await mcpErr(r), true);
+      loadMcp();
+    };
+    const sp = document.createElement('span');
+    const target = s.transport === 'http' ? (s.url || '') :
+      ((s.command || '') + (s.args && s.args.length ? ' ' + s.args.join(' ') : ''));
+    let line = ` ${s.name} · ${s.transport} · ${s.source}${s.connected ? ' · connected' : ''}`;
+    if (target) line += `\n   ${target}`;
+    if (s.env_count) line += `\n   env: ${s.env_keys.join(', ') || s.env_count + ' secret(s)'}`;
+    if (s.header_count) line += `\n   headers: ${s.header_keys.join(', ') || s.header_count + ' secret(s)'}`;
+    sp.textContent = line;
+    lab.append(cb, sp);
+    row.appendChild(lab);
+    const btns = document.createElement('div');
+    btns.className = 'row3';
+    btns.appendChild(mcpSmallBtn('Tools', 'Connect and list this server\'s tools', () => mcpTest(s.name)));
+    if (s.source === 'user') {
+      btns.appendChild(mcpSmallBtn('Remove', 'Remove this server', async () => {
+        const token = await requestApproval(`remove MCP server "${s.name}"`);
+        if (!token) return;
+        const r = await fetch('/api/mcp/servers/' + encodeURIComponent(s.name), {
+          method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token })
+        });
+        if (!r.ok) mcpOut('Remove failed: ' + await mcpErr(r), true);
+        else mcpOut(`Removed MCP server ${s.name}.`);
+        loadMcp();
+      }));
+    }
+    row.appendChild(btns);
+    box.appendChild(row);
+  });
+}
+async function mcpTest(name) {
+  mcpOut('Connecting to ' + name + '…');
+  try {
+    const r = await fetch('/api/mcp/servers/' + encodeURIComponent(name) + '/tools', { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(ciErrText(d, r.status));
+    const tools = d.tools || [];
+    loadMcp();
+    if (!tools.length) { mcpOut(`${name}: connected; no tools exposed.`); return; }
+    const lines = tools.map(t => {
+      const schema = t.inputSchema || {};
+      const props = schema.properties || {};
+      const req = Array.isArray(schema.required) ? schema.required : [];
+      const sig = Object.keys(props).map(p => p + (req.includes(p) ? '*' : '')).join(', ');
+      const hints = [];
+      if (t.readOnlyHint) hints.push('read-only');
+      if (t.destructiveHint) hints.push('destructive');
+      const desc = (t.description || '').split('\n')[0].slice(0, 160);
+      return `• ${t.name}(${sig})${hints.length ? ' [' + hints.join(' | ') + ']' : ''}` + (desc ? ` — ${desc}` : '');
+    });
+    mcpOut(`${name}: ${tools.length} tool(s)\n` + lines.join('\n'));
+  } catch (e) {
+    mcpOut(name + ' failed: ' + (e.message || e), true);
+  }
+}
+$('mcp-add').onclick = async e => {
+  const name = $('mcp-name').value.trim();
+  if (!name) { mcpOut('Enter a server name first.', true); return; }
+  const transport = $('mcp-transport').value;
+  const target = $('mcp-command').value.trim();
+  if (!target) {
+    mcpOut(transport === 'http' ? 'Enter the MCP server URL.' : 'Enter the server command.', true);
+    return;
+  }
+  const body = { name, transport, timeout: 30 };
+  const extra = $('mcp-env').value.trim();
+  if (transport === 'stdio') {
+    body.command = target;
+    const rawArgs = $('mcp-args').value.trim();
+    if (rawArgs) {
+      try {
+        const parsed = JSON.parse(rawArgs);
+        body.args = Array.isArray(parsed) ? parsed.map(String) : rawArgs.split(/\s+/);
+      } catch (_) { body.args = rawArgs.split(/\s+/).filter(Boolean); }
+    }
+    if (extra) {
+      try { body.env = JSON.parse(extra); }
+      catch (err) { mcpOut('Env must be a JSON object, e.g. {"KEY":"value"}.', true); return; }
+      if (!body.env || typeof body.env !== 'object' || Array.isArray(body.env)) {
+        mcpOut('Env must be a JSON object, e.g. {"KEY":"value"}.', true); return;
+      }
+    }
+  } else {
+    body.url = target;
+    if (extra) {
+      try { body.headers = JSON.parse(extra); }
+      catch (err) { mcpOut('Headers must be a JSON object, e.g. {"Authorization":"Bearer …"}.', true); return; }
+      if (!body.headers || typeof body.headers !== 'object' || Array.isArray(body.headers)) {
+        mcpOut('Headers must be a JSON object.', true); return;
+      }
+    }
+  }
+  const token = await requestApproval(`add MCP server "${name}" (${transport})`);
+  if (!token) { mcpOut('Cancelled.'); return; }
+  body.token = token;
+  e.currentTarget.disabled = true;
+  mcpOut('Saving MCP server…');
+  try {
+    const r = await fetch('/api/mcp/servers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(ciErrText(d, r.status));
+    mcpOut(`Saved MCP server ${d.name} (${d.transport}). Press Tools to connect and list its tools.`);
+    $('mcp-name').value = ''; $('mcp-command').value = '';
+    $('mcp-args').value = ''; $('mcp-env').value = '';
+    $('mcp-call-server').value = d.name;
+    loadMcp();
+  } catch (err) {
+    mcpOut('Add failed: ' + (err.message || err), true);
+  } finally {
+    e.currentTarget.disabled = false;
+  }
+};
+$('mcp-call').onclick = async e => {
+  const server = $('mcp-call-server').value.trim();
+  const tool = $('mcp-call-tool').value.trim();
+  if (!server || !tool) {
+    mcpOut('Enter a server and tool name (press Tools to see them).', true); return;
+  }
+  let args = {};
+  const rawArgs = $('mcp-call-args').value.trim();
+  if (rawArgs) {
+    try { args = JSON.parse(rawArgs); }
+    catch (err) { mcpOut('Tool arguments must be valid JSON, e.g. {"path":"."}.', true); return; }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      mcpOut('Tool arguments must be a JSON object.', true); return;
+    }
+  }
+  const preview = JSON.stringify(args);
+  const label = `call MCP tool ${server}/${tool} with ${preview.length > 160 ? preview.slice(0, 157) + '…' : preview}`;
+  const token = await requestApproval(label);
+  if (!token) { mcpOut('Cancelled.'); return; }
+  e.currentTarget.disabled = true;
+  mcpOut('Calling ' + server + '/' + tool + '…');
+  try {
+    const r = await fetch('/api/mcp/call', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ server, tool, arguments: args, token })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(ciErrText(d, r.status));
+    mcpOut(`[${d.server}/${d.tool}]${d.destructive ? ' (destructive)' : ''}\n` + (d.text || ''),
+      d.ok === false);
+  } catch (err) {
+    mcpOut('Call failed: ' + (err.message || err), true);
+  } finally {
+    e.currentTarget.disabled = false;
+  }
+};
+async function loadPlugins() {
+  const box = $('plg-list'); if (!box) return;
+  let plugins = [];
+  try {
+    const r = await fetch('/api/plugins');
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(ciErrText(d, r.status));
+    plugins = d.plugins || [];
+  } catch (e) {
+    box.textContent = 'Could not load plugins: ' + (e.message || e);
+    return;
+  }
+  if ($('plgcnt')) $('plgcnt').textContent = `· ${plugins.length}`;
+  box.innerHTML = '';
+  if (!plugins.length) {
+    box.textContent = 'No plugins installed. Install a plugin folder, .zip or .tar.gz to add skills and MCP servers.';
+    return;
+  }
+  plugins.forEach(p => {
+    const row = document.createElement('div');
+    row.className = 'meta';
+    const lab = document.createElement('label');
+    lab.className = 'chk'; lab.title = 'Enable or disable this plugin';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.checked = !!p.enabled;
+    cb.onchange = async () => {
+      const r = await fetch('/api/plugins/' + encodeURIComponent(p.name) + '/toggle', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: cb.checked })
+      });
+      if (!r.ok) plgOut('Toggle failed: ' + await mcpErr(r), true);
+      else { loadSkills(); loadMcp(); }
+      loadPlugins();
+    };
+    const sp = document.createElement('span');
+    const bits = [];
+    if (p.skills && p.skills.length) bits.push('skills: ' + p.skills.join(', '));
+    if (p.mcp_servers && p.mcp_servers.length) bits.push('MCP: ' + p.mcp_servers.join(', '));
+    sp.textContent = ` ${p.name} v${p.version} · ${p.source}` +
+      (p.description ? ` — ${p.description}` : '') +
+      (bits.length ? `\n   ${bits.join(' · ')}` : '');
+    lab.append(cb, sp);
+    row.appendChild(lab);
+    if (p.source === 'managed') {
+      const btns = document.createElement('div');
+      btns.className = 'row3';
+      btns.appendChild(mcpSmallBtn('Uninstall', 'Uninstall this plugin', async () => {
+        const token = await requestApproval(`uninstall plugin "${p.name}"`);
+        if (!token) return;
+        const r = await fetch('/api/plugins/' + encodeURIComponent(p.name), {
+          method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) plgOut('Uninstall failed: ' + ciErrText(d, r.status), true);
+        else { plgOut(`Uninstalled plugin ${p.name}.`); loadSkills(); loadMcp(); }
+        loadPlugins();
+      }));
+      row.appendChild(btns);
+    }
+    box.appendChild(row);
+  });
+}
+$('plg-install').onclick = async e => {
+  const source = $('plg-src').value.trim();
+  if (!source) { plgOut('Enter a plugin folder or archive path first.', true); return; }
+  const token = await requestApproval(`install plugin from "${source}"`);
+  if (!token) { plgOut('Cancelled.'); return; }
+  e.currentTarget.disabled = true;
+  plgOut('Installing plugin…');
+  try {
+    const r = await fetch('/api/plugins/install', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source, token })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(ciErrText(d, r.status));
+    plgOut(`Installed plugin ${d.name} v${d.version} (${d.skills.length} skill(s), ` +
+      `${d.mcp_servers.length} MCP server(s)).`);
+    $('plg-src').value = '';
+    loadPlugins(); loadSkills(); loadMcp();
+  } catch (err) {
+    plgOut('Install failed: ' + (err.message || err), true);
+  } finally {
+    e.currentTarget.disabled = false;
+  }
+};
 $('skq').addEventListener('input', paintSkills);
 $('mgo').onclick = async () => {
   const r = await (await fetch('/api/memory/search?q=' + encodeURIComponent($('mq').value))).json();
