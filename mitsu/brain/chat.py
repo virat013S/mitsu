@@ -133,14 +133,22 @@ def _fallback_candidates(failed: str) -> list[tuple[str, str]]:
     """Other cloud brains worth trying, never the local Ollama model.
 
     A user who picked a cloud provider should not silently land on a slow
-    local model. Pollinations and Gemini are the usual keyless/configured
-    pair; the rest are included only when their key is present.
+    local model. A user who picked the local Ollama brain must not have their
+    prompt sent to a cloud provider behind their back either: local stays
+    local, and a local failure is reported as the local error it was.
     """
     from ..providers.registry import list_configured
+    rows = list_configured()
+    if failed == "ollama":
+        return []
+    for row in rows:
+        if row.get("name") == failed and (row.get("local")
+                                          or row.get("kind") == "ollama"):
+            return []
     preferred = ("pollinations", "gemini", "openai", "openrouter",
                  "anthropic", "custom", "zen", "go")
     out: list[tuple[str, str]] = []
-    for row in list_configured():
+    for row in rows:
         name = row.get("name", "")
         kind = row.get("kind", name)
         if name == failed or kind == "ollama" or not row.get("usable", True):
@@ -162,8 +170,10 @@ async def _fallback_chat(messages, failed: str, route_reason: str, why: str = ""
     """Last resort when the chosen brain is unusable (locked/auth/dead):
     hand the turn to another configured cloud brain, and say who took over.
 
-    Local Ollama is deliberately excluded: choosing a cloud provider must not
-    turn into a slow local answer. A rate limit is reported, not hidden.
+    Local Ollama is deliberately excluded both ways: choosing a cloud provider
+    must not turn into a slow local answer, and choosing local Ollama must not
+    send the prompt to a cloud provider. A rate limit or local outage is
+    reported, not hidden.
     """
     kind = getattr(err, "kind", "") if isinstance(err, ProviderError) else ""
     retry = getattr(err, "retry_after", None) if isinstance(err, ProviderError) else None
@@ -455,6 +465,12 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
             text = (f"{provider_name}/{model} is rate-limited"
                     f"{f' ({e.message})' if e.message else ''}.{wait}, "
                     "or pick another provider in Settings.")
+        elif provider_name == "ollama":
+            text = (f"Hmm — ollama/{model} didn't answer ({e}). Check that "
+                    "Ollama is running and that model is installed "
+                    "(`ollama list`), or pick another model in Settings. "
+                    "Your message stayed local; it wasn't sent to a cloud "
+                    "provider.")
         else:
             text = (f"Hmm — {provider_name}/{model} isn't reachable ({e}). "
                     "Check the provider key, balance, or model.")

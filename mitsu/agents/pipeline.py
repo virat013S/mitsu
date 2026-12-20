@@ -31,7 +31,19 @@ def _transient(exc: Exception) -> bool:
     return any(sign in text for sign in _TRANSIENT)
 
 
+def _primary_is_local(provider: str) -> bool:
+    if provider == "ollama":
+        return True
+    try:
+        from ..providers.registry import configured_providers
+        cfg = configured_providers().get(provider) or {}
+        return cfg.get("kind", provider) == "ollama"
+    except Exception:
+        return False
+
+
 def _fallback_pairs(provider: str, model: str) -> list[tuple[str, str]]:
+    primary_local = _primary_is_local(provider)
     pairs: list[tuple[str, str]] = []
     try:
         from ..providers.registry import alternate_models
@@ -47,7 +59,13 @@ def _fallback_pairs(provider: str, model: str) -> list[tuple[str, str]]:
             name = row.get("name", "")
             if not name or name == provider:
                 continue
-            if not (row.get("has_key") or row.get("local")):
+            local = bool(row.get("local") or row.get("kind") == "ollama")
+            # Never cross the local/cloud boundary silently: a cloud choice
+            # must not become local Ollama, and a local choice must not leak
+            # the prompt to a cloud provider when the local model fails.
+            if local != primary_local:
+                continue
+            if not (row.get("has_key") or local):
                 continue
             candidate = row.get("default_model") or ""
             if name == "ollama":

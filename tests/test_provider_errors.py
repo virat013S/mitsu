@@ -77,3 +77,38 @@ def test_rate_limit_without_cloud_fallback_is_clear_not_ollama(monkeypatch):
     assert "Retry in about 13s" in r.text
     assert "ollama" not in r.text.lower()
     assert r.provider == "pollinations" and r.model == "openai"
+
+
+def test_local_ollama_failure_stays_local(monkeypatch):
+    """Picking local Ollama must never leak the prompt to a cloud fallback."""
+    rows = [
+        {"name": "gemini", "kind": "gemini", "has_key": True,
+         "default_model": "gemini-2.5-flash"},
+        {"name": "pollinations", "kind": "pollinations", "has_key": True,
+         "default_model": "openai"},
+        {"name": "ollama", "kind": "ollama", "local": True,
+         "has_key": True, "default_model": "lfm3-omni:2b"},
+    ]
+    monkeypatch.setattr("mitsu.providers.registry.list_configured", lambda: rows)
+    called = []
+
+    class Cloud:
+        async def chat(self, messages, model, **kw):
+            called.append(("cloud", model))
+            return ChatResult("cloud answer", model=model, provider="gemini")
+
+    class Local:
+        async def chat(self, messages, model, **kw):
+            raise RuntimeError("connection refused on 127.0.0.1:11434")
+
+    monkeypatch.setattr(C, "get_provider",
+                        lambda name: Local() if name == "ollama" else Cloud())
+    r = asyncio.run(C.reply("hey", UserProfile(), MemoryStore(),
+                            "ollama", "lfm3-omni:2b", auto_route=False))
+    assert called == []
+    assert r.provider == "ollama" and r.model == "lfm3-omni:2b"
+    assert "ollama/lfm3-omni:2b" in r.text
+    assert "connection refused" in r.text
+    assert "didn't answer — this came from" not in r.text
+    assert "wasn't sent to a cloud provider" in r.text
+    assert C._fallback_candidates("ollama") == []

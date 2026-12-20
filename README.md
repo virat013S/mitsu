@@ -825,9 +825,12 @@ you pinned is never silently swapped for local Ollama: if it is rate-limited
 which provider failed and why. When another configured cloud provider is
 available it may answer instead, and the reply is labelled with the provider
 and model that actually answered. If nothing can answer, the error is shown
-plainly rather than filled with a local reply. While a response is pending the
-status pill shows `WORKING`; there is no synthetic 2.5-second "waiting for the
-model" notice.
+plainly rather than filled with a local reply. The same boundary holds in
+reverse: when you pick local Ollama, an unreachable server or missing model is
+reported as that local error (with a `ollama list` hint) and your message is
+never sent to a cloud provider as a fallback. Cloud use is always your choice.
+While a response is pending the status pill shows `WORKING`; there is no
+synthetic 2.5-second "waiting for the model" notice.
 
 Useful environment variables:
 

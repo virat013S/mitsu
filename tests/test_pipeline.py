@@ -68,3 +68,22 @@ def test_stage_falls_back_to_another_ai_when_the_first_fails(monkeypatch):
     # one retry on the named provider, then the fallback
     assert calls[0] == ("bad", "gemini-2.5-flash")
     assert calls[-1] == ("good", "g1")
+
+
+def test_fallback_pairs_never_cross_local_cloud_boundary(monkeypatch):
+    rows = [
+        {"name": "ollama", "kind": "ollama", "local": True, "has_key": True,
+         "default_model": "qwen2.5:7b"},
+        {"name": "gemini", "kind": "gemini", "has_key": True,
+         "default_model": "gemini-2.5-flash"},
+    ]
+    monkeypatch.setattr("mitsu.providers.registry.list_configured", lambda: rows)
+    monkeypatch.setattr(
+        "mitsu.providers.registry.alternate_models",
+        lambda p, m: ["qwen2.5:3b"] if p == "ollama" else ["gemini-2.5-pro"])
+    local = pipeline._fallback_pairs("ollama", "lfm3-omni:2b")
+    assert ("ollama", "qwen2.5:3b") in local
+    assert all(p == "ollama" for p, _ in local)
+    cloud = pipeline._fallback_pairs("gemini", "gemini-2.5-flash")
+    assert ("gemini", "gemini-2.5-pro") in cloud
+    assert all(p != "ollama" for p, _ in cloud)
