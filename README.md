@@ -65,6 +65,12 @@ Mitsu and nothing else.
   card with approval, toggle it on/off, or uninstall managed plugins. Archives
   are validated against path traversal, symlinks, absolute paths, and size
   limits before anything lands in your plugin folder.
+- Runs a real multi-agent fleet in parallel: a planning agent splits a goal
+  into 2–5 specialist subtasks (or you pick the specialists), workers run
+  concurrently in their own child tasks, research workers cite fresh web
+  search results, and a synthesis turn merges the surviving reports. Start it
+  from the Agent fleet card, `/fleet <goal>`, or “use the fleet to …”; workers
+  only read and report and never touch files or run commands.
 - Hands real coding work to OpenCode in your workspace when you ask for it
   (`/work fix the failing test`). OpenCode reads, edits, and runs the project;
   Mitsu reports what it changed and which tools it used.
@@ -638,6 +644,50 @@ calls.
 REST routes: `GET /api/plugins`, `POST /api/plugins/install` (approval),
 `POST /api/plugins/<name>/toggle`, and `DELETE /api/plugins/<name>` (approval).
 In chat, `list plugins` shows installed plugins.
+
+## Agent fleet
+
+The **Agent fleet** card in the sidebar runs a multi-agent orchestration on
+one goal:
+
+1. A planning agent splits the goal into 2–5 independent subtasks naming one
+   built-in specialist per subtask (`general`, `coding`, `planning`,
+   `debugging`, `docs`, `research`). If its reply is not usable JSON, or the
+   planner call fails, Mitsu uses a deterministic specialist split instead.
+2. Specialist workers run in parallel (up to 4 at once by default, configurable
+   to 2–4 in the card) in their own child tasks with status, logs, and output.
+   `research` workers first gather real web search results and pass source URLs
+   into the report and synthesis prompt.
+3. A synthesis turn combines the surviving reports into one answer, noting
+   disagreements and keeping source URLs. If synthesis fails, the card and chat
+   fall back to a structured report of the specialist outputs.
+
+Start it from the card (type a goal, optionally check specific specialists;
+leave all unchecked to let the planner split it, choose max workers and whether
+to synthesize), with `/fleet <goal>` in chat, or by asking “use the fleet to …”,
+“have your agents research …”, or “run parallel agents to …”. When started
+from chat, the final report is posted back into the chat as a Mitsu message.
+
+Workers only read, reason, search, and report. They never write files, run
+commands, or claim work that was not done. Each worker and the planner use the
+same provider/model as the run, with the same locality-safe fallback boundary
+as chat: a local Ollama run never falls back to a cloud provider, and a cloud
+run never silently switches to Ollama. Active fleet runs are included in
+mid-run model switching (`POST /api/model/switch`, `POST /api/tasks/<id>/model`,
+WebSocket `model.switch`): in-flight calls finish on their model, waiting
+workers and synthesis switch to the new one. Runs can be cancelled from the
+card, `/stop`, or the API, and the parent task supports pause/resume/cancel.
+
+REST routes: `GET /api/fleet` (recent run summaries + specialist list),
+`POST /api/fleet/start` (`goal`, optional `provider`/`model`, `subtasks`,
+`max_workers`, `synthesize`, `origin`), `GET /api/fleet/<run_id>`, and
+`POST /api/fleet/<run_id>/cancel`. WebSocket events: `fleet.plan`,
+`fleet.worker` (running/completed/failed updates), and `fleet.done`.
+
+Limits: up to 6 subtasks per run, 4 parallel workers, 30 runs kept in memory
+per server process (finished runs are pruned first), and worker outputs are
+truncated before synthesis. A failed worker is isolated and noted in the final
+report; the run fails only if every worker fails.
 
 ## Personality
 

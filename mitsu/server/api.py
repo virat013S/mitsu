@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ..brain import agent as agent_layer
+from ..agents import fleet
 from ..agents import live as live_runs
 from ..agents import questions as question_registry
 from ..brain.chat import reply, reply_stream
@@ -282,19 +283,29 @@ class ModelSwitchIn(BaseModel):
     task: str = ""
 
 
+def _switch_models(task: str | None, provider: str, model: str) -> dict:
+    """Switch live models across coding/desk loops and active fleet runs."""
+    res = live_runs.switch_model(task, provider, model, _profile)
+    fleet_changed = fleet.switch_model(provider, model, task or "all")
+    if fleet_changed:
+        if not res.get("ok"):
+            res = {"ok": True, "provider": provider, "model": model,
+                   "scope": task or "all", "at": time.time(), "changed": []}
+        res["changed"] = list(res.get("changed") or []) + fleet_changed
+    return res
+
+
 @app.post("/api/tasks/{tid}/model")
 async def switch_task_model(tid: str, body: ModelSwitchIn):
     """Switch the live model for one active coding task (or desk scope)."""
-    res = live_runs.switch_model(tid or body.task, body.provider, body.model,
-                                 _profile)
+    res = _switch_models(tid or body.task, body.provider, body.model)
     await broadcast({"type": "model.switched", **res})
     return res
 
 
 @app.post("/api/model/switch")
 async def switch_model(body: ModelSwitchIn):
-    res = live_runs.switch_model(body.task or None, body.provider, body.model,
-                                 _profile)
+    res = _switch_models(body.task or None, body.provider, body.model)
     await broadcast({"type": "model.switched", **res})
     return res
 
@@ -618,9 +629,9 @@ async def ws_chat(ws: WebSocket):
                 await ws.send_text(json.dumps({"type": "idle"}))
                 continue
             if msg.get("type") == "model.switch":
-                res = live_runs.switch_model(
+                res = _switch_models(
                     msg.get("task"), msg.get("provider", ""),
-                    msg.get("model", ""), _profile)
+                    msg.get("model", ""))
                 await broadcast({"type": "model.switched", **res})
                 await ws.send_text(json.dumps({
                     "type": "message", "text": live_runs.summary(res),
@@ -1508,6 +1519,58 @@ async def research_result(tid: str):
     t = tasks.get(tid)
     return {"status": t.status if t else "missing", "logs": t.logs if t else [],
             "report": t.output if t else ""}
+
+
+# ---- multi-agent fleet ----
+
+class FleetIn(BaseModel):
+    goal: str = ""
+    provider: str | None = None
+    model: str | None = None
+    subtasks: list[dict] | None = None
+    max_workers: int = 4
+    synthesize: bool = True
+    origin: str = "ui"
+
+
+@app.get("/api/fleet")
+async def fleet_runs():
+    return {"runs": fleet.list_runs(limit=8), "agents": list_agents()}
+
+
+@app.post("/api/fleet/start")
+async def fleet_start(f: FleetIn):
+    from ..providers.registry import resolve_auto
+    goal = " ".join((f.goal or "").strip().split())
+    if not goal and not f.subtasks:
+        raise HTTPException(400, "Tell the fleet what to work on.")
+    prov, mod = resolve_auto(f.provider or _profile.default_provider,
+                             f.model or _profile.default_model, goal,
+                             prefer_deep=True)
+    try:
+        run = fleet.start(goal, profile=_profile, tm=tasks, provider=prov,
+                          model=mod, subtasks=f.subtasks,
+                          max_workers=f.max_workers, synthesize=f.synthesize,
+                          on_event=broadcast, origin=(f.origin or "ui")[:16])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, **run}
+
+
+@app.get("/api/fleet/{run_id}")
+async def fleet_get(run_id: str):
+    run = fleet.get(run_id)
+    if not run:
+        raise HTTPException(404, "No such fleet run.")
+    return fleet.public(run)
+
+
+@app.post("/api/fleet/{run_id}/cancel")
+async def fleet_cancel(run_id: str):
+    cancelled = fleet.cancel(run_id)
+    if not cancelled and fleet.get(run_id) is None:
+        raise HTTPException(404, "No such fleet run.")
+    return {"ok": True, "cancelled": cancelled}
 
 
 @app.post("/api/browser/fetch")

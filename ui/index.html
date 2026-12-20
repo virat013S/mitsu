@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Mitsu</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='5.5' fill='none' stroke='%234c9aff' stroke-width='1.8'/></svg>"/>
-<link rel="stylesheet" href="/ui/styles.css?v=20261219b"/>
+<link rel="stylesheet" href="/ui/styles.css?v=20261220c"/>
 </head>
 <body class="booting">
 <div id="boot">
@@ -258,6 +258,31 @@
         <div id="tasks" class="meta">none</div>
       </section>
 
+      <section class="card" id="fleet-card">
+        <h4>Agent fleet</h4>
+        <p class="meta">Run specialist agents in parallel on one goal. Workers only read and report — no files or commands.</p>
+        <textarea id="fleet-goal" rows="2" placeholder="Goal, e.g. compare local LLM runtimes for this laptop" aria-label="Fleet goal"></textarea>
+        <div id="fleet-agents" class="fleetagents meta">loading agents…</div>
+        <p class="metasmall">Leave all unchecked to let the planning agent split the goal; check specialists to assign each the goal directly.</p>
+        <div class="row2 fleetrow">
+          <label class="fleetfield" for="fleet-max">Parallel workers
+            <select id="fleet-max" aria-label="Maximum parallel workers">
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4" selected>4</option>
+            </select>
+          </label>
+          <label class="chk"><input type="checkbox" id="fleet-synth" checked/><span>Synthesize report</span></label>
+        </div>
+        <div class="row2">
+          <button id="fleet-start" type="button">Run fleet</button>
+          <button id="fleet-stop" type="button" disabled>Stop</button>
+        </div>
+        <div id="fleet-status" class="meta">No fleet run yet</div>
+        <div id="fleet-workers" class="fleetworkers"></div>
+        <pre id="fleet-out" class="panelout hidden" tabindex="0"></pre>
+      </section>
+
       <section class="card">
         <h4>Terminal</h4>
         <div id="termrail-info" class="meta">No sessions yet</div>
@@ -456,7 +481,7 @@
     <div class="meta">/ focus input · Enter to send · Shift+Enter for a new line · Alt+M mic · Alt+A always listen ·
 Alt+T terminal · Alt+O model library · Alt+R research · Alt+F files · Alt+S settings · Esc stop voice / close · Ctrl+Shift+X stop everything</div>
     <h3>Commands</h3>
-    <div class="meta">/help /build &lt;goal&gt; /research &lt;q&gt; /remember &lt;fact&gt; /forget &lt;word&gt; /memory
+    <div class="meta">/help /build &lt;goal&gt; /research &lt;q&gt; /fleet &lt;goal&gt; /remember &lt;fact&gt; /forget &lt;word&gt; /memory
   /model [provider] [model] /voice &lt;name&gt; /tasks /pull &lt;ollama-model&gt; /work &lt;task&gt; /shot /what [question] /clear /stop /always</div>
     <h3>Try</h3>
     <div class="meta">open browser and type mitsu desktop agent · go to github.com ·
@@ -467,6 +492,6 @@ find hee-hee_hanush in my disk</div>
 </div>
 
 <div id="pet" class="pet hidden"><span id="pface"></span><span id="pmsg"></span></div>
-<script src="/ui/app.js?v=20261220b"></script>
+<script src="/ui/app.js?v=20261220c"></script>
 </body>
 </html>

@@ -529,6 +529,29 @@ body.paper .qrow button,body.paper .qrow button:hover{color:#fff}
 #lm-out{margin-top:8px}
 #lm-switch:disabled{opacity:.55;cursor:progress}
 
+/* ---------- agent fleet ---------- */
+.fleetagents{display:flex;flex-wrap:wrap;gap:4px 10px;margin:8px 0 4px}
+.fleetagents .chk{margin:0;font-size:12px;gap:5px}
+.fleetagents .chk input{width:14px;height:14px}
+.metasmall{color:var(--muted);font:10px/1.45 var(--mono);margin:4px 0 0;overflow-wrap:anywhere}
+.fleetrow{align-items:end;margin-top:10px}
+.fleetfield{display:flex;flex-direction:column;gap:4px;margin:0;font:9px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.fleetfield select{padding:6px 8px;font:12px/1.2 var(--sans)}
+.fleetrow .chk{margin:0 0 5px;font-size:12px}
+#fleet-workers{margin-top:6px}
+.fleetworker{display:flex;width:100%;align-items:center;gap:6px;margin:3px 0;padding:5px 6px;background:transparent;border:1px solid transparent;border-radius:6px;text-align:left;font:11px/1.3 var(--mono);color:var(--muted)}
+.fleetworker:hover{background:var(--panel2);border-color:var(--line);color:var(--fg)}
+.fleetworker .fleetdot{flex:none;width:12px;text-align:center;color:var(--muted)}
+.fleetworker.running .fleetdot{color:var(--accent)}
+.fleetworker.done .fleetdot{color:var(--green)}
+.fleetworker.failed .fleetdot{color:var(--red)}
+.fleetworker .fleetname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg)}
+.fleetworker.failed .fleetname{color:var(--red)}
+.fleetworker .fleetst{flex:none;font-size:10px;color:var(--muted)}
+#fleet-start:disabled,#fleet-stop:disabled{opacity:.45;cursor:default}
+#fleet-out{margin-top:8px;max-height:220px}
+#fleet-goal{resize:vertical;min-height:52px}
+
 @media (prefers-reduced-motion:reduce){
   *{scroll-behavior:auto!important;transition:none!important;animation:none!important}
 }

@@ -12,6 +12,9 @@ let AC = null, analyser = null, audioEl = null, synthOK = false;
 let termSessions = [], termActive = '', termSeen = new Set(), termOpen = false;
 let termBaselineDone = false, termCreating = false, termOutput = '', termWsPainted = 0;
 let termWS = null, termWSId = '', termWSRetry = null, termHistory = [], termHistIdx = 0;
+// agent fleet state
+let fleetRun = null, fleetPicked = -1, fleetAgents = [], fleetWatchTimer = null;
+const FLEET_ACTIVE = ['queued', 'planning', 'running', 'synthesizing'];
 
 /* ---------- reactor ---------- */
 const cv = $('reactor'), ctx = cv.getContext('2d');
@@ -390,7 +393,7 @@ async function boot() {
   $('froot').value = profile.workspace_dir || '';
   $('git-cwd').value = profile.workspace_dir || '';
   $('ci-root').value = profile.workspace_dir || '';
-  connect(); loadAuto(); loadSkills(); loadMcp(); loadPlugins(); refreshTasks(); loadMem(); loadWake(); refreshOllama();
+  connect(); loadAuto(); loadSkills(); loadMcp(); loadPlugins(); refreshTasks(); refreshFleet(); loadMem(); loadWake(); refreshOllama();
   refreshQuestions(); fillLiveModels();
   loadCiServers();
   if ((profile.workspace_dir || '').trim()) refreshGit(true);
@@ -833,6 +836,26 @@ function connect() {
       speak(`${m.title}. ${m.body}`);
     }
     if (m.type === 'research.done') act.textContent = 'Report ready';
+    if (m.type === 'fleet.plan' && m.run) {
+      if (!fleetRun || fleetRun.id !== m.run.id) fleetPicked = -1;
+      renderFleet(m.run, true);
+      watchFleet(m.run.id);
+    }
+    if (m.type === 'fleet.worker') fleetWorkerEvent(m);
+    if (m.type === 'fleet.done') {
+      if (fleetWatchTimer) { clearInterval(fleetWatchTimer); fleetWatchTimer = null; }
+      if (m.run) renderFleet(m.run, true);
+      refreshTasks();
+      if (m.origin === 'chat' && m.text) {
+        streamEl = null; streamBody = null;
+        const sub = `${m.provider || ''}/${m.model || ''}`.replace(/^\/|\/$/g, '');
+        addMsg('MITSU', m.text, sub);
+        meta.textContent = `model ${m.model || ''} · fleet ${m.run ? m.run.id : ''}`;
+        act.textContent = m.ok ? 'Fleet report ready' : 'Fleet failed';
+      } else if (m.run && m.run.status === 'failed') {
+        act.textContent = 'Fleet failed';
+      }
+    }
     if (m.type === 'wake') {
       setState('listening', 'YES?');
       addMsg('MITSU', `Yes? Listening… (${m.word || 'wake'})`);
@@ -1045,6 +1068,10 @@ async function slash(t) {
       break;
     case 'work': case 'code':
       if (arg) sendChat('build ' + arg); else say('Usage: /work <task> — Mitsu builds it in your workspace.');
+      break;
+    case 'fleet':
+      if (arg) startFleet(arg, 'chat');
+      else say('Usage: /fleet <goal> — parallel specialist agents research and report; no files or commands.');
       break;
     case 'skills':
       sendChat('list skills');
@@ -1420,6 +1447,175 @@ async function refreshTasks() {
     });
   } catch (e) {}
 }
+/* ---------- multi-agent fleet ---------- */
+function fleetAgentLabel(id) {
+  const a = (fleetAgents || []).find(x => x.id === id);
+  return a ? (a.name || a.id).replace(/\s+Agent$/i, '') : id;
+}
+async function loadFleetAgents() {
+  try {
+    const list = await (await fetch('/api/agents')).json();
+    if (Array.isArray(list) && list.length) fleetAgents = list;
+  } catch (e) {}
+  const box = $('fleet-agents');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!fleetAgents.length) { box.textContent = 'no agents available'; return; }
+  fleetAgents.forEach(a => {
+    const lab = document.createElement('label');
+    lab.className = 'chk';
+    lab.title = a.description || '';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.className = 'fleet-pick'; cb.value = a.id;
+    const span = document.createElement('span');
+    span.textContent = fleetAgentLabel(a.id);
+    lab.append(cb, span);
+    box.appendChild(lab);
+  });
+}
+function renderFleet(run, showFinal) {
+  if (!run || !run.id) return;
+  if (!fleetRun || fleetRun.id !== run.id) fleetPicked = -1;
+  fleetRun = run;
+  const active = FLEET_ACTIVE.includes(run.status);
+  const pct = Math.round((run.progress || 0) * 100);
+  $('fleet-status').textContent =
+    `${run.id} · ${run.status} · ${pct}% · ${run.provider || '?'}/${run.model || '?'}` +
+    (run.error ? `\n${run.error}` : '');
+  $('fleet-start').disabled = active;
+  $('fleet-stop').disabled = !active;
+  const box = $('fleet-workers'); box.innerHTML = '';
+  (run.workers || []).forEach((w, i) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    const cls = w.status === 'completed' ? 'done' : w.status === 'running' ? 'running'
+      : w.status === 'failed' ? 'failed' : '';
+    row.className = 'fleetworker ' + cls;
+    row.title = w.prompt || w.title || '';
+    const dot = document.createElement('span'); dot.className = 'fleetdot';
+    dot.textContent = w.status === 'running' ? '●' : w.status === 'completed' ? '✓'
+      : w.status === 'failed' ? '✕' : w.status === 'cancelled' ? '–' : '○';
+    const name = document.createElement('span'); name.className = 'fleetname';
+    name.textContent = `${fleetAgentLabel(w.agent)} — ${w.title || ''}`;
+    const st = document.createElement('span'); st.className = 'fleetst';
+    st.textContent = w.status;
+    row.append(dot, name, st);
+    row.onclick = () => {
+      fleetPicked = i;
+      const out = $('fleet-out');
+      out.textContent = w.output || w.error || `${fleetAgentLabel(w.agent)} — ${w.title}\nstatus: ${w.status}` +
+        (w.prompt ? `\n\n${w.prompt}` : '');
+      out.classList.remove('hidden');
+    };
+    box.appendChild(row);
+  });
+  const out = $('fleet-out');
+  const finalText = run.output || (run.error ? `Fleet run failed: ${run.error}` : '');
+  if (showFinal && finalText && (fleetPicked < 0 || !active)) {
+    out.textContent = finalText; out.classList.remove('hidden');
+  }
+}
+function fleetWorkerEvent(m) {
+  if (!fleetRun || fleetRun.id !== m.run_id || !m.worker) return;
+  const list = fleetRun.workers || (fleetRun.workers = []);
+  const i = list.findIndex(w => w.id === m.worker.id);
+  if (i >= 0) list[i] = m.worker; else list.push(m.worker);
+  if (typeof m.progress === 'number') fleetRun.progress = m.progress;
+  if (fleetRun.status === 'queued' || fleetRun.status === 'planning') fleetRun.status = 'running';
+  renderFleet(fleetRun, false);
+  if (fleetPicked === i && (m.worker.output || m.worker.error)) {
+    $('fleet-out').textContent = m.worker.output || m.worker.error;
+    $('fleet-out').classList.remove('hidden');
+  }
+  refreshTasks();
+}
+function watchFleet(id) {
+  if (fleetWatchTimer) { clearInterval(fleetWatchTimer); fleetWatchTimer = null; }
+  if (!id) return;
+  fleetWatchTimer = setInterval(async () => {
+    try {
+      const r = await (await fetch('/api/fleet/' + encodeURIComponent(id))).json();
+      if (!r || !r.id) return;
+      // Never let a stale poll overwrite a newer run in the card.
+      if (fleetRun && fleetRun.id !== r.id) {
+        const cur = FLEET_ACTIVE.includes(fleetRun.status);
+        if (cur || fleetRun.created > r.created) {
+          clearInterval(fleetWatchTimer); fleetWatchTimer = null; return;
+        }
+      }
+      renderFleet(r, true);
+      if (!FLEET_ACTIVE.includes(r.status)) {
+        clearInterval(fleetWatchTimer); fleetWatchTimer = null; refreshTasks();
+      }
+    } catch (e) {}
+  }, 1500);
+}
+async function startFleet(goal, origin) {
+  goal = (goal || '').trim();
+  if (!goal) {
+    $('fleet-status').textContent = 'Type a goal for the fleet first.';
+    $('fleet-goal').focus();
+    return;
+  }
+  const picked = [...document.querySelectorAll('#fleet-agents .fleet-pick:checked')].map(c => c.value);
+  const payload = {
+    goal, origin: origin || 'ui',
+    max_workers: parseInt($('fleet-max').value, 10) || 4,
+    synthesize: $('fleet-synth').checked,
+  };
+  if (picked.length) {
+    payload.subtasks = picked.map(id => ({
+      agent: id,
+      title: `${fleetAgentLabel(id)} task`,
+      prompt: `Work on this goal from your ${fleetAgentLabel(id)} specialty:\n${goal}`,
+    }));
+  }
+  $('fleet-start').disabled = true;
+  $('fleet-status').textContent = 'Starting fleet…';
+  try {
+    const r = await (await fetch('/api/fleet/start', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })).json();
+    if (!r.ok && !r.id) {
+      $('fleet-status').textContent = r.detail || r.error || 'Fleet start failed.';
+      $('fleet-start').disabled = false;
+      return;
+    }
+    $('fleet-goal').value = '';
+    renderFleet(r, true);
+    watchFleet(r.id);
+  } catch (e) {
+    $('fleet-status').textContent = 'Fleet start failed: ' + (e.message || e);
+    $('fleet-start').disabled = false;
+  }
+}
+async function refreshFleet() {
+  await loadFleetAgents();
+  try {
+    const r = await (await fetch('/api/fleet')).json();
+    const latest = (r.runs || [])[0];
+    if (!latest || fleetRun) return;
+    const full = await (await fetch('/api/fleet/' + encodeURIComponent(latest.id))).json();
+    if (full && full.id) {
+      renderFleet(full, true);
+      if (FLEET_ACTIVE.includes(full.status)) watchFleet(full.id);
+    }
+  } catch (e) {}
+}
+$('fleet-start').onclick = () => startFleet($('fleet-goal').value, 'ui');
+$('fleet-stop').onclick = async () => {
+  if (!fleetRun || !FLEET_ACTIVE.includes(fleetRun.status)) return;
+  $('fleet-status').textContent = `Cancelling ${fleetRun.id}…`;
+  $('fleet-stop').disabled = true;
+  try {
+    await fetch('/api/fleet/' + encodeURIComponent(fleetRun.id) + '/cancel', { method: 'POST' });
+    watchFleet(fleetRun.id);
+  } catch (e) {}
+};
+$('fleet-goal').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); startFleet($('fleet-goal').value, 'ui'); }
+});
 // server-initiated approval for a real agent action (command, write, shot)
 function askAgentApproval(a) {
   $('ap-why').textContent =

@@ -23,6 +23,7 @@ class Task:
     started: float = 0.0
     ended: float = 0.0
     output: str = ""
+    parent: str = ""
 
 
 class TaskManager:
@@ -31,9 +32,10 @@ class TaskManager:
         self._cancel: set[str] = set()
         self._pause: set[str] = set()
 
-    def create(self, name: str, agent: str = "assistant", model: str = "") -> Task:
+    def create(self, name: str, agent: str = "assistant", model: str = "",
+               parent: str = "") -> Task:
         t = Task(id=uuid.uuid4().hex[:8], name=name, agent=agent, model=model,
-                 started=time.time())
+                 started=time.time(), parent=parent)
         self.tasks[t.id] = t
         return t
 

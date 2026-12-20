@@ -843,6 +843,30 @@ _PLUGINS = re.compile(
     re.I,
 )
 
+_FLEET_CMD = re.compile(r"^/fleet(?:\s+(.*))?$", re.I | re.S)
+_FLEET_PATTERNS = (
+    re.compile(
+        r"^(?:start|run|launch|use|spin\s+up|assemble|ask)\s+"
+        r"(?:the\s+|a\s+|your\s+)?(?:multi[- ]agent\s+)?fleet\b"
+        r"(?:\s+(?:to|on|for))?\s+(.+)$", re.I | re.S),
+    re.compile(
+        r"^(?:start|run|launch)\s+(?:a\s+|the\s+|your\s+)?multi[- ]agent\s+"
+        r"(?:run|team|workflow|session|fleet)\b"
+        r"(?:\s+(?:to|on|for))?\s+(.+)$", re.I | re.S),
+    re.compile(
+        r"^(?:have|send|get|let)\s+your\s+(?:agents|specialists|team)\s+"
+        r"((?:work\s+on|research|investigate|analy[sz]e|plan|review|compare|"
+        r"look\s+into)\s+.+)$", re.I | re.S),
+    re.compile(
+        r"^(?:run|spin\s+up)\s+(?:some\s+)?parallel\s+"
+        r"(?:agents|workers|specialists)\s+(?:to|on|for)\s+(.+)$",
+        re.I | re.S),
+    re.compile(
+        r"^(?:use|start|run|launch)\s+(?:a\s+|the\s+)?multi[- ]agent\s+"
+        r"(?:task|mode|session|agents?)\s*(?::|\-|to|on|for)?\s+(.+)$",
+        re.I | re.S),
+)
+
 _CAPS = re.compile(
     r"^(?:what can you do|what are you able to do|your (?:skills|tools|capabilities)|"
     r"what kind of agent are you|are you an agent|who are you)\??$",
@@ -2051,6 +2075,59 @@ async def _mcp_action(text: str) -> AgentReply | None:
     return None
 
 
+async def _fleet_action(text: str, profile: UserProfile,
+                        provider: str | None, model: str | None,
+                        emit: Emit, activity: list[str]) -> AgentReply | None:
+    """Start a parallel fleet run from /fleet or an explicit fleet request."""
+    stripped = (text or "").strip()
+    cmd = _FLEET_CMD.match(stripped)
+    explicit = cmd is not None
+    goal = (cmd.group(1) or "").strip() if explicit else ""
+    if not explicit:
+        cleaned = _strip_polite(stripped)
+        for pattern in _FLEET_PATTERNS:
+            match = pattern.match(cleaned)
+            if match:
+                goal = match.group(1).strip()
+                break
+        else:
+            return None
+        if len(goal) < 4:
+            return None
+    goal = " ".join(goal.strip().strip("\"'").split()).rstrip(" .")
+    if not goal:
+        return AgentReply(
+            "Tell the fleet what to work on, e.g. “/fleet compare local LLM "
+            "runtimes for 8 GB RAM and plan a coding setup”. Workers run in "
+            "parallel and only read and report — no files or commands are "
+            "touched.",
+            "agent: fleet usage")
+    from ..agents import fleet as fleet_mod
+    from ..providers.registry import resolve_auto
+    from ..server import api as _api
+    prov, mod = resolve_auto(provider or profile.default_provider,
+                             model or profile.default_model, goal,
+                             prefer_deep=True)
+    try:
+        run = fleet_mod.start(goal, profile=profile, tm=_api.tasks,
+                              provider=prov, model=mod,
+                              on_event=_api.broadcast, origin="chat")
+    except ValueError as exc:
+        return AgentReply(f"I couldn't start the fleet: {exc}",
+                          "agent: fleet failed")
+    except Exception as exc:
+        return AgentReply(
+            f"I couldn't start the fleet: {type(exc).__name__}: {exc}",
+            "agent: fleet failed")
+    await _say(emit, activity, f"Fleet {run['id']} started ({prov}/{mod})…")
+    return AgentReply(
+        f"Started fleet {run['id']} on {prov}/{mod}. The planning agent is "
+        "splitting the goal into parallel specialist workers; I'll post the "
+        "combined report here and track each worker in the Agent fleet card. "
+        "Workers only read and report — no files or commands are touched.",
+        "agent: fleet started")
+
+
 def _capabilities(text: str) -> AgentReply | None:
     if not _CAPS.match(text.strip().rstrip("?!. ")):
         return None
@@ -2067,6 +2144,7 @@ def _capabilities(text: str) -> AgentReply | None:
         "• read and list files\n"
         "• search the web\n"
         "• use MCP server tools and plugins (call one with your approval)\n"
+        "• run a multi-agent fleet in parallel — say “use the fleet to …” or /fleet <goal>\n"
         "• look at your screen, control volume, brightness, windows, battery, Wi-Fi, and Bluetooth\n"
         "• remember things automatically\n"
         "• run terminal commands and write files after you approve them\n\n"
@@ -4175,6 +4253,11 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = _shot_action(text)
+    if reply:
+        return finalize(reply)
+
+    reply = await _fleet_action(text, profile, provider_name, model,
+                                emit, activity)
     if reply:
         return finalize(reply)
 
