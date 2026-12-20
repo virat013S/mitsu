@@ -518,19 +518,30 @@ $('persona-save').onclick = async () => {
   await saveProfile();
   $('persona-hint').textContent = 'Saved. Applies from the next message.';
 };
+let refreshModelsSeq = 0;
 async function refreshModels() {
   paintNet();
   const p = $('provider').value;
+  const seq = ++refreshModelsSeq;
   if (p === 'auto') {
     let d = { provider: 'auto', model: 'auto' };
     try { d = await (await fetch('/api/defaults')).json(); } catch (e) {}
+    if (seq !== refreshModelsSeq || $('provider').value !== p) return;
     ddFill('model', [{ v: 'auto', label: `auto → ${d.provider}/${d.model}` }]);
     $('model').value = 'auto'; ddPaint('model');
     $('pmodel').textContent = `auto → ${d.provider} / ${d.model}`;
     return;
   }
-  const r = await (await fetch('/api/models?provider=' + encodeURIComponent(p))).json();
-  const list = Array.isArray(r) ? r : [];
+  let list = [];
+  try {
+    const r = await fetch('/api/models?provider=' + encodeURIComponent(p));
+    const data = await r.json();
+    if (Array.isArray(data)) list = data;
+  } catch (e) {}
+  // A slow reply for a provider the user already switched away from must
+  // never overwrite the new provider's model list (e.g. OpenRouter's
+  // catalog landing while Ollama is selected and rejecting its tag).
+  if (seq !== refreshModelsSeq || $('provider').value !== p) return;
   ddFill('model', (list.length ? list : [{ id: profile.default_model || '', installed: true }])
     .map(m => {
       const locked = (p === 'zen' || p === 'go') && m.free;
@@ -683,7 +694,9 @@ $('provider').addEventListener('change', async () => {
     ddPaint('provider');
     return;
   }
+  const chosen = $('provider').value;
   await refreshModels();
+  if ($('provider').value !== chosen) return;
   if (p && p.needs_key && !p.has_key) {
     openKeyModal();
   } else {

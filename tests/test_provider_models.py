@@ -5,6 +5,7 @@ The live failure: a Gemini key was correct, but the saved model was
 /models entry ("models/gemini-...-tts"). Both 404 on /chat/completions.
 """
 import asyncio
+from pathlib import Path
 
 from mitsu.providers.base import ChatResult, ModelInfo
 from mitsu.providers.builtin import CATALOG, merge
@@ -131,3 +132,16 @@ def test_chat_failover_on_dead_valid_looking_model(monkeypatch):
     assert r.text == "recovered"
     assert r.model == "gemini-2.5-flash"
     assert "model failover" in r.route_reason
+
+
+def test_model_picker_ignores_stale_provider_reply():
+    """Slow catalog reply for an old provider must not replace the new one's models."""
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "ui" / "app.js").read_text(encoding="utf-8")
+    body = js.split("async function refreshModels()", 1)[1].split(
+        "\n// Live task model", 1)[0]
+    assert "const seq = ++refreshModelsSeq;" in body
+    assert body.count("seq !== refreshModelsSeq || $('provider').value !== p") == 2
+    handler = js.split("$('provider').addEventListener('change'", 1)[1].split(
+        "\n});", 1)[0]
+    assert "if ($('provider').value !== chosen) return;" in handler
