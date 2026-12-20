@@ -458,6 +458,7 @@ def test_ui_mcp_and_plugin_handlers_keep_button_across_await():
     root = Path(__file__).resolve().parents[1]
     js = (root / "ui" / "app.js").read_text(encoding="utf-8")
     assert "e.currentTarget.disabled" not in js
+    assert "cb.disabled = s.source !== 'user'" not in js
     for ident in ("mcp-add", "mcp-call", "plg-install"):
         marker = f"$('{ident}').onclick = async e => {{"
         assert marker in js, ident

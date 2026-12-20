@@ -1598,16 +1598,6 @@ async function loadMcp() {
     const lab = document.createElement('label');
     lab.className = 'chk';
     lab.title = s.source === 'user' ? 'Enable or disable this server' : `Provided by ${s.source}`;
-    const cb = document.createElement('input');
-    cb.type = 'checkbox'; cb.checked = !!s.enabled; cb.disabled = s.source !== 'user';
-    cb.onchange = async () => {
-      const r = await fetch('/api/mcp/servers/' + encodeURIComponent(s.name) + '/toggle', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: cb.checked })
-      });
-      if (!r.ok) mcpOut('Toggle failed: ' + await mcpErr(r), true);
-      loadMcp();
-    };
     const sp = document.createElement('span');
     const target = s.transport === 'http' ? (s.url || '') :
       ((s.command || '') + (s.args && s.args.length ? ' ' + s.args.join(' ') : ''));
@@ -1616,7 +1606,21 @@ async function loadMcp() {
     if (s.env_count) line += `\n   env: ${s.env_keys.join(', ') || s.env_count + ' secret(s)'}`;
     if (s.header_count) line += `\n   headers: ${s.header_keys.join(', ') || s.header_count + ' secret(s)'}`;
     sp.textContent = line;
-    lab.append(cb, sp);
+    if (s.source === 'user') {
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.checked = !!s.enabled;
+      cb.onchange = async () => {
+        const r = await fetch('/api/mcp/servers/' + encodeURIComponent(s.name) + '/toggle', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: cb.checked })
+        });
+        if (!r.ok) mcpOut('Toggle failed: ' + await mcpErr(r), true);
+        loadMcp();
+      };
+      lab.append(cb, sp);
+    } else {
+      lab.append(sp);
+    }
     row.appendChild(lab);
     const btns = document.createElement('div');
     btns.className = 'row3';
