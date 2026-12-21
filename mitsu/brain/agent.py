@@ -1259,6 +1259,29 @@ def _system_action(text: str) -> AgentReply | None:
     return None
 
 
+async def _sysinfo_action(text: str, emit: Emit,
+                          activity: list[str]) -> AgentReply | None:
+    """Answer OS / hardware / radio questions from real local probes.
+
+    These questions must never reach plain chat where the model could guess
+    specs or narrate fake ``lscpu`` output. The probes are fixed, read-only
+    commands (/proc, os-release, lspci, bluetoothctl, nmcli) with short
+    timeouts; errors are reported as errors.
+    """
+    from ..agents import sysinfo
+    topics = sysinfo.topics(text)
+    if not topics:
+        return None
+    labels = {"specs": "OS and hardware specs",
+              "bluetooth": "Bluetooth status and devices",
+              "wifi": "Wi-Fi connection"}
+    label = " and ".join(labels.get(topic, topic) for topic in topics)
+    await _say(emit, activity,
+               f"Reading the real {label} from this machine…")
+    report = await asyncio.to_thread(sysinfo.report, topics)
+    return AgentReply(report, "agent: system info")
+
+
 async def _window_action(text: str) -> AgentReply | None:
     """Focus or close a real window by app name (close is approval-gated)."""
     cleaned = _strip_polite(text).strip().rstrip("?!. ")
@@ -2863,6 +2886,47 @@ def _run_action(text: str, profile: UserProfile) -> AgentReply | None:
     )
 
 
+def fabricated_reply(hit: dict, profile: UserProfile) -> AgentReply:
+    """Turn a fabricated chat reply into real approval-gated work or a refusal.
+
+    Plain chat never runs tools. If the model still wrote a command block, we
+    drop its invented output and queue the command for real approval; with no
+    command to run, we say plainly that nothing ran.
+    """
+    cmd = str((hit or {}).get("command") or "").strip()
+    if cmd:
+        if _blocked_command(cmd):
+            policy.log("agent", f"blocked fabricated command: {cmd}",
+                       policy.SENSITIVE, granted=False)
+            return AgentReply(
+                "I won't run that — it's on the destructive blocklist "
+                "(disk wipe / fork bomb / recursive root delete). I didn't "
+                "run anything from that reply.",
+                "agent: blocked fabricated command",
+                activity=["Blocked a destructive command the chat model proposed."])
+        cwd = (str(Path(profile.workspace_dir).expanduser())
+               if profile.workspace_dir else str(Path.home()))
+        first = cmd.splitlines()[0] if cmd.splitlines() else cmd
+        summary_cmd = first if "\n" not in cmd else first + " …"
+        approval = queue_action(
+            "run_command", {"cmd": cmd, "cwd": cwd},
+            f"run `{summary_cmd}` in {cwd}", policy.CONFIRM)
+        shown = (f"`{cmd}`" if "\n" not in cmd
+                 else "`" + cmd.replace("\n", "`\n`") + "`")
+        return AgentReply(
+            "I shouldn't invent terminal output — that command hasn't run. "
+            f"I can run it for real if you approve:\n\n{shown}\n\nin {cwd}",
+            "agent: fabricated output blocked → command approval",
+            activity=["Waiting for your approval to run the real command."],
+            approval=approval)
+    return AgentReply(
+        "I shouldn't pretend I ran a check or make up its output — nothing "
+        "was actually run for that reply. Tell me what to check, or give me "
+        "the exact command with “run …” and I'll ask for your approval first.",
+        "agent: fabricated action blocked",
+        activity=["Blocked a reply that pretended an action ran."])
+
+
 def _looks_like_file(value: str) -> bool:
     value = (value or "").strip().strip("\"'")
     if not value or value.lower() in {"file", "a file", "the file", "it",
@@ -4245,6 +4309,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = _system_action(text)
+    if reply:
+        return finalize(reply)
+
+    reply = await _sysinfo_action(text, emit, activity)
     if reply:
         return finalize(reply)
 

@@ -39,6 +39,14 @@ Mitsu and nothing else.
   diagnostic plan if the model is unavailable or refuses. It never answers a
   local problem by claiming it is a cloud AI with no access, and never narrates
   fake actions it did not run.
+- Answers OS, hardware, disk, Bluetooth, and Wi-Fi questions from real
+  read-only probes (`/etc/os-release`, `/proc/cpuinfo`, `/proc/meminfo`,
+  `lspci`, `bluetoothctl`, `nmcli`) instead of letting a chat model guess specs
+  or invent terminal output. Missing tools or failed probes are reported as
+  failures. Plain chat replies are also checked in code: a fabricated stage
+  direction, shell block, or "I ran `…`" claim is never shown as real work —
+  the proposed command becomes an approval request, or Mitsu plainly says
+  nothing ran. Old fabricated turns are filtered out of chat history.
 - Has a real multi-step coding agent that reads, writes, runs, and verifies
   project code in a folder you choose. It can pause, resume, or cancel, and
   reports failed checks instead of calling a broken project done. While it
@@ -130,6 +138,10 @@ lock the screen
 focus brave
 close brave
 battery status
+what are my system specs?
+which operating system am i using?
+which wifi network am i connected to?
+show my bluetooth devices
 replace hello with goodbye in notes.txt
 add "print('hi')" to hello.py
 fix the greeting in app.py

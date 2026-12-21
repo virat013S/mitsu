@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 
 from . import agent as agent_layer
+from . import fabrication
 from .memory.extract import contains_secret
 from .memory.store import MemoryStore
 from .personality import system_prompt
@@ -47,9 +48,11 @@ _ACTION_ECHO = re.compile(
 def _history(mem: MemoryStore, local: bool) -> list[ChatMessage]:
     turns = []
     for m in mem.short[-4 if local else -10:]:
-        if (m.get("role") == "assistant"
-                and _ACTION_ECHO.search(m.get("content", ""))):
-            continue
+        if m.get("role") == "assistant":
+            content = m.get("content", "")
+            if (_ACTION_ECHO.search(content)
+                    or fabrication.inspect(content) is not None):
+                continue
         turns.append(ChatMessage(role=m["role"], content=m["content"]))
     return turns
 
@@ -237,6 +240,32 @@ def _message_event(r: ChatReply) -> dict:
     if r.question:
         event["question"] = r.question
     return event
+
+
+def _guarded_reply(text: str, user_text: str, profile: UserProfile,
+                   mem: MemoryStore, provider_name: str, model: str,
+                   route_reason: str) -> ChatReply:
+    """Store and return a plain-chat reply, unless it fabricates work.
+
+    Prompt rules were not enough: a cloud model still wrote fake stage
+    directions, bash blocks and invented command output. A fabricated reply
+    is replaced by the action layer's honest response — an approval request
+    for the real command, or a plain admission that nothing ran.
+    """
+    hit = fabrication.inspect(text)
+    if hit is not None:
+        agent_reply = agent_layer.fabricated_reply(hit, profile)
+        mem.remember_turn("user", user_text)
+        mem.remember_turn("assistant", agent_reply.text)
+        reasons = "; ".join(hit.get("reasons") or [hit.get("kind") or "fabrication"])
+        return ChatReply(
+            text=agent_reply.text, provider=provider_name, model=model,
+            route_reason=f"blocked fabricated chat reply ({reasons})",
+            approval=agent_reply.approval)
+    mem.remember_turn("user", user_text)
+    mem.remember_turn("assistant", text)
+    return ChatReply(text=text, provider=provider_name, model=model,
+                     route_reason=route_reason)
 
 
 async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
@@ -442,8 +471,9 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
             alt = await _fallback_chat(slim, provider_name, route_reason,
                                        "empty reply")
             if alt is not None and not _degenerate(alt.text):
-                return ChatReply(text=alt.text, provider=alt.provider,
-                                 model=alt.model, route_reason=alt.route_reason)
+                return _guarded_reply(alt.text, user_text, profile, mem,
+                                      alt.provider, alt.model,
+                                      alt.route_reason)
             if raw_text:
                 text = (f"{provider_name}/{model} replied with a placeholder "
                         f"({raw_text!r}) instead of an answer. Try rephrasing, "
@@ -457,8 +487,8 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
         res = await _fallback_chat(slim or messages, provider_name, route_reason,
                                    str(e), err=e)
         if res is not None and not _degenerate(res.text):
-            return ChatReply(text=res.text, provider=res.provider,
-                             model=res.model, route_reason=res.route_reason)
+            return _guarded_reply(res.text, user_text, profile, mem,
+                                  res.provider, res.model, res.route_reason)
         if isinstance(e, ProviderError) and e.kind in ("rate_limit", "quota"):
             wait = (f" Retry in about {e.retry_after}s" if e.retry_after
                     else " Wait a minute")
@@ -475,9 +505,8 @@ async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
             text = (f"Hmm — {provider_name}/{model} isn't reachable ({e}). "
                     "Check the provider key, balance, or model.")
         return ChatReply(text=text, provider=provider_name, model=model, route_reason=route_reason)
-    mem.remember_turn("user", user_text)
-    mem.remember_turn("assistant", text)
-    return ChatReply(text=text, provider=provider_name, model=model, route_reason=route_reason)
+    return _guarded_reply(text, user_text, profile, mem, provider_name, model,
+                          route_reason)
 
 
 async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
@@ -628,10 +657,9 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
                     "before stopping. Try rephrasing, or pick a different model.")
         else:
             text = partial + f"\n\n(stream stopped: {e})"
-        mem.remember_turn("user", user_text)
-        mem.remember_turn("assistant", text)
-        yield {"type": "message", "text": text, "provider": "ollama",
-               "model": model, "route": route_reason}
+        r = _guarded_reply(text, user_text, profile, mem, "ollama", model,
+                           route_reason)
+        yield _message_event(r)
         return
 
     text = "".join(full).strip()
@@ -647,7 +675,6 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
         r = await reply(user_text, profile, mem, provider_name, model, auto_route)
         yield _message_event(r)
         return
-    mem.remember_turn("user", user_text)
-    mem.remember_turn("assistant", text)
-    yield {"type": "message", "text": text, "provider": "ollama",
-           "model": model, "route": route_reason}
+    r = _guarded_reply(text, user_text, profile, mem, "ollama", model,
+                       route_reason)
+    yield _message_event(r)
