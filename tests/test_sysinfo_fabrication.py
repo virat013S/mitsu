@@ -84,6 +84,14 @@ def test_topics_detect_real_system_questions():
         "am i connected to wifi",
     ):
         assert "wifi" in sysinfo.topics(phrase), phrase
+    for phrase in (
+        "which processes are using the most cpu right now?",
+        "what's eating my ram?",
+        "top processes",
+        "how many processes are running?",
+        "what is using my cpu",
+    ):
+        assert "processes" in sysinfo.topics(phrase), phrase
 
 
 def test_topics_skip_problems_actions_and_advice():
@@ -105,6 +113,10 @@ def test_topics_skip_problems_actions_and_advice():
         "what hardware do i need for gaming",
         "what cpu do i need",
         "tell me about the system requirements for cyberpunk",
+        "how do i list running processes in linux",
+        "how do i check which os i am using",
+        "why is my cpu usage high?",
+        "what processes are used to make beer",
     ):
         assert sysinfo.topics(phrase) == [], phrase
     for phrase in ("disk usage", "show me disk usage",
@@ -216,6 +228,39 @@ def test_wifi_probe_parses_nmcli_with_escaped_ssid(monkeypatch):
     assert "eth0" not in report
 
 
+def test_processes_probe_sorts_real_ps_rows(monkeypatch):
+    monkeypatch.setattr(sysinfo.shutil, "which",
+                        lambda name: name if name == "ps" else None)
+    monkeypatch.setattr(sysinfo, "_run", lambda argv, timeout=5.0: (
+        0,
+        "    1  0.0  0.1 16432 systemd\n"
+        " 1010 12.5  2.0 204800 llama-server\n"
+        "  202 44.0  1.5 30000 python3\n"
+        "  303  5.0  3.5 409600 electron\n", ""))
+    info = sysinfo.processes_info(limit=3)
+    assert info["ok"] and info["total"] == 4
+    assert [p["pid"] for p in info["processes"]] == [202, 1010, 303]
+    report = sysinfo.processes_report()
+    assert "4 processes" in report
+    first = report.splitlines()[1]
+    assert "python3 (pid 202)" in first
+    assert "44.0% CPU" in first and "1.5% RAM" in first
+    assert "llama-server (pid 1010)" in report.splitlines()[2]
+    assert "electron (pid 303)" in report.splitlines()[3]
+    assert "systemd (pid 1)" in report.splitlines()[4]
+
+
+def test_processes_probe_failure_is_honest(monkeypatch):
+    monkeypatch.setattr(sysinfo.shutil, "which", lambda name: None)
+    assert "ps is not installed" in sysinfo.processes_report()
+    monkeypatch.setattr(sysinfo.shutil, "which",
+                        lambda name: name if name == "ps" else None)
+    monkeypatch.setattr(sysinfo, "_run",
+                        lambda argv, timeout=5.0: (1, "", "ps: bad option"))
+    assert "couldn't read running processes" in sysinfo.processes_report()
+    assert "ps: bad option" in sysinfo.processes_report()
+
+
 def test_wifi_report_is_honest_when_nmcli_missing(monkeypatch):
     monkeypatch.setattr(sysinfo.shutil, "which", lambda name: None)
     report = sysinfo.wifi_report()
@@ -243,6 +288,8 @@ def test_agent_answers_system_questions_from_real_probe(monkeypatch):
          "grounded report for bluetooth"),
         ("which wifi network am i connected to?",
          "grounded report for wifi"),
+        ("which processes are using the most cpu right now?",
+         "grounded report for processes"),
     ):
         reply = asyncio.run(agent.handle(question, profile, MemoryStore(),
                                          "gemini", "gemini-2.5-flash"))
@@ -251,7 +298,8 @@ def test_agent_answers_system_questions_from_real_probe(monkeypatch):
         assert reply.text == expected, question
         assert reply.approval is None, question
         assert "```" not in reply.text
-    assert ["specs"] in seen and ["bluetooth"] in seen and ["wifi"] in seen
+    assert (["specs"] in seen and ["bluetooth"] in seen and ["wifi"] in seen
+            and ["processes"] in seen)
 
 
 def test_chat_never_calls_model_for_system_questions(monkeypatch):

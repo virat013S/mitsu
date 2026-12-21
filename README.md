@@ -39,9 +39,10 @@ Mitsu and nothing else.
   diagnostic plan if the model is unavailable or refuses. It never answers a
   local problem by claiming it is a cloud AI with no access, and never narrates
   fake actions it did not run.
-- Answers OS, hardware, disk, Bluetooth, and Wi-Fi questions from real
-  read-only probes (`/etc/os-release`, `/proc/cpuinfo`, `/proc/meminfo`,
-  `lspci`, `bluetoothctl`, `nmcli`) instead of letting a chat model guess specs
+- Answers OS, hardware, disk, Bluetooth, Wi-Fi, and top CPU process questions
+  from real read-only probes (`/etc/os-release`, `/proc/cpuinfo`,
+  `/proc/meminfo`, `lspci`, `bluetoothctl`, `nmcli`, `ps`) instead of letting
+  a chat model guess specs
   or invent terminal output. Missing tools or failed probes are reported as
   failures. Plain chat replies are also checked in code: a fabricated stage
   direction, shell block, or "I ran `…`" claim is never shown as real work —
@@ -142,6 +143,7 @@ what are my system specs?
 which operating system am i using?
 which wifi network am i connected to?
 show my bluetooth devices
+which processes are using the most cpu?
 replace hello with goodbye in notes.txt
 add "print('hi')" to hello.py
 fix the greeting in app.py

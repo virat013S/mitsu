@@ -1274,7 +1274,8 @@ async def _sysinfo_action(text: str, emit: Emit,
         return None
     labels = {"specs": "OS and hardware specs",
               "bluetooth": "Bluetooth status and devices",
-              "wifi": "Wi-Fi connection"}
+              "wifi": "Wi-Fi connection",
+              "processes": "top CPU processes"}
     label = " and ".join(labels.get(topic, topic) for topic in topics)
     await _say(emit, activity,
                f"Reading the real {label} from this machine…")

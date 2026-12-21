@@ -284,6 +284,37 @@ def wifi_info() -> dict:
     return {"ok": True, "radio": radio, "devices": devices}
 
 
+def processes_info(limit: int = 5) -> dict:
+    tool = shutil.which("ps")
+    if not tool:
+        return {"ok": False, "error": "ps is not installed"}
+    rc, out, err = _run([tool, "-eo", "pid=,pcpu=,pmem=,rss=,comm="], 5)
+    if rc != 0 or not out.strip():
+        # BSD/macOS ps spells the "all processes" flag -A
+        rc, out, err = _run([tool, "-Ao", "pid=,pcpu=,pmem=,rss=,comm="], 5)
+    if rc != 0 or not out.strip():
+        return {"ok": False, "error": err or "ps returned no processes"}
+    rows: list[dict] = []
+    for line in out.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) < 5:
+            continue
+        try:
+            pid = int(parts[0])
+            cpu = float(parts[1])
+            mem = float(parts[2])
+            rss = int(parts[3])
+        except ValueError:
+            continue
+        command = parts[4].strip() or "?"
+        rows.append({"pid": pid, "cpu": cpu, "mem": mem,
+                     "rss": rss * 1024, "command": command})
+    if not rows:
+        return {"ok": False, "error": "ps output could not be parsed"}
+    rows.sort(key=lambda r: (r["cpu"], r["mem"]), reverse=True)
+    return {"ok": True, "total": len(rows), "processes": rows[:limit]}
+
+
 # ---------------------------------------------------------------------------
 # question detection
 # ---------------------------------------------------------------------------
@@ -303,7 +334,10 @@ _ADVICE = re.compile(
     r"what\s+(?:cpu|processor|gpu|ram|memory|os|distro|hardware|system|linux)\b"
     r"[^.?!\n]{0,35}\b(?:should|to\s+(?:buy|get|install|use|pick|choose)|"
     r"do\s+i\s+need|is\s+best|is\s+good)|"
-    r"what\s+(?:command|tool|app|software|program)\b)\b",
+    r"what\s+(?:command|tool|app|software|program)\b|"
+    r"how\s+to\b|how\s+(?:do|can|should|would)\s+i\b[^.?!\n]{0,25}"
+    r"\b(?:list|show|check|see|find|kill|view|monitor|get|run|write|"
+    r"create|use|install|configure|enable|disable|connect|pair)\b)\b",
     re.I)
 
 _SPEC_PATTERNS = [
@@ -385,6 +419,25 @@ _SPEC_PATTERNS = [
                r"\s*\??$", re.I),
 ]
 
+_PROC_PATTERNS = [
+    re.compile(r"\b(?:top|busiest|heaviest|most\s+demanding)\s+"
+               r"(?:processes|programs|apps?)\b", re.I),
+    re.compile(r"\b(?:what|which)\s+(?:processes?|programs?|apps?)\b"
+               r"[^.?!\n]{0,50}\b(?:cpu|processor|memory|ram|resources?|"
+               r"running|using|highest)\b", re.I),
+    re.compile(r"\b(?:what(?:'s|\s+is|\s+are)|which\s+(?:are|is)?)\s+"
+               r"(?:currently\s+)?(?:using|eating|hogging|consuming|taking)"
+               r"\b[^.?!\n]{0,35}\b(?:cpu|processor|memory|ram|resources)\b",
+               re.I),
+    re.compile(r"\b(?:running\s+processes|process\s+list|top\s+processes|"
+               r"process\s+usage|process\s+status)\b", re.I),
+    re.compile(r"\b(?:how\s+many|what)\s+(?:processes|programs)\s+"
+               r"(?:are\s+)?(?:running|open|active)\b", re.I),
+    re.compile(r"\b(?:what|which)\s+(?:is\s+)?(?:using|taking|eating)\s+"
+               r"(?:up\s+)?(?:my\s+|all\s+the\s+)?(?:cpu|memory|ram|"
+               r"resources?)\b", re.I),
+]
+
 _BT_PATTERNS = [
     re.compile(r"\b(?:bluetooth|blue\s*tooth)\b[^.?!\n]{0,40}\b(?:devices?|"
                r"connected|paired|pairing|adapter|controller|status|state|"
@@ -433,6 +486,8 @@ def topics(text: str) -> list[str]:
         found.append("bluetooth")
     if any(pattern.search(raw) for pattern in _WIFI_PATTERNS):
         found.append("wifi")
+    if any(pattern.search(raw) for pattern in _PROC_PATTERNS):
+        found.append("processes")
     return found
 
 
@@ -567,6 +622,33 @@ def wifi_report() -> str:
     return "\n".join(lines)
 
 
+def _fmt_bytes(size: int) -> str:
+    if size >= _GIB:
+        return f"{size / _GIB:.1f} GiB"
+    return f"{size / (1024 ** 2):.0f} MiB"
+
+
+def processes_report() -> str:
+    info = processes_info()
+    if not info.get("ok"):
+        return f"I couldn't read running processes on this machine: {info['error']}"
+    rows = info.get("processes") or []
+    total = info.get("total") or len(rows)
+    lines = [
+        "Here are the top processes by CPU from a real ps snapshot "
+        f"({total} processes on this machine; CPU% is ps's process-lifetime "
+        "average):"
+    ]
+    for i, row in enumerate(rows, 1):
+        command = str(row.get("command") or "?").strip()
+        lines.append(
+            f"{i}. {command} (pid {row['pid']}) — {row['cpu']:.1f}% CPU, "
+            f"{row['mem']:.1f}% RAM ({_fmt_bytes(int(row.get('rss') or 0))})")
+    if not rows:
+        lines.append("ps returned no process rows.")
+    return "\n".join(lines)
+
+
 def report(topics_: list[str]) -> str:
     parts: list[str] = []
     if "specs" in topics_:
@@ -575,4 +657,6 @@ def report(topics_: list[str]) -> str:
         parts.append(bluetooth_report())
     if "wifi" in topics_:
         parts.append(wifi_report())
+    if "processes" in topics_:
+        parts.append(processes_report())
     return "\n\n".join(parts) or "I don't have a local system query to run."
