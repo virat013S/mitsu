@@ -307,6 +307,8 @@ def processes_info(limit: int = 5) -> dict:
         except ValueError:
             continue
         command = parts[4].strip() or "?"
+        if command in ("ps", "ps.exe"):
+            continue  # the probe itself always peaks while it formats rows
         rows.append({"pid": pid, "cpu": cpu, "mem": mem,
                      "rss": rss * 1024, "command": command})
     if not rows:

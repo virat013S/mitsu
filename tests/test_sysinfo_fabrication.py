@@ -236,7 +236,8 @@ def test_processes_probe_sorts_real_ps_rows(monkeypatch):
         "    1  0.0  0.1 16432 systemd\n"
         " 1010 12.5  2.0 204800 llama-server\n"
         "  202 44.0  1.5 30000 python3\n"
-        "  303  5.0  3.5 409600 electron\n", ""))
+        "  303  5.0  3.5 409600 electron\n"
+        "  404 99.0  0.1  6000 ps\n", ""))
     info = sysinfo.processes_info(limit=3)
     assert info["ok"] and info["total"] == 4
     assert [p["pid"] for p in info["processes"]] == [202, 1010, 303]
@@ -248,6 +249,7 @@ def test_processes_probe_sorts_real_ps_rows(monkeypatch):
     assert "llama-server (pid 1010)" in report.splitlines()[2]
     assert "electron (pid 303)" in report.splitlines()[3]
     assert "systemd (pid 1)" in report.splitlines()[4]
+    assert "(pid 404)" not in report and "ps)" not in report
 
 
 def test_processes_probe_failure_is_honest(monkeypatch):
