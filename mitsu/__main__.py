@@ -4,6 +4,7 @@
   mitsu serve        → serve UI (browser mode), print URL
   mitsu native       → force native window
   mitsu chat "..."   → one-shot terminal chat (no UI)
+  mitsu tui          → full-screen terminal UI (needs `mitsu serve` running)
   mitsu say "..."    → speak text aloud (server voice)
   mitsu listen [N]   → record mic N sec, transcribe, chat
   mitsu --help       → this help
@@ -49,6 +50,11 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--windowed", action="store_true",
                     help="normal desktop window instead of overlay")
     sub.add_parser("doctor", help="self-diagnosis: paths, voice, mic, providers")
+    t = sub.add_parser("tui", help="full-screen terminal UI (talks to a running `mitsu serve`)")
+    t.add_argument("--url", default=None,
+                   help="server URL (default: $MITSU_URL or http://127.0.0.1:8765)")
+    t.add_argument("--provider", default=None, help="provider for chat (default: server/profile)")
+    t.add_argument("--model", default=None, help="model for chat (default: server/profile)")
     return p
     return p
 
@@ -117,6 +123,13 @@ def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     os.environ.setdefault("MITSU_PORT", str(args.port))
     os.environ.setdefault("MITSU_HOST", args.host)
+
+    if args.cmd == "tui":
+        from mitsu.tui.app import run_tui
+        raise SystemExit(run_tui(getattr(args, "url", None),
+                                 provider=getattr(args, "provider", None),
+                                 model=getattr(args, "model", None)))
+        return
 
     if args.cmd == "chat":
         import asyncio
