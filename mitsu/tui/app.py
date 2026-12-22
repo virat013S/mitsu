@@ -599,6 +599,13 @@ class TuiApp:
             curses.curs_set(1)
         except Exception:
             pass
+        # Raw mode: we read every key ourselves — otherwise the tty eats
+        # Ctrl-Q/Ctrl-S as XON/XOFF flow control and echo doubles input.
+        try:
+            curses.noecho()
+            curses.raw()
+        except Exception:
+            pass
         stdscr.keypad(True)
         stdscr.timeout(100)
         self.spawn("boot", self.api.sessions)
