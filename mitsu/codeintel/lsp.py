@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import installer as _installer
+
 
 class CodeIntelError(RuntimeError):
     """Language server failed to start or returned an error."""
@@ -220,6 +222,16 @@ def detect_servers() -> list[dict]:
                 resolved = first
                 chosen = " ".join([first, *override[1:]])
                 source = "env"
+        managed_path = ""
+        if not resolved:
+            for cand in _installer.managed_candidates(spec):
+                found = _which(cand[0])
+                if found:
+                    resolved = found
+                    chosen = " ".join([found, *cand[1:]])
+                    source = "managed"
+                    managed_path = found
+                    break
         if not resolved:
             for cand in spec.candidates:
                 found = _which(cand[0])
@@ -234,6 +246,10 @@ def detect_servers() -> list[dict]:
             "available": bool(resolved),
             "command": chosen,
             "source": source,
+            "managed": bool(managed_path),
+            "managed_path": managed_path,
+            "auto_installable": _installer.installable(spec.key),
+            "install_via": _installer.install_hint(spec.key),
             "extensions": sorted(spec.languages),
             "install": spec.install,
         })
@@ -269,12 +285,21 @@ def resolve_server(path: str | Path) -> ResolvedServer:
         env = "MITSU_LSP_" + spec.key.upper().replace("-", "_")
         raise ServerUnavailable(
             f"{env} points to {override[0]!r}, which was not found.")
+    # Mitsu-managed (auto-installed) servers win over PATH: deterministic,
+    # and exactly the copy the user approved installing.
+    for cand in _installer.managed_candidates(spec):
+        found = _which(cand[0])
+        if found:
+            return ResolvedServer(spec, [found, *cand[1:]], language_id)
     for cand in spec.candidates:
         found = _which(cand[0])
         if found:
             return ResolvedServer(spec, [found, *cand[1:]], language_id)
-    raise ServerUnavailable(
-        f"No {spec.label} language server found. Install one: {spec.install}")
+    hint = f"No {spec.label} language server found. Install one: {spec.install}"
+    if _installer.installable(spec.key):
+        hint += (" Mitsu can also install it user-locally (no sudo) from "
+                 "the Code intelligence panel → Install.")
+    raise ServerUnavailable(hint)
 
 
 def uri_for(path: str | Path) -> str:

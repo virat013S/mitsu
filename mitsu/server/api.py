@@ -1636,6 +1636,40 @@ async def codeintel_servers():
             "roots": [str(r) for r in _allowed_roots()]}
 
 
+class CiInstallIn(BaseModel):
+    key: str
+    token: str = ""
+
+
+@app.post("/api/codeintel/install")
+async def codeintel_install(a: CiInstallIn):
+    """Auto-install a language server user-locally (approval-gated).
+
+    Downloads run fixed argv into Mitsu's data dir — no sudo, no shell.
+    """
+    from ..codeintel import installer as ci_installer
+    key = (a.key or "").strip()
+    if not a.token or not policy.is_granted(a.token):
+        policy.log("codeintel", f"install {key} (denied: no grant)",
+                   policy.SENSITIVE, granted=False)
+        raise HTTPException(
+            status_code=403,
+            detail="Installing a language server needs user approval "
+                   "(SENSITIVE). Approve in Mitsu first.")
+    try:
+        out = await ci_installer.install(key)
+    except ci_installer.InstallError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+    policy.log("codeintel", f"installed {key} language server -> "
+                            f"{out.get('command', '')}", policy.SENSITIVE)
+    activity.record("codeintel", f"installed {key} language server",
+                    detail=out.get("command", ""))
+    return out
+
+
 class CiFileIn(BaseModel):
     path: str
     root: str = ""

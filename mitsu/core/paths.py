@@ -42,6 +42,13 @@ def checkpoint_blob_dir() -> Path:
     return p
 
 
+def lsp_bin_dir() -> Path:
+    """Root for user-locally auto-installed language servers."""
+    p = data_dir() / "lsp-bin"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def log_path() -> Path:
     return data_dir() / "mitsu.log"
 

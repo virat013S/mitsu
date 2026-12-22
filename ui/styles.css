@@ -689,6 +689,8 @@ body.paper .msgeditrow .save{color:#fff}
 .dl-add{background:rgba(63,182,139,.13)}
 .dl-del{background:rgba(229,83,75,.13)}
 .dl-hunk{color:var(--muted)}
+.ci-srvrow{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px}
+.ci-install{flex:none;padding:3px 9px;font-size:11px}
 
 /* ---- toast ---- */
 .toast{

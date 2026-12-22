@@ -2990,15 +2990,57 @@ async function loadCiServers() {
     const r = await fetch('/api/codeintel/servers');
     const d = await r.json();
     ciServers = d.servers || [];
+    box.innerHTML = '';
     const avail = ciServers.filter(s => s.available);
-    if (!avail.length) {
-      box.textContent = 'No language servers installed yet — results will include the install hint for each language.';
-      return;
-    }
-    box.textContent = 'Language servers: ' + avail.map(s => {
-      const cmd = (s.command || '').split(/\s+/)[0].split('/').pop();
-      return s.label + ' (' + cmd + ')';
-    }).join(' · ');
+    const head = document.createElement('div');
+    head.textContent = avail.length
+      ? 'Language servers: ' + avail.map(s => {
+          const cmd = (s.command || '').split(/\s+/)[0].split('/').pop();
+          return s.label + ' (' + cmd + (s.source === 'managed' ? ', Mitsu-installed' : '') + ')';
+        }).join(' · ')
+      : 'No language servers installed yet.';
+    box.appendChild(head);
+    ciServers.filter(s => !s.available).forEach(s => {
+      const row = document.createElement('div');
+      row.className = 'ci-srvrow';
+      const lbl = document.createElement('span');
+      lbl.textContent = s.label + ' — not installed'
+        + (s.auto_installable ? ` · can auto-install via ${s.install_via || 'assistant'}`
+                              : ' · ' + (s.install || ''));
+      row.appendChild(lbl);
+      if (s.auto_installable) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ci-install';
+        btn.textContent = 'Install';
+        btn.onclick = async () => {
+          const tok = await requestApproval(
+            `install the ${s.label} language server (downloads third-party code into Mitsu's data folder)`);
+          if (!tok) return;
+          btn.disabled = true;
+          btn.textContent = 'Installing…';
+          try {
+            const rr = await fetch('/api/codeintel/install', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ key: s.key, token: tok })
+            });
+            const dd = await rr.json().catch(() => ({}));
+            if (!rr.ok) throw new Error(dd.detail || rr.status);
+            await loadCiServers();
+          } catch (e) {
+            btn.disabled = false;
+            btn.textContent = 'Install';
+            const out = $('ci-out');
+            if (out) {
+              out.classList.remove('hidden');
+              out.textContent = 'Install failed: ' + (e.message || e);
+            }
+          }
+        };
+        row.appendChild(btn);
+      }
+      box.appendChild(row);
+    });
   } catch (e) {
     box.textContent = 'Could not check language servers: ' + (e.message || e);
   }
