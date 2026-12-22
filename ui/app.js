@@ -15,6 +15,10 @@ let termWS = null, termWSId = '', termWSRetry = null, termHistory = [], termHist
 // agent fleet state
 let fleetRun = null, fleetPicked = -1, fleetAgents = [], fleetWatchTimer = null;
 const FLEET_ACTIVE = ['queued', 'planning', 'running', 'synthesizing'];
+// v1.0.58 UI state: terminal view, activity feed, memory, context meter
+let termView = 'personal', actEntries = [];
+let memData = { short: [], project: {}, long_term: [] };
+let ctxData = null, toastTimer = null, settingsTab = 'general', forgetArm = 0;
 
 /* ---------- reactor ---------- */
 const cv = $('reactor'), ctx = cv.getContext('2d');
@@ -113,8 +117,8 @@ function stopVoice() {
   audioEl = null;
   if (state === 'speaking') setState('idle');
 }
-function speak(text) {
-  if (!$('speak').checked || !text) return;
+function speak(text, force) {
+  if ((!$('speak').checked && !force) || !text) return;
   stopVoice(); ensureAC(); setState('speaking');
   lastSpoken = { text, at: Date.now() };
   abortListen();  // never record our own voice
@@ -195,13 +199,146 @@ async function serverSpeak(text, done) {
 }
 
 /* ---------- chat ---------- */
+function fmtStamp(ts) {
+  const d = new Date(Number(ts) || Date.now());
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+function paintWho(d, who, sub) {
+  const w = d.querySelector('.who'); if (!w) return;
+  w.textContent = '';
+  const main = document.createElement('span');
+  main.textContent = who + (sub ? ' ' + sub : '');
+  const tm = document.createElement('span');
+  tm.className = 'mtime'; tm.textContent = fmtStamp(d.dataset.ts);
+  w.append(main, tm);
+}
+function msgText(d) {
+  const b = d.querySelector('.msgbody');
+  return b ? b.textContent : '';
+}
 function addMsg(who, text, sub = '') {
   const d = document.createElement('div');
-  d.className = 'msg' + (who === 'You' ? ' me' : '');
-  const w = document.createElement('div'); w.className = 'who'; w.textContent = who + ' ' + sub;
-  const b = document.createElement('div'); b.textContent = text;
-  d.append(w, b); log.appendChild(d); log.scrollTop = log.scrollHeight;
+  const mine = who === 'You';
+  d.className = 'msg' + (mine ? ' me' : '');
+  d.dataset.role = mine ? 'user' : 'mitsu';
+  d.dataset.ts = String(Date.now());
+  const w = document.createElement('div'); w.className = 'who';
+  const b = document.createElement('div'); b.className = 'msgbody'; b.textContent = text;
+  d.append(w, b);
+  paintWho(d, who, sub);
+  d.appendChild(buildMsgActions(d));
+  log.appendChild(d); log.scrollTop = log.scrollHeight;
   return d;
+}
+function prevUserMessage(d) {
+  let n = d.previousElementSibling;
+  while (n) {
+    if (n.classList && n.classList.contains('msg') && n.dataset.role === 'user') return n;
+    n = n.previousElementSibling;
+  }
+  return null;
+}
+function buildMsgActions(d) {
+  const bar = document.createElement('div'); bar.className = 'msgactions';
+  const mine = d.dataset.role === 'user';
+  const acts = [['copy', 'Copy']];
+  if (!mine) acts.push(['speak', 'Speak'], ['regen', 'Regenerate']);
+  else acts.push(['edit', 'Edit']);
+  acts.push(['remember', 'Remember'], ['delete', 'Delete']);
+  acts.forEach(([act, label]) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'mact' + (act === 'delete' ? ' danger' : '');
+    b.dataset.act = act; b.textContent = label; b.title = label + ' message';
+    b.setAttribute('aria-label', label + ' message');
+    b.onclick = e => { e.stopPropagation(); msgAction(d, act, b); };
+    bar.appendChild(b);
+  });
+  return bar;
+}
+async function msgAction(d, act, btn) {
+  const text = msgText(d);
+  if (act === 'copy') {
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
+    if (!ok) {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.appendChild(ta); ta.select();
+      try { ok = document.execCommand('copy'); } catch (e) {}
+      ta.remove();
+    }
+    if (ok) {
+      const old = btn.textContent; btn.textContent = 'Copied'; btn.classList.add('on');
+      setTimeout(() => { btn.textContent = old; btn.classList.remove('on'); }, 1100);
+    } else showToast('Copy failed — select the text manually.', 'err');
+    return;
+  }
+  if (act === 'speak') { ensureAC(); speak(text, true); return; }
+  if (act === 'regen') {
+    const u = prevUserMessage(d);
+    const prompt = u ? msgText(u) : '';
+    if (!prompt) { showToast('No earlier prompt to regenerate from.', 'err'); return; }
+    if (!ws || ws.readyState !== 1) { showToast('Not connected — try again in a moment.', 'err'); return; }
+    d.remove();
+    sendChat(prompt, { noEcho: true });
+    return;
+  }
+  if (act === 'edit') { editMessage(d); return; }
+  if (act === 'remember') {
+    try {
+      const r = await (await fetch('/api/memory/remember', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fact: text })
+      })).json();
+      if (r.ok) {
+        btn.textContent = 'Remembered'; btn.classList.add('on');
+        showToast('Remembered: ' + r.fact.slice(0, 90), 'ok');
+        await loadMem();
+      } else if (r.duplicate) {
+        btn.textContent = 'Remembered'; btn.classList.add('on');
+        showToast('Already in memory.');
+      } else showToast(r.error || 'Could not remember that.', 'err');
+    } catch (e) { showToast('Could not remember that: ' + (e.message || e), 'err'); }
+    return;
+  }
+  if (act === 'delete') {
+    if (streamEl === d) { streamEl = null; streamBody = null; }
+    d.remove();
+    showToast('Removed from view.');
+  }
+}
+function editMessage(d) {
+  if (d.querySelector('.msgedit')) return;
+  const body = d.querySelector('.msgbody');
+  const bar = d.querySelector('.msgactions');
+  const old = body.textContent;
+  const ta = document.createElement('textarea');
+  ta.className = 'msgedit'; ta.value = old; ta.rows = 3;
+  ta.setAttribute('aria-label', 'Edit message');
+  const row = document.createElement('div'); row.className = 'msgeditrow';
+  const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
+  const save = document.createElement('button'); save.type = 'button'; save.className = 'save'; save.textContent = 'Save & resend';
+  row.append(cancel, save);
+  body.style.display = 'none';
+  if (bar) bar.classList.add('hidden');
+  body.after(ta); ta.after(row);
+  ta.focus();
+  const close = () => { ta.remove(); row.remove(); body.style.display = ''; if (bar) bar.classList.remove('hidden'); };
+  cancel.onclick = close;
+  save.onclick = () => {
+    const v = ta.value.trim();
+    if (!v) { showToast('Message is empty.', 'err'); return; }
+    body.textContent = v;
+    close();
+    d.classList.add('flash');
+    setTimeout(() => d.classList.remove('flash'), 1000);
+    if (!ws || ws.readyState !== 1) { showToast('Not connected — edited locally only.', 'err'); return; }
+    sendChat(v, { noEcho: true });
+  };
+  ta.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.stopPropagation(); close(); }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save.click(); }
+  });
 }
 /* ---------- clarifying questions: pause a live loop and resume with the answer ---------- */
 const seenQuestions = new Set();
@@ -346,6 +483,8 @@ async function boot() {
   const h = await (await fetch('/api/health')).json();
   $('mode').textContent = h.mode;
   profile = await (await fetch('/api/profile')).json();
+  initSettingsControls();
+  applyProfileUI();
   providers = await (await fetch('/api/providers?probe=1')).json();
   paintNet();
   await loadPersonalities();
@@ -373,6 +512,9 @@ async function boot() {
   ddFill('svoice', vs.server.voices.map(v => ({ v: v.id, label: `${v.label}${v.ready ? '' : ' (missing)'}` })));
   $('svoice').value = profile.server_voice || 'lessac';
   ddPaint('svoice');
+  ddFill('c-voice', vs.server.voices.map(v => ({ v: v.id, label: `${v.label}${v.ready ? '' : ' (missing)'}` })));
+  $('c-voice').value = profile.server_voice || 'lessac';
+  ddPaint('c-voice');
   $('speakup').checked = profile.speak_up !== false;
   $('vstat').textContent = `browser voice: ${synthOK ? 'yes' : 'NO (native window)'} · server voice: ${vs.server.piper ? 'PIPER ✓' : vs.server.espeak ? 'espeak' : 'MISSING'}\nvoices dir: ${(vs.server.voices_dir || '')} (${vs.server.models_found || 0} models · ${(vs.server.voices || []).length} voices)`;
   if (synthOK) speechSynthesis.getVoices();
@@ -389,11 +531,12 @@ async function boot() {
     addMsg('MITSU', g);
     if (profile.speak_up !== false) setTimeout(() => speak(g), 1200);
   }
-  document.body.classList.toggle('paper', (profile.theme || 'void') === 'paper');
+  buildSuggest();
   $('froot').value = profile.workspace_dir || '';
   $('git-cwd').value = profile.workspace_dir || '';
   $('ci-root').value = profile.workspace_dir || '';
   connect(); loadAuto(); loadSkills(); loadMcp(); loadPlugins(); refreshTasks(); refreshFleet(); loadMem(); loadWake(); refreshOllama();
+  loadActivity(); updateContext();
   refreshQuestions(); fillLiveModels();
   loadCiServers();
   if ((profile.workspace_dir || '').trim()) refreshGit(true);
@@ -408,6 +551,7 @@ async function boot() {
   } catch (e) {}
   setInterval(refreshTasks, 8000);
   setInterval(refreshTerminals, 4000);
+  setInterval(updateContext, 25000);
   // unprompted check-ins: at most one per 30 min, only when speaking is welcome
   let lastHey = Date.now();
   setInterval(() => {
@@ -421,45 +565,104 @@ async function boot() {
 }
 // custom dropdowns: themed button+list driving the hidden native select
 // (native popups ignore styling in some engines — this never does)
+function ddClose(except) {
+  document.querySelectorAll('.dd-list').forEach(l => {
+    if (l === except) return;
+    l.classList.add('hidden');
+    const b = $(l.id.replace(/-list$/, '-btn'));
+    if (b) b.setAttribute('aria-expanded', 'false');
+  });
+}
 function ddPaint(id) {
-  const sel = $(id), btn = $(id + '-btn');
+  const sel = $(id), btn = $(id + '-btn'), list = $(id + '-list');
+  if (!sel || !btn) return;
   const cur = [...sel.options].find(o => o.value === sel.value);
   btn.textContent = ((cur && cur.textContent) || sel.value || '—') + ' ▾';
+  btn.title = (cur && cur.textContent) || sel.value || '';
+  if (list) {
+    [...list.children].forEach(el => {
+      const on = el.dataset.v === sel.value;
+      el.classList.toggle('on', on);
+      el.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
 }
 function ddBuild(id) {
   const sel = $(id), list = $(id + '-list'), btn = $(id + '-btn');
-  btn.onclick = e => {
-    e.stopPropagation();
-    document.querySelectorAll('.dd-list').forEach(l => { if (l !== list) l.classList.add('hidden'); });
-    list.classList.toggle('hidden');
+  if (!sel || !list || !btn) return;
+  btn.setAttribute('aria-haspopup', 'listbox');
+  btn.setAttribute('aria-expanded', 'false');
+  list.setAttribute('role', 'listbox');
+  const toggle = e => {
+    if (e) e.stopPropagation();
+    const willOpen = list.classList.contains('hidden');
+    ddClose(list);
+    list.classList.toggle('hidden', !willOpen);
+    btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  };
+  btn.onclick = toggle;
+  btn.onkeydown = e => {
+    if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault(); toggle();
+      const first = list.querySelector('div'); if (first) first.focus();
+    } else if (e.key === 'Escape') { ddClose(); }
+  };
+  list.onkeydown = e => {
+    const items = [...list.children];
+    const idx = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.stopPropagation(); ddClose(); btn.focus(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); (items[idx + 1] || items[0])?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); (items[idx - 1] || items[items.length - 1])?.focus(); }
+    else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      const cur = document.activeElement;
+      if (cur && cur.dataset && cur.dataset.v !== undefined) cur.click();
+    }
   };
   list.onclick = e => {
-    const v = e.target.dataset && e.target.dataset.v;
+    const item = e.target && e.target.closest ? e.target.closest('div') : null;
+    const v = item && item.dataset ? item.dataset.v : undefined;
     if (v === undefined) return;
     sel.value = v;
     sel.dispatchEvent(new Event('change'));
     list.classList.add('hidden');
+    btn.setAttribute('aria-expanded', 'false');
     ddPaint(id);
   };
   sel.addEventListener('change', () => ddPaint(id));
 }
 function ddFill(id, items) {
   const sel = $(id), list = $(id + '-list');
+  if (!sel || !list) return;
   const keep = sel.value;
-  sel.innerHTML = items.map(i => `<option value="${i.v}">${i.label}</option>`).join('');
+  sel.innerHTML = '';
+  items.forEach(i => {
+    const o = document.createElement('option');
+    o.value = i.v; o.textContent = i.label;
+    sel.appendChild(o);
+  });
   if (keep && [...sel.options].some(o => o.value === keep)) sel.value = keep;
   list.innerHTML = '';
   items.forEach(i => {
     const d = document.createElement('div');
     d.textContent = i.label; d.dataset.v = i.v;
+    d.tabIndex = -1; d.setAttribute('role', 'option');
     list.appendChild(d);
   });
   ddPaint(id);
 }
-document.addEventListener('click', () => document.querySelectorAll('.dd-list').forEach(l => l.classList.add('hidden')));
+document.addEventListener('click', () => ddClose());
 ddBuild('provider'); ddBuild('model'); ddBuild('svoice'); ddBuild('key-prov');
 ddBuild('personality'); ddBuild('ob-personality');
 ddBuild('lm-provider'); ddBuild('lm-model');
+ddBuild('akind'); ddBuild('mcp-transport'); ddBuild('fleet-max');
+ddBuild('c-theme'); ddBuild('c-density'); ddBuild('c-accent');
+ddBuild('c-lang'); ddBuild('c-voice');
+// selects whose options are static HTML still need their themed list filled
+['akind', 'mcp-transport', 'fleet-max'].forEach(id => {
+  const sel = $(id); if (!sel) return;
+  ddFill(id, [...sel.options].map(o => ({ v: o.value, label: o.textContent })));
+});
 // The header pill says where the brain runs: this machine or a provider.
 // Ollama being installed does not make a Gemini turn "local"; the pill
 // follows the selected provider, not the machine.
@@ -618,11 +821,13 @@ $('lm-switch').onclick = async () => {
 // Mitsu voice picker — speaks a preview in the new voice
 $('svoice').onchange = async () => {
   profile.server_voice = $('svoice').value;
+  if ($('c-voice')) { $('c-voice').value = profile.server_voice; ddPaint('c-voice'); }
   await fetch('/api/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(profile) });
   serverSpeak('Voice updated. This is how I sound now.', () => setState('idle'));
 };
 $('speakup').onchange = async () => {
   profile.speak_up = $('speakup').checked;
+  if ($('c-speakup')) $('c-speakup').checked = profile.speak_up;
   await fetch('/api/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(profile) });
 };
 // provider picker shows only probe-verified working brains.
@@ -792,12 +997,13 @@ function connect() {
       if (!repeat) {
         if (streamEl) {
           streamBody.textContent = m.text || streamBody.textContent;
-          streamEl.querySelector('.who').textContent =
-            'MITSU' + (m.provider && m.model ? ` ${m.provider}/${m.model}` : '');
+          paintWho(streamEl, 'MITSU',
+            (m.provider && m.model ? `${m.provider}/${m.model}` : ''));
           streamEl = null; streamBody = null;
         } else {
           addMsg('MITSU', m.text, `${m.provider}/${m.model}`);
         }
+        loadMem();
         if (m.image) addImg('MITSU ▣', m.image);
         if (m.approval) askAgentApproval(m.approval);
         if (m.question) addQuestionCard(m.question);
@@ -830,6 +1036,9 @@ function connect() {
       }
     }
     if (m.type === 'idle') { act.textContent = 'Idle'; if (state === 'working') setState('idle'); }
+    if (m.type === 'activity.log') pushActivity(m.entry);
+    if (m.type === 'activity.cleared') { actEntries = []; renderActivity(); }
+    if (m.type === 'context.compacted') { updateContext(); loadMem(); }
     if (m.type === 'terminals.changed') refreshTerminals();
     if (m.type === 'notify') {
       $('alerts').textContent = `${m.title}: ${m.body}\n` + $('alerts').textContent;
@@ -850,6 +1059,7 @@ function connect() {
         streamEl = null; streamBody = null;
         const sub = `${m.provider || ''}/${m.model || ''}`.replace(/^\/|\/$/g, '');
         addMsg('MITSU', m.text, sub);
+        loadMem();
         meta.textContent = `model ${m.model || ''} · fleet ${m.run ? m.run.id : ''}`;
         act.textContent = m.ok ? 'Fleet report ready' : 'Fleet failed';
       } else if (m.run && m.run.status === 'failed') {
@@ -886,6 +1096,16 @@ $('form').onsubmit = e => {
   if (t.startsWith('/')) { $('in').value = ''; autoresize(); slash(t); return; }
   sendChat(t);
 };
+function submitPrompt(t) {
+  t = (t || '').trim(); if (!t) return;
+  if (t.startsWith('/')) { slash(t); return; }
+  if (!ws || ws.readyState !== 1) {
+    addMsg('MITSU', 'Not connected — reconnecting, send again in a moment.');
+    try { connect(); } catch (e) {}
+    return;
+  }
+  sendChat(t);
+}
 /* ---------- attachments: any image, video, or file ---------- */
 $('attach').onclick = () => $('files').click();
 $('files').onchange = async e => {
@@ -1020,9 +1240,14 @@ function autoresize() {
 }
 $('in').addEventListener('input', autoresize);
 $('in').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('form').requestSubmit(); }
+  if (e.key !== 'Enter') return;
+  const sendNow = profile.enter_to_send === false
+    ? (e.ctrlKey || e.metaKey)
+    : (!e.shiftKey);
+  if (sendNow) { e.preventDefault(); $('form').requestSubmit(); }
 });
-function sendChat(t) {
+function sendChat(t, opts) {
+  opts = opts || {};
   lastInteract = Date.now();
   t = (t || '').trim();
   if (attachments.length) {
@@ -1036,7 +1261,7 @@ function sendChat(t) {
   autoresize();
   streamEl = null; streamBody = null;
   lastMitsu = '\u0000';
-  stopVoice(); addMsg('You', t); setState('working', 'THINKING');
+  stopVoice(); if (!opts.noEcho) addMsg('You', t); setState('working', 'THINKING');
   try {
     ws.send(JSON.stringify({
       type: 'chat', text: t, provider: $('provider').value,
@@ -1058,6 +1283,11 @@ async function slash(t) {
   switch (cmd) {
     case 'help': $('keys').classList.remove('hidden'); break;
     case 'clear': log.innerHTML = ''; streamEl = null; streamBody = null; break;
+    case 'compact': {
+      const keep = parseInt(arg, 10);
+      await doCompact(Number.isFinite(keep) ? keep : 4, true);
+      break;
+    }
     case 'tasks': refreshTasks(); say('Tasks refreshed (right rail).'); break;
     case 'stop': stopAll(); say('Stopped everything.'); break;
     case 'remember': case 'forget':
@@ -1093,14 +1323,8 @@ async function slash(t) {
       } else say('Usage: /pull <model>');
       break;
     case 'memory':
-      loadMem();
-      for (const det of document.querySelectorAll('details.card')) {
-        if (det.querySelector('summary')?.textContent.trim() === 'Memory') {
-          det.open = true;
-          det.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          break;
-        }
-      }
+      await loadMem();
+      openSettings('memory');
       break;
     case 'shot': $('shot').click(); break;
     case 'what': sendChat('What is on my screen? ' + arg); break;
@@ -1131,7 +1355,10 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.ctrlKey && e.shiftKey && (e.key === 'X' || e.key === 'x')) { e.preventDefault(); stopAll(); return; }
-  if (e.ctrlKey && e.key === 'Enter') { e.preventDefault(); $('form').requestSubmit(); return; }
+  if (e.ctrlKey && e.key === 'Enter') {
+    if (e.target && e.target.id === 'in') return;
+    e.preventDefault(); $('form').requestSubmit(); return;
+  }
   // Alt+T toggles the terminal dock even while typing in an input, so it can
   // close the dock from the terminal's own input line.
   if (e.altKey && (e.key === 't' || e.key === 'T')) { e.preventDefault(); toggleTermDock(); return; }
@@ -2067,32 +2294,6 @@ $('mgo').onclick = async () => {
   const r = await (await fetch('/api/memory/search?q=' + encodeURIComponent($('mq').value))).json();
   $('mout').textContent = r.map(h => `• ${h.text.slice(0, 120)}`).join('\n') || 'no matches';
 };
-async function loadMem() {
-  const m = await (await fetch('/api/memory')).json();
-  const box = $('mstored'); box.innerHTML = '';
-  (m.long_term || []).forEach((f, i) => {
-    const d = document.createElement('div');
-    d.textContent = `• ${f.fact.slice(0, 80)} `;
-    const e = document.createElement('button'); e.className = 'tbtn'; e.textContent = '✏';
-    e.onclick = async () => {
-      const v = prompt('Edit memory:', f.fact);
-      if (v !== null) {
-        await fetch('/api/memory/item', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ kind: 'long_term', index: i, fact: v }) });
-        loadMem();
-      }
-    };
-    const x = document.createElement('button'); x.className = 'tbtn'; x.textContent = '✕';
-    x.onclick = async () => {
-      await fetch(`/api/memory/item?kind=long_term&index=${i}`, { method: 'DELETE' });
-      loadMem();
-    };
-    d.append(e, x); box.appendChild(d);
-  });
-  const c = document.createElement('button'); c.textContent = 'FORGET ALL';
-  c.onclick = async () => { await fetch('/api/memory/clear', { method: 'POST' }); loadMem(); };
-  box.appendChild(c);
-}
 setInterval(async () => {
   try {
     const p = await (await fetch('/api/companion')).json();
@@ -2104,27 +2305,6 @@ setInterval(async () => {
 }, 5000);
 $('pet').onclick = async () => {
   await fetch('/api/companion', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ poke: true }) });
-};
-$('settings').onclick = () => {
-  $('c-name').value = profile.display_name || '';
-  $('c-ws').value = profile.workspace_dir || '';
-  $('c-theme').value = profile.theme === 'paper' ? 'paper' : 'dark';
-  $('c-always').checked = profile.always_listen !== false;
-  $('cfg').classList.remove('hidden');
-};
-$('c-close').onclick = () => $('cfg').classList.add('hidden');
-$('setup-open').onclick = () => { $('cfg').classList.add('hidden'); $('setupbtn').click(); };
-$('c-save').onclick = async () => {
-  profile.display_name = $('c-name').value;
-  profile.workspace_dir = $('c-ws').value;
-  profile.theme = $('c-theme').value;
-  profile.always_listen = $('c-always').checked;
-  document.body.classList.toggle('paper', profile.theme === 'paper');
-  $('froot').value = profile.workspace_dir || '';
-  $('git-cwd').value = profile.workspace_dir || '';
-  $('ci-root').value = profile.workspace_dir || '';
-  await fetch('/api/profile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(profile) });
-  $('cfg').classList.add('hidden');
 };
 // custom "mitsu" voiceprint enrollment
 async function loadWake() {
@@ -2280,6 +2460,7 @@ function paintTermDock() {
   const btn = $('terminal-toggle');
   btn.classList.toggle('on', termOpen);
   btn.setAttribute('aria-pressed', termOpen ? 'true' : 'false');
+  paintTermView();
   if (!termOpen) disconnectTermWS();
 }
 function paintTermRail() {
@@ -2538,6 +2719,11 @@ function showTermDock() {
   closeDrawers();
   termOpen = true;
   paintTermDock();
+  if (termView === 'mitsu') {
+    renderActivity(); loadActivity();
+    $('actout').focus();
+    return;
+  }
   if (!termSessions.length) {
     if (termBaselineDone) { createTerminal(); return; }
     refreshTerminals().then(() => {
@@ -2972,5 +3158,613 @@ $('git-pr').onclick = e => {
     if (d) { $('git-pr-title').value = ''; $('git-pr-body').value = ''; }
   });
 };
+
+/* ================= v1.0.58: looks, settings tabs, memory, context, activity ================= */
+const ACCENTS = {
+  blue:    { label: 'Blue',    dark: ['#4c9aff', '#7db9ff', '76,154,255'],  paper: ['#2563eb', '#1d4ed8', '37,99,235'] },
+  sky:     { label: 'Sky',     dark: ['#38bdf8', '#7dd3fc', '56,189,248'],  paper: ['#0284c7', '#0369a1', '2,132,199'] },
+  indigo:  { label: 'Indigo',  dark: ['#818cf8', '#a5b4fc', '129,140,248'], paper: ['#4f46e5', '#4338ca', '79,70,229'] },
+  violet:  { label: 'Violet',  dark: ['#a78bfa', '#c4b5fd', '167,139,250'], paper: ['#7c3aed', '#6d28d9', '124,58,237'] },
+  emerald: { label: 'Emerald', dark: ['#34d399', '#6ee7b7', '52,211,153'],  paper: ['#059669', '#047857', '5,150,105'] },
+  rose:    { label: 'Rose',    dark: ['#fb7185', '#fda4af', '251,113,133'], paper: ['#e11d48', '#be123c', '225,29,72'] },
+};
+const LANGUAGES = [
+  { v: 'en', label: 'English (US)' }, { v: 'en-GB', label: 'English (UK)' },
+  { v: 'es', label: 'Español' }, { v: 'fr', label: 'Français' },
+  { v: 'de', label: 'Deutsch' }, { v: 'hi', label: 'हिन्दी' },
+  { v: 'ja', label: '日本語' }, { v: 'zh', label: '中文' },
+  { v: 'pt', label: 'Português' }, { v: 'ar', label: 'العربية' },
+  { v: 'ru', label: 'Русский' }, { v: 'ko', label: '한국어' },
+];
+
+function showToast(msg, kind) {
+  const el = $('toast'); if (!el) return;
+  el.textContent = msg;
+  el.className = 'toast' + (kind ? ' ' + kind : '');
+  el.classList.remove('hidden');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), kind === 'err' ? 4200 : 2600);
+}
+
+/* ---- profile look & feel ---- */
+function applyAccent(name) {
+  const key = ACCENTS[name] ? name : 'blue';
+  const pal = ACCENTS[key][document.body.classList.contains('paper') ? 'paper' : 'dark'];
+  const st = document.body.style;
+  st.setProperty('--accent', pal[0]);
+  st.setProperty('--accent2', pal[1]);
+  st.setProperty('--accent-rgb', pal[2]);
+  paintAccentPreview();
+}
+function paintAccentPreview() {
+  const label = $('c-accent-label');
+  if (label) label.textContent = (ACCENTS[profile.accent] || ACCENTS.blue).label;
+}
+function applyLookClasses() {
+  document.body.classList.toggle('paper', profile.theme === 'paper');
+  document.body.classList.toggle('density-compact', profile.ui_density === 'compact');
+  document.body.classList.toggle('density-comfortable', profile.ui_density === 'comfortable');
+  document.body.classList.toggle('reduce-motion', !!profile.reduce_motion);
+  document.body.classList.toggle('show-ts', !!profile.show_timestamps);
+  applyAccent(profile.accent || 'blue');
+  if ($('speak')) $('speak').checked = profile.voice_replies !== false;
+  if ($('speakup')) $('speakup').checked = profile.speak_up !== false;
+  if ($('servervoice')) $('servervoice').checked = !!profile.use_server_voice;
+  if ($('hint')) $('hint').textContent = profile.enter_to_send === false
+    ? 'Ctrl+Enter to send · Enter for a new line'
+    : 'Enter to send · Shift+Enter for a new line';
+}
+function initSettingsControls() {
+  ddFill('c-theme', [{ v: 'dark', label: 'Dark' }, { v: 'paper', label: 'Light' }]);
+  ddFill('c-density', [
+    { v: 'compact', label: 'Compact' },
+    { v: 'default', label: 'Default' },
+    { v: 'comfortable', label: 'Comfortable' },
+  ]);
+  ddFill('c-accent', Object.keys(ACCENTS).map(k => ({ v: k, label: ACCENTS[k].label })));
+  paintAccentPreview();
+}
+function syncSettingsInputs() {
+  if (!$('c-name')) return;
+  $('c-name').value = profile.display_name || '';
+  $('c-ws').value = profile.workspace_dir || '';
+  $('c-always').checked = profile.always_listen !== false;
+  $('c-notif').checked = profile.notifications !== false;
+  $('c-enter').checked = profile.enter_to_send !== false;
+  $('c-theme').value = profile.theme === 'paper' ? 'paper' : 'dark'; ddPaint('c-theme');
+  $('c-density').value = ['compact', 'default', 'comfortable'].includes(profile.ui_density)
+    ? profile.ui_density : 'default'; ddPaint('c-density');
+  $('c-accent').value = ACCENTS[profile.accent] ? profile.accent : 'blue'; ddPaint('c-accent');
+  $('c-reduce').checked = !!profile.reduce_motion;
+  $('c-showts').checked = !!profile.show_timestamps;
+  $('c-speak').checked = profile.voice_replies !== false;
+  $('c-speakup').checked = profile.speak_up !== false;
+  $('c-servervoice').checked = !!profile.use_server_voice;
+  $('c-rate').value = profile.speech_rate || 175;
+  $('c-rate-val').textContent = $('c-rate').value;
+  const curLang = profile.language || 'en';
+  const langs = LANGUAGES.slice();
+  if (!langs.some(l => l.v === curLang)) langs.unshift({ v: curLang, label: curLang });
+  ddFill('c-lang', langs);
+  $('c-lang').value = curLang; ddPaint('c-lang');
+  if ($('c-voice').options.length) {
+    $('c-voice').value = profile.server_voice || 'lessac'; ddPaint('c-voice');
+  }
+}
+function applyProfileUI() {
+  applyLookClasses();
+  syncSettingsInputs();
+}
+function switchCfgTab(name) {
+  const valid = ['general', 'looks', 'voice', 'memory', 'advanced'];
+  const tab = valid.includes(name) ? name : 'general';
+  settingsTab = tab;
+  document.querySelectorAll('.cfgtab').forEach(b => {
+    const on = b.dataset.tab === tab;
+    b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('.cfgpanel').forEach(p => p.classList.toggle('hidden', p.dataset.panel !== tab));
+}
+function openSettings(tab) {
+  applyProfileUI();
+  switchCfgTab(tab || settingsTab || 'general');
+  if ($('c-memforget')) { $('c-memforget').dataset.armed = '0'; $('c-memforget').textContent = 'Forget everything'; }
+  $('cfg').classList.remove('hidden');
+  loadMem(); updateContext();
+}
+
+/* ---- settings bindings ---- */
+$('settings').onclick = () => openSettings();
+$('c-close').onclick = () => $('cfg').classList.add('hidden');
+$('c-close-x').onclick = () => $('cfg').classList.add('hidden');
+$('setup-open').onclick = () => { $('cfg').classList.add('hidden'); $('setupbtn').click(); };
+document.querySelectorAll('.cfgtab').forEach(b => {
+  b.onclick = () => switchCfgTab(b.dataset.tab);
+});
+$('c-theme').addEventListener('change', async () => {
+  profile.theme = $('c-theme').value === 'paper' ? 'paper' : 'dark';
+  applyLookClasses(); await saveProfile(); updateContext();
+});
+$('c-density').addEventListener('change', async () => {
+  profile.ui_density = $('c-density').value;
+  applyLookClasses(); await saveProfile();
+});
+$('c-accent').addEventListener('change', async () => {
+  profile.accent = $('c-accent').value;
+  applyLookClasses(); await saveProfile();
+});
+$('c-reduce').onchange = async () => {
+  profile.reduce_motion = $('c-reduce').checked;
+  applyLookClasses(); await saveProfile();
+};
+$('c-showts').onchange = async () => {
+  profile.show_timestamps = $('c-showts').checked;
+  applyLookClasses(); await saveProfile();
+};
+$('c-enter').onchange = async () => {
+  profile.enter_to_send = $('c-enter').checked;
+  applyLookClasses(); await saveProfile();
+};
+$('c-notif').onchange = async () => {
+  profile.notifications = $('c-notif').checked;
+  await saveProfile();
+};
+$('c-lang').addEventListener('change', async () => {
+  profile.language = $('c-lang').value || 'en';
+  await saveProfile();
+});
+$('c-speak').onchange = async () => {
+  profile.voice_replies = $('c-speak').checked;
+  $('speak').checked = profile.voice_replies;
+  await saveProfile();
+};
+$('c-speakup').onchange = async () => {
+  profile.speak_up = $('c-speakup').checked;
+  $('speakup').checked = profile.speak_up;
+  await saveProfile();
+};
+$('c-servervoice').onchange = async () => {
+  profile.use_server_voice = $('c-servervoice').checked;
+  $('servervoice').checked = profile.use_server_voice;
+  await saveProfile();
+};
+$('c-rate').oninput = () => { $('c-rate-val').textContent = $('c-rate').value; };
+$('c-rate').onchange = async () => {
+  profile.speech_rate = parseInt($('c-rate').value, 10) || 175;
+  $('c-rate-val').textContent = $('c-rate').value;
+  await saveProfile();
+};
+$('c-voice').addEventListener('change', async () => {
+  profile.server_voice = $('c-voice').value || 'lessac';
+  if ($('svoice')) { $('svoice').value = profile.server_voice; ddPaint('svoice'); }
+  await saveProfile();
+});
+$('c-vtest').onclick = async () => {
+  ensureAC();
+  const v = $('c-voice').value || profile.server_voice || 'lessac';
+  profile.server_voice = v;
+  if ($('svoice')) { $('svoice').value = v; ddPaint('svoice'); }
+  await saveProfile();
+  setState('speaking', 'TEST');
+  serverSpeak('Voice is working. This is how I sound now.', () => setState('idle'));
+};
+$('speak').onchange = async () => {
+  profile.voice_replies = $('speak').checked;
+  if ($('c-speak')) $('c-speak').checked = profile.voice_replies;
+  await saveProfile();
+};
+$('servervoice').onchange = async () => {
+  profile.use_server_voice = $('servervoice').checked;
+  if ($('c-servervoice')) $('c-servervoice').checked = profile.use_server_voice;
+  await saveProfile();
+};
+$('c-save').onclick = async () => {
+  profile.display_name = $('c-name').value.trim();
+  profile.workspace_dir = $('c-ws').value.trim();
+  profile.theme = $('c-theme').value === 'paper' ? 'paper' : 'dark';
+  profile.ui_density = $('c-density').value;
+  profile.accent = $('c-accent').value;
+  profile.reduce_motion = $('c-reduce').checked;
+  profile.show_timestamps = $('c-showts').checked;
+  profile.enter_to_send = $('c-enter').checked;
+  profile.notifications = $('c-notif').checked;
+  profile.always_listen = $('c-always').checked;
+  profile.voice_replies = $('c-speak').checked;
+  profile.speak_up = $('c-speakup').checked;
+  profile.use_server_voice = $('c-servervoice').checked;
+  profile.language = $('c-lang').value || 'en';
+  profile.speech_rate = parseInt($('c-rate').value, 10) || 175;
+  profile.server_voice = $('c-voice').value || profile.server_voice || 'lessac';
+  if (profile.always_listen === false && always) setAlways(false);
+  $('froot').value = profile.workspace_dir || '';
+  $('git-cwd').value = profile.workspace_dir || '';
+  $('ci-root').value = profile.workspace_dir || '';
+  $('svoice').value = profile.server_voice; ddPaint('svoice');
+  applyProfileUI();
+  await saveProfile();
+  $('cfg').classList.add('hidden');
+  showToast('Settings saved.', 'ok');
+  updateContext();
+};
+
+/* ---- memory: composer chips, settings manager, sidebar list ---- */
+function factText(f) {
+  return typeof f === 'string' ? f : ((f && f.fact) || '');
+}
+async function removeFact(i) {
+  try {
+    await fetch(`/api/memory/item?kind=long_term&index=${i}`, { method: 'DELETE' });
+    await loadMem();
+    showToast('Forgot that fact.', 'ok');
+  } catch (e) { showToast('Could not remove fact: ' + (e.message || e), 'err'); }
+}
+function armForget(btn, fn) {
+  if (!btn) return;
+  if (btn.dataset.armed !== '1') {
+    btn.dataset.armed = '1';
+    if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+    btn.textContent = 'Click again to confirm';
+    setTimeout(() => {
+      if (btn.dataset.armed === '1') {
+        btn.dataset.armed = '0';
+        btn.textContent = btn.dataset.label || 'Forget everything';
+      }
+    }, 3500);
+    return;
+  }
+  btn.dataset.armed = '0';
+  btn.textContent = btn.dataset.label || 'Forget everything';
+  fn();
+}
+function paintMemBar() {
+  const box = $('memchips'); if (!box) return;
+  box.innerHTML = '';
+  const facts = memData.long_term || [];
+  if (!facts.length) {
+    const s = document.createElement('span'); s.className = 'mchip empty';
+    s.textContent = 'nothing remembered yet';
+    box.appendChild(s);
+    return;
+  }
+  facts.slice(0, 4).forEach((f, i) => {
+    const text = factText(f);
+    const chip = document.createElement('span'); chip.className = 'mchip'; chip.title = text;
+    const t = document.createElement('span'); t.textContent = text;
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'mchipx'; x.textContent = '×';
+    x.title = 'Forget this fact'; x.setAttribute('aria-label', 'Forget this fact');
+    x.onclick = e => { e.stopPropagation(); removeFact(i); };
+    chip.append(t, x); box.appendChild(chip);
+  });
+  if (facts.length > 4) {
+    const more = document.createElement('button');
+    more.type = 'button'; more.className = 'mchip more';
+    more.textContent = `+${facts.length - 4} more`;
+    more.title = 'Open memory settings';
+    more.onclick = () => openSettings('memory');
+    box.appendChild(more);
+  }
+}
+function paintSidebarMem() {
+  const box = $('mstored'); if (!box) return;
+  box.innerHTML = '';
+  const facts = memData.long_term || [];
+  if (!facts.length) { box.textContent = 'Nothing remembered yet.'; return; }
+  facts.forEach((f, i) => {
+    const text = factText(f);
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:4px;justify-content:space-between';
+    const t = document.createElement('span');
+    t.textContent = '• ' + text.slice(0, 140); t.title = text; t.style.flex = '1';
+    t.style.overflowWrap = 'anywhere';
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'tbtn'; x.textContent = '✕'; x.title = 'Forget this fact';
+    x.onclick = () => removeFact(i);
+    row.append(t, x); box.appendChild(row);
+  });
+  const c = document.createElement('button');
+  c.type = 'button'; c.textContent = 'FORGET ALL'; c.className = 'wide'; c.dataset.label = 'FORGET ALL';
+  c.onclick = () => armForget(c, async () => {
+    await fetch('/api/memory/clear', { method: 'POST' });
+    await loadMem(); showToast('All memory cleared.', 'ok');
+  });
+  box.appendChild(c);
+}
+function paintSettingsMem() {
+  const box = $('c-memlist'); if (!box) return;
+  const facts = memData.long_term || [];
+  const shortN = (memData.short || []).length;
+  if ($('c-memstat')) {
+    $('c-memstat').textContent = `${facts.length} remembered fact${facts.length === 1 ? '' : 's'} · ${shortN} recent turn${shortN === 1 ? '' : 's'} kept locally`;
+  }
+  box.innerHTML = '';
+  if (!facts.length) {
+    const e = document.createElement('div'); e.className = 'memempty';
+    e.textContent = 'Nothing remembered yet. Click Remember on any chat message, or tell Mitsu to remember something.';
+    box.appendChild(e);
+    return;
+  }
+  facts.forEach((f, i) => {
+    const text = factText(f);
+    const row = document.createElement('div'); row.className = 'memrow';
+    const inp = document.createElement('input');
+    inp.type = 'text'; inp.value = text; inp.setAttribute('aria-label', 'Remembered fact');
+    const save = document.createElement('button');
+    save.type = 'button'; save.className = 'mbtn'; save.textContent = '✓'; save.title = 'Save changes';
+    save.onclick = async () => {
+      const v = inp.value.trim();
+      if (!v) { showToast('Fact cannot be empty.', 'err'); return; }
+      try {
+        const r = await fetch('/api/memory/item', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'long_term', index: i, fact: v })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.ok === false) throw new Error(d.error || ('save failed (' + r.status + ')'));
+        await loadMem(); showToast('Memory updated.', 'ok');
+      } catch (e) { showToast('Could not update memory: ' + (e.message || e), 'err'); }
+    };
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); save.click(); }
+    });
+    const del = document.createElement('button');
+    del.type = 'button'; del.className = 'mbtn del'; del.textContent = '✕'; del.title = 'Forget this fact';
+    del.onclick = () => removeFact(i);
+    row.append(inp, save, del); box.appendChild(row);
+  });
+}
+async function loadMem() {
+  try {
+    const r = await fetch('/api/memory');
+    if (!r.ok) return;
+    memData = await r.json();
+  } catch (e) { return; }
+  paintMemBar(); paintSidebarMem(); paintSettingsMem();
+  updateContext();
+}
+$('membar-open').onclick = () => openSettings('memory');
+$('c-memrefresh').onclick = async () => { await loadMem(); showToast('Memory refreshed.'); };
+$('c-memforget').onclick = () => armForget($('c-memforget'), async () => {
+  await fetch('/api/memory/clear', { method: 'POST' });
+  await loadMem(); showToast('All memory cleared.', 'ok');
+});
+
+/* ---- context window meter ---- */
+function fmtK(n) {
+  n = Number(n) || 0;
+  if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1) + 'M';
+  if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, '') + 'k';
+  return String(n);
+}
+function paintCtxInfo() {
+  if (!ctxData) return;
+  if ($('c-datadir')) $('c-datadir').textContent = ctxData.data_dir ? 'Data folder: ' + ctxData.data_dir : '';
+  if ($('c-ctxinfo')) {
+    $('c-ctxinfo').textContent =
+      `Context window (estimated): ${fmtK(ctxData.used)} / ${fmtK(ctxData.limit)} tokens (${ctxData.percent}%)\n` +
+      `model ${ctxData.provider}/${ctxData.model} · window source: ${ctxData.window}\n` +
+      `system ${ctxData.system} · memory ${ctxData.memory} · history ${ctxData.history} tokens\n` +
+      `${ctxData.messages} message${ctxData.messages === 1 ? '' : 's'} · ${ctxData.facts} remembered fact${ctxData.facts === 1 ? '' : 's'}`;
+  }
+}
+async function updateContext() {
+  try {
+    const p = $('provider') ? $('provider').value : '';
+    const m = $('model') ? $('model').value : '';
+    const r = await fetch('/api/context?provider=' + encodeURIComponent(p || '') +
+      '&model=' + encodeURIComponent(m || ''));
+    if (!r.ok) return;
+    const d = await r.json();
+    ctxData = d;
+    const pct = Math.max(0, Math.min(100, Number(d.percent) || 0));
+    if ($('ctxlabel')) $('ctxlabel').textContent = `ctx ${fmtK(d.used)} / ${fmtK(d.limit)}`;
+    if ($('ctxfill')) $('ctxfill').style.width = pct.toFixed(1) + '%';
+    const box = $('ctxmeter');
+    if (box) {
+      box.classList.toggle('warn', pct >= 70 && pct < 90);
+      box.classList.toggle('hot', pct >= 90);
+      box.title = `Context window (estimated)\n${d.used} of ${d.limit} tokens (${d.percent}%)\n` +
+        `model: ${d.provider}/${d.model} · window: ${d.window}\n` +
+        `system ${d.system} · memory ${d.memory} · history ${d.history}\n` +
+        `${d.messages} message${d.messages === 1 ? '' : 's'} · ${d.facts} remembered fact${d.facts === 1 ? '' : 's'}`;
+    }
+    paintCtxInfo();
+  } catch (e) {}
+}
+$('ctxmeter').onclick = () => openSettings('advanced');
+
+/* ---- /compact: fold older turns into a one-turn summary ---- */
+async function doCompact(keep, announce) {
+  try {
+    const r = await (await fetch('/api/context/compact', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: $('provider') ? $('provider').value : '',
+        model: $('model') ? $('model').value : '',
+        keep: keep || 4
+      })
+    })).json();
+    if (!r.ok) {
+      const err = 'Compact failed: ' + (r.error || 'unknown error');
+      if (announce) addMsg('MITSU', err);
+      showToast(err, 'err');
+      return null;
+    }
+    await updateContext();
+    await loadMem();
+    const msg = r.compacted
+      ? `Compacted ${r.compacted} older turn(s) into a one-turn summary ` +
+        `(ctx ${fmtK(r.before.used)} → ${fmtK(r.after.used)} est.). ` +
+        `Last ${r.kept} turn(s) kept verbatim; remembered facts untouched.`
+      : `Nothing to compact yet — only ${r.kept} turn(s) in this conversation.`;
+    if (announce) addMsg('MITSU', msg);
+    else showToast(msg, 'ok');
+    return r;
+  } catch (e) {
+    const err = 'Compact failed: ' + (e.message || e);
+    if (announce) addMsg('MITSU', err);
+    showToast(err, 'err');
+    return null;
+  }
+}
+$('c-compact').onclick = () => doCompact(4, false);
+
+/* ---- quick prompts ---- */
+function buildSuggest() {
+  const box = $('suggest'); if (!box) return;
+  box.innerHTML = '';
+  const items = [
+    'What can you do?',
+    'Remember that I prefer concise answers',
+    'What do you remember about me?',
+    '/skills',
+    '/compact',
+    'Plan a small project',
+  ];
+  items.forEach(text => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'schip'; b.textContent = text;
+    b.onclick = () => submitPrompt(text);
+    box.appendChild(b);
+  });
+}
+
+/* ---- Mitsu activity feed (Terminal 1) ---- */
+function actClock(ts) {
+  const d = new Date((Number(ts) || 0) * 1000);
+  return d.toLocaleTimeString([], { hour12: false });
+}
+function activityRow(e) {
+  const row = document.createElement('div');
+  row.className = 'actline' + (e.ok === false ? ' ok-false' : '');
+  row.dataset.id = e.id || '';
+  const tm = document.createElement('span'); tm.className = 'acttime';
+  tm.textContent = actClock(e.ts);
+  const kind = document.createElement('span');
+  kind.className = 'actkind ' + String(e.kind || 'info').replace(/[^a-z0-9_-]/gi, '');
+  kind.textContent = e.kind || 'info';
+  const main = document.createElement('div'); main.className = 'actmain';
+  const text = document.createElement('span'); text.className = 'acttext';
+  text.textContent = e.text || '';
+  main.appendChild(text);
+  if (e.detail) {
+    const det = document.createElement('span');
+    det.className = 'actdetail' + (/denied|blocked|error|failed/i.test(e.detail) ? ' bad' : '');
+    det.textContent = '· ' + e.detail;
+    main.appendChild(det);
+  }
+  row.append(tm, kind, main);
+  if (e.output) {
+    const out = document.createElement('div'); out.className = 'actoutput';
+    out.textContent = e.output;
+    row.appendChild(out);
+    row.classList.add('has-output');
+    row.title = 'Click to show or hide output';
+    row.onclick = ev => {
+      if (window.getSelection && window.getSelection().toString()) return;
+      row.classList.toggle('open');
+    };
+  }
+  return row;
+}
+function renderActivity() {
+  const box = $('actout'); if (!box) return;
+  const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  box.innerHTML = '';
+  if (!actEntries.length) {
+    const e = document.createElement('div'); e.className = 'actempty';
+    e.textContent = "Nothing yet — Mitsu's commands, approvals and task progress appear here.";
+    box.appendChild(e);
+    if ($('actcount')) $('actcount').textContent = '0 events · live';
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  actEntries.forEach(e => frag.appendChild(activityRow(e)));
+  box.appendChild(frag);
+  if ($('actcount')) $('actcount').textContent = `${actEntries.length} event${actEntries.length === 1 ? '' : 's'} · live`;
+  if (near) box.scrollTop = box.scrollHeight;
+}
+async function loadActivity() {
+  try {
+    const r = await fetch('/api/activity?limit=300');
+    if (!r.ok) return;
+    const d = await r.json();
+    actEntries = Array.isArray(d.entries) ? d.entries : [];
+    renderActivity();
+  } catch (e) {}
+}
+function pushActivity(e) {
+  if (!e || !e.id) return;
+  if (actEntries.some(x => x.id === e.id)) return;
+  actEntries.push(e);
+  if (actEntries.length > 400) actEntries = actEntries.slice(-400);
+  if (!termOpen || termView !== 'mitsu') return;
+  const box = $('actout'); if (!box) return;
+  const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const empty = box.querySelector('.actempty');
+  if (empty) empty.remove();
+  box.appendChild(activityRow(e));
+  if ($('actcount')) $('actcount').textContent = `${actEntries.length} event${actEntries.length === 1 ? '' : 's'} · live`;
+  if (near) box.scrollTop = box.scrollHeight;
+}
+
+/* ---- terminal dock view switch + launchers ---- */
+function paintTermView() {
+  const dock = $('termdock'); if (!dock) return;
+  const isM = termView === 'mitsu';
+  dock.dataset.view = isM ? 'mitsu' : 'personal';
+  const mt = $('tab-mitsu'), pt = $('tab-personal');
+  if (mt) { mt.classList.toggle('on', isM); mt.setAttribute('aria-selected', isM ? 'true' : 'false'); }
+  if (pt) { pt.classList.toggle('on', !isM); pt.setAttribute('aria-selected', !isM ? 'true' : 'false'); }
+  if ($('mitsuview')) $('mitsuview').classList.toggle('hidden', !isM);
+  if ($('personalview')) $('personalview').classList.toggle('hidden', isM);
+}
+function setTermView(v) {
+  termView = v === 'mitsu' ? 'mitsu' : 'personal';
+  if (!termOpen) { termOpen = true; paintTermDock(); }
+  paintTermView();
+  if (termView === 'mitsu') {
+    renderActivity();
+    loadActivity();
+    if ($('actout')) $('actout').focus();
+  } else {
+    const s = termSessions.find(x => x.id === termActive);
+    if (s) connectTermWS(s.id);
+    if ($('termin') && termSessions.length) $('termin').focus();
+  }
+}
+$('tab-mitsu').onclick = () => setTermView('mitsu');
+$('tab-personal').onclick = () => setTermView('personal');
+$('act-refresh').onclick = () => loadActivity();
+$('act-clear').onclick = async () => {
+  try {
+    await fetch('/api/activity/clear', { method: 'POST' });
+    actEntries = []; renderActivity();
+    showToast('Activity log cleared.');
+  } catch (e) { showToast('Could not clear activity: ' + (e.message || e), 'err'); }
+};
+$('term-system').onclick = async () => {
+  const s = termSessions.find(x => x.id === termActive);
+  const cwd = (s && s.cwd) || profile.workspace_dir || '';
+  try {
+    const r = await (await fetch('/api/terminal/system', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cwd })
+    })).json();
+    if (r.ok) showToast(`Opened ${r.terminal} in ${r.cwd}`, 'ok');
+    else showToast(r.error || 'Could not open a system terminal.', 'err');
+  } catch (e) { showToast('Could not open a system terminal: ' + (e.message || e), 'err'); }
+};
+$('term-ask').onclick = () => {
+  const raw = (termOutput || '').trim();
+  if (!raw) { termNote('No terminal output to share yet.', true); return; }
+  const tail = raw.length > 1600 ? '…' + raw.slice(-1600) : raw;
+  const msg = 'Here is my terminal output — help me understand or fix it:\n\n```\n' + tail + '\n```';
+  const cur = $('in').value.trim();
+  $('in').value = cur ? cur + '\n\n' + msg : msg;
+  autoresize(); $('in').focus();
+  showToast('Terminal output added to the composer.', 'ok');
+};
+paintTermView();
 
 boot();

@@ -27,6 +27,15 @@ class UserProfile:
     favorite_apps: list[str] = field(default_factory=list)
     workspace_dir: str = ""
     completed_onboarding: bool = False
+    # Look & feel (applied live in the UI)
+    accent: str = "blue"          # blue | sky | indigo | violet | emerald | rose
+    ui_density: str = "default"   # compact | default | comfortable
+    reduce_motion: bool = False
+    show_timestamps: bool = False
+    enter_to_send: bool = True
+    # Voice panel mirrors of the rail toggles
+    voice_replies: bool = True
+    use_server_voice: bool = False
 
     @classmethod
     def load(cls) -> "UserProfile":

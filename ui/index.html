@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Mitsu</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='5.5' fill='none' stroke='%234c9aff' stroke-width='1.8'/></svg>"/>
-<link rel="stylesheet" href="/ui/styles.css?v=20261220c"/>
+<link rel="stylesheet" href="/ui/styles.css?v=20261222b"/>
 </head>
 <body class="booting">
 <div id="boot">
@@ -34,7 +34,7 @@
       <span id="clock" class="clock">--:--</span>
       <button id="vtest" class="ghost" title="Play a test sentence">Voice test</button>
       <button id="mtest" class="ghost" title="Check the microphone">Mic test</button>
-      <button id="terminal-toggle" class="ghost" aria-pressed="false" title="Open your personal terminal (Alt+T)">Terminal</button>
+      <button id="terminal-toggle" class="ghost" aria-pressed="false" title="Toggle the terminal dock: Mitsu activity + personal shell (Alt+T)">Terminal</button>
       <button id="activity-toggle" class="ghost" title="Tasks, files and build">Activity</button>
       <button id="settings" class="icon" title="Settings" aria-label="Settings">⚙</button>
       <button id="keysbtn" class="icon" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
@@ -102,7 +102,9 @@
         <div id="alist" class="meta"></div>
         <input id="aname" placeholder="Rule name"/>
         <input id="abody" placeholder="Message or action"/>
-        <select id="akind">
+        <label for="akind-btn">Trigger</label>
+        <div class="dd"><button type="button" id="akind-btn" class="dd-btn">…</button><div id="akind-list" class="dd-list hidden"></div></div>
+        <select id="akind" class="hidden">
           <option value="interval">Every hour</option>
           <option value="event-task_done">When a task finishes</option>
           <option value="event-file_change">When a file changes</option>
@@ -123,7 +125,11 @@
         <div id="mcp-list" class="meta"></div>
         <input id="mcp-name" placeholder="Server name, e.g. filesystem"/>
         <div class="row2">
-          <select id="mcp-transport" aria-label="MCP transport">
+          <div class="dd mcp-transport-dd">
+            <button type="button" id="mcp-transport-btn" class="dd-btn" aria-label="MCP transport">…</button>
+            <div id="mcp-transport-list" class="dd-list hidden"></div>
+          </div>
+          <select id="mcp-transport" class="hidden" aria-label="MCP transport">
             <option value="stdio">stdio</option>
             <option value="http">http</option>
           </select>
@@ -179,11 +185,16 @@
           <div id="act">Idle</div>
           <div id="meta" class="meta"></div>
         </div>
+        <button type="button" id="ctxmeter" class="ctxmeter" title="Context window usage (estimated)">
+          <span id="ctxlabel" class="ctxlabel">ctx —</span>
+          <span class="ctxbar"><i id="ctxfill"></i></span>
+        </button>
       </div>
 
       <div id="log" class="log" aria-live="polite"></div>
 
       <form id="form" class="composer">
+        <div id="suggest" class="suggest" aria-label="Quick prompts"></div>
         <div class="composerbox">
           <textarea id="in" rows="1" placeholder="Message Mitsu…"></textarea>
           <div id="attachlist" class="attachlist"></div>
@@ -209,28 +220,54 @@
             </div>
           </div>
         </div>
-        <p class="hint">Enter to send · Shift+Enter for a new line</p>
+        <div id="membar" class="membar">
+          <span class="membarlabel">Memory</span>
+          <div id="memchips" class="memchips"><span class="mchip empty">nothing remembered yet</span></div>
+          <button type="button" id="membar-open" class="chipbtn" title="Manage what Mitsu remembers">Manage</button>
+        </div>
+        <p id="hint" class="hint">Enter to send · Shift+Enter for a new line</p>
       </form>
 
-      <section id="termdock" class="termdock hidden" aria-label="Personal terminal">
+      <section id="termdock" class="termdock hidden" data-view="personal" aria-label="Terminal">
         <div class="termhead">
-          <div class="termtitle">Terminal <span id="termstatus" class="termstat">no session</span></div>
+          <div class="termtitle">Terminal</div>
+          <div class="maintabs" role="tablist" aria-label="Terminal views">
+            <button type="button" id="tab-mitsu" class="termtab maintab" role="tab" aria-selected="false" title="Mitsu's own activity: commands, approvals and task progress">1 · Mitsu</button>
+            <button type="button" id="tab-personal" class="termtab maintab on" role="tab" aria-selected="true" title="Your personal shell sessions">2 · Personal</button>
+          </div>
           <div id="termtabs" class="termtabs" role="tablist" aria-label="Terminal sessions"></div>
           <div class="termactions">
-            <button type="button" id="term-new" class="termbtn" title="Open a new terminal session">+ New</button>
-            <button type="button" id="term-kill" class="termbtn" title="Close the active session">Close</button>
+            <button type="button" id="term-system" class="termbtn" title="Open your real desktop terminal">System ↗</button>
+            <button type="button" id="term-ask" class="termbtn personalonly" title="Send recent terminal output to Mitsu">Ask Mitsu</button>
+            <button type="button" id="term-new" class="termbtn personalonly" title="Open a new terminal session">+ New</button>
+            <button type="button" id="term-kill" class="termbtn personalonly" title="Close the active session">Close</button>
             <button type="button" id="term-hide" class="termbtn" title="Hide the terminal (sessions keep running)">Hide</button>
           </div>
         </div>
-        <pre id="termout" class="termout" tabindex="0" aria-live="polite">No terminal sessions. Press + New to open one.</pre>
-        <form id="termform" class="termform" autocomplete="off">
-          <span class="termprompt" aria-hidden="true">$</span>
-          <input id="termin" placeholder="Type a command and press Enter…" aria-label="Terminal input" spellcheck="false" autocapitalize="off"/>
-          <button type="submit" id="termrun" class="termbtn termrun">Run</button>
-          <button type="button" id="termctrlc" class="termbtn" title="Send Ctrl+C to the shell">Ctrl+C</button>
-          <button type="button" id="termclear" class="termbtn" title="Clear this terminal's visible output">Clear</button>
-        </form>
-        <div id="termnote" class="termnote">Open a session to run commands.</div>
+        <div class="termmeta">
+          <span id="termstatus" class="termstat">no session</span>
+          <span id="termnote" class="termnote">Open a session to run commands.</span>
+        </div>
+        <div id="mitsuview" class="mitsuview hidden">
+          <div id="actout" class="actout" tabindex="0" aria-live="polite">
+            <div class="actempty">Nothing yet — Mitsu's commands, approvals and task progress appear here.</div>
+          </div>
+          <div class="mitsuviewfoot">
+            <span id="actcount" class="meta"></span>
+            <button type="button" id="act-refresh" class="termbtn">Refresh</button>
+            <button type="button" id="act-clear" class="termbtn">Clear log</button>
+          </div>
+        </div>
+        <div id="personalview" class="personalview">
+          <pre id="termout" class="termout" tabindex="0" aria-live="polite">No terminal sessions. Press + New to open one.</pre>
+          <form id="termform" class="termform" autocomplete="off">
+            <span class="termprompt" aria-hidden="true">$</span>
+            <input id="termin" placeholder="Type a command and press Enter…" aria-label="Terminal input" spellcheck="false" autocapitalize="off"/>
+            <button type="submit" id="termrun" class="termbtn termrun">Run</button>
+            <button type="button" id="termctrlc" class="termbtn" title="Send Ctrl+C to the shell">Ctrl+C</button>
+            <button type="button" id="termclear" class="termbtn" title="Clear this terminal's visible output">Clear</button>
+          </form>
+        </div>
       </section>
     </main>
 
@@ -265,13 +302,18 @@
         <div id="fleet-agents" class="fleetagents meta">loading agents…</div>
         <p class="metasmall">Leave all unchecked to let the planning agent split the goal; check specialists to assign each the goal directly.</p>
         <div class="row2 fleetrow">
-          <label class="fleetfield" for="fleet-max">Parallel workers
-            <select id="fleet-max" aria-label="Maximum parallel workers">
+          <div class="fleetfield">
+            <label for="fleet-max-btn">Parallel workers</label>
+            <div class="dd">
+              <button type="button" id="fleet-max-btn" class="dd-btn" aria-label="Maximum parallel workers">…</button>
+              <div id="fleet-max-list" class="dd-list hidden"></div>
+            </div>
+            <select id="fleet-max" class="hidden" aria-label="Maximum parallel workers">
               <option value="2">2</option>
               <option value="3">3</option>
               <option value="4" selected>4</option>
             </select>
-          </label>
+          </div>
           <label class="chk"><input type="checkbox" id="fleet-synth" checked/><span>Synthesize report</span></label>
         </div>
         <div class="row2">
@@ -454,14 +496,94 @@
 </div>
 
 <div id="cfg" class="modal hidden">
-  <div class="card big">
-    <h3>Settings</h3>
-    <label>Name <input id="c-name"/></label>
-    <label>Workspace <input id="c-ws"/></label>
-    <label>Theme <select id="c-theme"><option value="dark">Dark</option><option value="paper">Light</option></select></label>
-    <label class="chk" title="Open the mic on boot so you can talk without pressing anything"><input type="checkbox" id="c-always" checked/><span>Always listening on boot</span></label>
-    <button id="setup-open" class="wide secondary">Set up components</button>
-    <div class="row2"><button id="c-save">Save</button><button id="c-close">Close</button></div>
+  <div class="card big settingscard">
+    <div class="cfghead">
+      <div>
+        <h3>Settings</h3>
+        <p class="meta" id="c-sub">Tune Mitsu's look, voice, memory and workspace.</p>
+      </div>
+      <button type="button" id="c-close-x" class="icon small" title="Close settings" aria-label="Close settings">×</button>
+    </div>
+    <div class="cfgtabs" role="tablist" aria-label="Settings sections">
+      <button type="button" class="cfgtab on" data-tab="general" role="tab" aria-selected="true">General</button>
+      <button type="button" class="cfgtab" data-tab="looks" role="tab" aria-selected="false">Looks</button>
+      <button type="button" class="cfgtab" data-tab="voice" role="tab" aria-selected="false">Voice</button>
+      <button type="button" class="cfgtab" data-tab="memory" role="tab" aria-selected="false">Memory</button>
+      <button type="button" class="cfgtab" data-tab="advanced" role="tab" aria-selected="false">Advanced</button>
+    </div>
+    <div class="cfgpanel" data-panel="general">
+      <label>Name <input id="c-name" placeholder="What Mitsu calls you"/></label>
+      <label>Workspace folder <input id="c-ws" placeholder="e.g. ~/Projects"/></label>
+      <label for="c-lang-btn">Speech language</label>
+      <div class="dd"><button type="button" id="c-lang-btn" class="dd-btn">…</button><div id="c-lang-list" class="dd-list hidden"></div></div>
+      <select id="c-lang" class="hidden"></select>
+      <label class="chk"><input type="checkbox" id="c-enter" checked/><span>Enter sends · Ctrl+Enter sends when off</span></label>
+      <label class="chk"><input type="checkbox" id="c-notif" checked/><span>Notifications from tasks and alerts</span></label>
+      <label class="chk" title="Open the mic on boot so you can talk without pressing anything"><input type="checkbox" id="c-always" checked/><span>Always listening on boot</span></label>
+    </div>
+    <div class="cfgpanel hidden" data-panel="looks">
+      <div class="row2">
+        <div>
+          <label for="c-theme-btn">Theme</label>
+          <div class="dd"><button type="button" id="c-theme-btn" class="dd-btn">…</button><div id="c-theme-list" class="dd-list hidden"></div></div>
+          <select id="c-theme" class="hidden"></select>
+        </div>
+        <div>
+          <label for="c-density-btn">Density</label>
+          <div class="dd"><button type="button" id="c-density-btn" class="dd-btn">…</button><div id="c-density-list" class="dd-list hidden"></div></div>
+          <select id="c-density" class="hidden"></select>
+        </div>
+      </div>
+      <label for="c-accent-btn">Accent colour</label>
+      <div class="dd"><button type="button" id="c-accent-btn" class="dd-btn">…</button><div id="c-accent-list" class="dd-list hidden"></div></div>
+      <select id="c-accent" class="hidden"></select>
+      <div class="accentpreview" aria-hidden="true">
+        <span class="ap-dot"></span>
+        <span class="ap-text">Live accent preview</span>
+        <span class="ap-btn">Send</span>
+      </div>
+      <label class="chk"><input type="checkbox" id="c-reduce"/><span>Reduce motion (no slide or pop animations)</span></label>
+      <label class="chk"><input type="checkbox" id="c-showts"/><span>Show timestamps on chat messages</span></label>
+      <p class="meta">Looks changes preview instantly and save as you pick.</p>
+    </div>
+    <div class="cfgpanel hidden" data-panel="voice">
+      <div class="row2">
+        <div>
+          <label for="c-voice-btn">Server voice</label>
+          <div class="dd"><button type="button" id="c-voice-btn" class="dd-btn">…</button><div id="c-voice-list" class="dd-list hidden"></div></div>
+          <select id="c-voice" class="hidden"></select>
+        </div>
+        <div>
+          <label for="c-rate">Speech rate <span id="c-rate-val" class="meta">175</span></label>
+          <input id="c-rate" type="range" min="110" max="230" step="5" value="175"/>
+        </div>
+      </div>
+      <label class="chk"><input type="checkbox" id="c-speakup" checked/><span>Speak up (greeting, alerts, occasional check-ins)</span></label>
+      <label class="chk"><input type="checkbox" id="c-speak" checked/><span>Voice replies</span></label>
+      <label class="chk"><input type="checkbox" id="c-servervoice"/><span>Use server voice instead of the browser voice</span></label>
+      <button type="button" id="c-vtest" class="wide secondary">Play a test sentence</button>
+    </div>
+    <div class="cfgpanel hidden" data-panel="memory">
+      <p class="meta" id="c-memstat">Loading memory…</p>
+      <div id="c-memlist" class="memlist"></div>
+      <div class="row2">
+        <button type="button" id="c-memrefresh" class="secondary">Refresh</button>
+        <button type="button" id="c-memforget" class="secondary">Forget everything</button>
+      </div>
+      <p class="meta">Mitsu remembers facts you tell it, or anything you mark with Remember on a chat message. Short conversation history stays local too.</p>
+    </div>
+    <div class="cfgpanel hidden" data-panel="advanced">
+      <div id="c-datadir" class="meta"></div>
+      <div id="c-ctxinfo" class="meta"></div>
+      <button type="button" id="c-compact" class="wide secondary" title="Replace older conversation turns with a short summary, keeping the last few turns verbatim">Compact conversation</button>
+      <p class="meta">Compact (or type <b>/compact</b>) keeps the last 4 turns verbatim and folds older turns into a one-turn summary, freeing context. Remembered facts are not changed.</p>
+      <button type="button" id="setup-open" class="wide secondary">Set up components</button>
+      <p class="meta">Components: local TTS, speech-to-text and Ollama. Everything runs on this machine; keys stay in the OS keychain.</p>
+    </div>
+    <div class="row2 cfgfoot">
+      <button id="c-save">Save changes</button>
+      <button id="c-close">Close</button>
+    </div>
   </div>
 </div>
 
@@ -482,7 +604,7 @@
 Alt+T terminal · Alt+O model library · Alt+R research · Alt+F files · Alt+S settings · Esc stop voice / close · Ctrl+Shift+X stop everything</div>
     <h3>Commands</h3>
     <div class="meta">/help /build &lt;goal&gt; /research &lt;q&gt; /fleet &lt;goal&gt; /remember &lt;fact&gt; /forget &lt;word&gt; /memory
-  /model [provider] [model] /voice &lt;name&gt; /tasks /pull &lt;ollama-model&gt; /work &lt;task&gt; /shot /what [question] /clear /stop /always</div>
+  /model [provider] [model] /voice &lt;name&gt; /tasks /pull &lt;ollama-model&gt; /work &lt;task&gt; /shot /what [question] /clear /compact /stop /always</div>
     <h3>Try</h3>
     <div class="meta">open browser and type mitsu desktop agent · go to github.com ·
 replace hello with goodbye in notes.txt · fix the greeting in app.py ·
@@ -492,6 +614,7 @@ find hee-hee_hanush in my disk</div>
 </div>
 
 <div id="pet" class="pet hidden"><span id="pface"></span><span id="pmsg"></span></div>
-<script src="/ui/app.js?v=20261220c"></script>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+<script src="/ui/app.js?v=20261222b"></script>
 </body>
 </html>

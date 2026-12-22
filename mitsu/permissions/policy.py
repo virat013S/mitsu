@@ -9,6 +9,13 @@ SAFE, CONFIRM, SENSITIVE, RESTRICTED = "safe", "confirm", "sensitive", "restrict
 _history: list[dict] = []
 _grants: set[str] = set()
 _killed: bool = False
+_listener = None
+
+
+def set_listener(fn) -> None:
+    """Optional observer called with every new history entry."""
+    global _listener
+    _listener = fn
 
 
 def stop_everything() -> None:
@@ -28,8 +35,15 @@ def is_killed() -> bool:
 
 
 def log(tool: str, action: str, level: str, granted: bool = True) -> None:
-    _history.append({"ts": time.time(), "tool": tool, "action": action,
-                     "level": level, "granted": granted})
+    entry = {"ts": time.time(), "tool": tool, "action": action,
+             "level": level, "granted": granted}
+    _history.append(entry)
+    fn = _listener
+    if fn is not None:
+        try:
+            fn(entry)
+        except Exception:
+            pass
 
 
 def history(limit: int = 200) -> list[dict]:

@@ -46,14 +46,30 @@ _ACTION_ECHO = re.compile(
 
 
 def _history(mem: MemoryStore, local: bool) -> list[ChatMessage]:
+    short = mem.short or []
+    window = short[-4 if local else -10:]
+    # A compaction summary leads the history even when the local last-4
+    # window would otherwise crowd it out — otherwise /compact would drop
+    # the older gist instead of summarising it.
+    summary = None
+    for m in short:
+        if isinstance(m, dict) and m.get("compacted") and m.get("content"):
+            summary = m
     turns = []
-    for m in mem.short[-4 if local else -10:]:
+    for m in window:
+        if m is summary:
+            continue
         if m.get("role") == "assistant":
             content = m.get("content", "")
             if (_ACTION_ECHO.search(content)
                     or fabrication.inspect(content) is not None):
                 continue
         turns.append(ChatMessage(role=m["role"], content=m["content"]))
+    if summary is not None:
+        content = summary.get("content", "")
+        if not (_ACTION_ECHO.search(content)
+                or fabrication.inspect(content) is not None):
+            turns.insert(0, ChatMessage(role="assistant", content=content))
     return turns
 
 
@@ -268,9 +284,51 @@ def _guarded_reply(text: str, user_text: str, profile: UserProfile,
                      route_reason=route_reason)
 
 
+def _compact_command(text: str) -> int | None:
+    """Keep-count for a bare ``/compact`` command, else None.
+
+    ``/compact`` keeps the last 4 turns; ``/compact 2`` keeps 2. Anything
+    else (prose mentioning compact, ``/compact`` with junk args) is chat.
+    """
+    parts = (text or "").strip().lower().split()
+    if not parts or parts[0] != "/compact":
+        return None
+    if len(parts) == 1:
+        return 4
+    if len(parts) == 2:
+        try:
+            return int(parts[1])
+        except ValueError:
+            return None
+    return None
+
+
 async def reply(user_text: str, profile: UserProfile, mem: MemoryStore,
                 provider_name: str | None = None, model: str | None = None,
                 auto_route: bool = True, emotion: str | None = None) -> ChatReply:
+    keep = _compact_command(user_text)
+    if keep is not None:
+        # No model call: compaction is a local extract, so it works with any
+        # brain (or none) and can never invent summarised details.
+        from .context import compact_memory, usage as _ctx_usage
+        prov = provider_name or profile.default_provider or "auto"
+        mod = model or profile.default_model or "auto"
+        before = _ctx_usage(profile, mem, prov, mod)
+        result = compact_memory(mem, keep=keep)
+        after = _ctx_usage(profile, mem, prov, mod)
+        if result["compacted"]:
+            ack = (f"Compacted {result['compacted']} older turn(s) into a "
+                   f"one-turn summary (context {before['used']} → "
+                   f"{after['used']} tokens est.). The last "
+                   f"{result['kept']} turn(s) are kept verbatim, and "
+                   "remembered facts were not changed.")
+        else:
+            ack = (f"Nothing to compact yet — only {result['kept']} turn(s) "
+                   "in this conversation.")
+        mem.remember_turn("user", user_text.strip())
+        mem.remember_turn("assistant", ack)
+        return ChatReply(text=ack, provider=after["provider"],
+                         model=after["model"], route_reason="context compact")
     if auto_route and (not provider_name or provider_name == "auto"):
         r = route(user_text)
         provider_name = profile.default_provider
@@ -522,6 +580,7 @@ async def reply_stream(user_text: str, profile: UserProfile, mem: MemoryStore,
     _is_voice_cmd = _launch_target(user_text) is not None
     if (low.startswith("remember ") and len(user_text.strip()) > 9) \
             or (low.startswith("forget ") and len(user_text.strip()) > 7) \
+            or _compact_command(user_text) is not None \
             or _is_voice_cmd \
             or _see.is_visual_question(user_text):
         r = await reply(user_text, profile, mem, provider_name, model, auto_route,

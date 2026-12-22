@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from ..core import activity
 from ..core.profile import UserProfile
 from ..desktop import apps as app_tools
 from ..permissions import policy
@@ -88,6 +89,8 @@ def queue_action(kind: str, args: dict, summary: str, level: str) -> dict:
         "level": level, "created": time.time(),
     }
     policy.log("agent", f"queued {kind}: {summary}", level, granted=False)
+    activity.record("approval", f"waiting for approval: {summary}",
+                    detail=kind, ok=None)
     return {"id": pid, "summary": summary, "action": kind, "level": level}
 
 
@@ -221,6 +224,8 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
     _PENDING.pop(pid, None)
     kind = pending["kind"]
     args = pending["args"]
+    activity.record("approval", f"approved: {pending['summary']}",
+                    detail=kind, ok=True)
     try:
         if kind == "run_command":
             from ..tools import shell

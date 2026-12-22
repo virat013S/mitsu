@@ -7,6 +7,8 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
+from ..core import activity
+
 STATES = ("waiting", "planning", "running", "waiting-permission",
           "completed", "failed", "cancelled", "paused")
 
@@ -37,6 +39,8 @@ class TaskManager:
         t = Task(id=uuid.uuid4().hex[:8], name=name, agent=agent, model=model,
                  started=time.time(), parent=parent)
         self.tasks[t.id] = t
+        activity.record("task", f"task started: {name}",
+                        detail=f"{t.id} · {agent}" + (f" · {model}" if model else ""))
         return t
 
     def get(self, tid: str) -> Task | None:
@@ -59,17 +63,21 @@ class TaskManager:
         if t := self.tasks.get(tid):
             t.status = "cancelled"
             t.ended = time.time()
+            activity.record("task", f"task cancelled: {t.name}",
+                            detail=t.id, ok=False)
 
     def pause(self, tid: str) -> None:
         self._pause.add(tid)
         if t := self.tasks.get(tid):
             t.status = "paused"
+            activity.record("task", f"task paused: {t.name}", detail=t.id)
 
     def resume(self, tid: str) -> None:
         self._pause.discard(tid)
         if t := self.tasks.get(tid):
             if t.status == "paused":
                 t.status = "running"
+                activity.record("task", f"task resumed: {t.name}", detail=t.id)
 
     def stop_all(self) -> None:
         for tid in list(self.tasks):
@@ -85,22 +93,33 @@ class TaskManager:
             if task.id in self._cancel:
                 task.status = "cancelled"
                 task.ended = time.time()
+                activity.record("task", f"task cancelled: {task.name}",
+                                detail=task.id, ok=False)
                 return task
             task.logs.append(f"→ {label}")
+            activity.record("task", f"{task.name} › {label}", detail=task.id)
             try:
                 out = await fn()
                 task.logs.append(f"✓ {label}: {str(out)[:300]}")
+                activity.record("task", f"{task.name} › {label} done",
+                                detail=str(out)[:160], ok=True)
             except asyncio.CancelledError:
                 task.status = "cancelled"
                 task.ended = time.time()
+                activity.record("task", f"task cancelled: {task.name}",
+                                detail=task.id, ok=False)
                 return task
             except Exception as e:  # never silently fail
                 task.logs.append(f"✗ {label} FAILED: {e}")
                 task.status = "failed"
                 task.output = f"{label} failed: {e}. "
                 task.ended = time.time()
+                activity.record("task", f"{task.name} failed: {label}",
+                                detail=str(e)[:200], ok=False)
                 return task
             task.progress = (i + 1) / total
         task.status = "completed"
         task.ended = time.time()
+        activity.record("task", f"task completed: {task.name}",
+                        detail=task.id, ok=True)
         return task

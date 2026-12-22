@@ -29,6 +29,7 @@ import sys
 import time
 from pathlib import Path
 
+from ..core import activity
 from ..permissions import policy
 from ..providers.base import ChatMessage
 from ..providers.registry import get_provider
@@ -1150,6 +1151,9 @@ class ToolBox:
             timeout = 60
         timeout = max(5, min(timeout, 180))
         policy.log("terminal", f"{cmd} → build workspace", policy.CONFIRM)
+        started = time.monotonic()
+        activity.record("exec", f"$ {cmd}", detail="running (coding workspace)…",
+                        ok=None)
         self.commands_run += 1
         env = dict(os.environ)
         env["PYTHONUNBUFFERED"] = "1"
@@ -1181,6 +1185,9 @@ class ToolBox:
                     tail = _clip(_strip_ansi(
                         (out or b"").decode("utf-8", "replace") + "\n" +
                         (err or b"").decode("utf-8", "replace")), 4000)
+                    activity.record("exec", f"$ {cmd}",
+                                    detail=f"timed out after {timeout}s",
+                                    ok=False, output=tail[:1200])
                     raise ToolError(
                         f"Command timed out after {timeout}s: {cmd}\n"
                         f"Output so far:\n{tail or '(none)'}")
@@ -1194,6 +1201,11 @@ class ToolBox:
         rc = proc.returncode if proc.returncode is not None else -1
         stdout = _strip_ansi((out or b"").decode("utf-8", "replace"))
         stderr = _strip_ansi((err or b"").decode("utf-8", "replace"))
+        elapsed = time.monotonic() - started
+        preview = (stdout.strip() + ("\n" + stderr.strip() if stderr.strip() else "")).strip()
+        activity.record("exec", f"$ {cmd}",
+                        detail=f"exit {rc} · {elapsed:.1f}s · coding workspace",
+                        ok=rc == 0, output=preview[:1200])
         parts = [f"exit code: {rc}"]
         if stdout.strip():
             parts.append("stdout:\n" + stdout.strip())

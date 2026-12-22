@@ -17,8 +17,10 @@ from ..agents import fleet
 from ..agents import live as live_runs
 from ..agents import questions as question_registry
 from ..brain.chat import reply, reply_stream
+from ..core import activity
 from ..core.paths import APP_HOST, APP_PORT
 from ..brain.memory.store import MemoryStore
+from ..brain.memory.extract import contains_secret
 from ..permissions import policy
 from ..permissions.sudo import ensure_elevated, plan_privilege
 from ..core.profile import UserProfile
@@ -103,6 +105,13 @@ class ProfileIn(BaseModel):
     always_listen: bool = True
     favorite_apps: list[str] = []
     workspace_dir: str = ""
+    accent: str = "blue"
+    ui_density: str = "default"
+    reduce_motion: bool = False
+    show_timestamps: bool = False
+    enter_to_send: bool = True
+    voice_replies: bool = True
+    use_server_voice: bool = False
 
 
 class ProviderIn(BaseModel):
@@ -214,6 +223,80 @@ async def models(provider: str):
 @app.get("/api/memory")
 async def get_memory():
     return {"short": _mem.short[-20:], "project": _mem.project, "long_term": _mem.long_term}
+
+
+class RememberIn(BaseModel):
+    fact: str = ""
+
+
+@app.post("/api/memory/remember")
+async def memory_remember(r: RememberIn):
+    fact = (r.fact or "").strip()
+    if not fact:
+        return {"ok": False, "error": "Nothing to remember."}
+    if contains_secret(fact):
+        return {"ok": False, "error": "That looks like a credential — not saved."}
+    fact = fact[:600]
+    added = _mem.remember_fact(fact)
+    return {"ok": added, "fact": fact,
+            "duplicate": (not added),
+            "error": "" if added else "Already in memory."}
+
+
+@app.get("/api/context")
+async def context_usage(provider: str = "", model: str = ""):
+    """Estimated token usage for the current chat plus the model's window."""
+    from ..brain import context as context_mod
+    prov = provider or _profile.default_provider or "auto"
+    mod = model or _profile.default_model or "auto"
+    data = context_mod.usage(_profile, _mem, prov, mod)
+    data["data_dir"] = context_mod.profile_data_dir()
+    return data
+
+
+class CompactIn(BaseModel):
+    provider: str = ""
+    model: str = ""
+    keep: int = 4
+
+
+@app.post("/api/context/compact")
+async def context_compact(body: CompactIn | None = None):
+    """/compact: fold older conversation turns into one summary turn.
+
+    Keeps the last ``keep`` turns verbatim; long-term facts are untouched.
+    Returns before/after usage so the UI meter can show the saving.
+    """
+    from ..brain import context as context_mod
+    body = body or CompactIn()
+    prov = body.provider or _profile.default_provider or "auto"
+    mod = body.model or _profile.default_model or "auto"
+    before = context_mod.usage(_profile, _mem, prov, mod)
+    result = context_mod.compact_memory(_mem, keep=body.keep)
+    after = context_mod.usage(_profile, _mem, prov, mod)
+    activity.record(
+        "context",
+        f"compacted {result['compacted']} older turn(s); "
+        f"kept last {result['kept']} verbatim",
+        detail=f"ctx {before['used']} → {after['used']} tokens (est.)")
+    await broadcast({"type": "context.compacted",
+                     "compacted": result["compacted"], "kept": result["kept"],
+                     "before": before, "after": after})
+    return {"ok": True, **result, "before": before, "after": after,
+            "provider": after["provider"], "model": after["model"]}
+
+
+@app.get("/api/activity")
+async def get_activity(limit: int = 250):
+    entries = activity.tail(limit)
+    return {"entries": entries, "total": len(activity.tail(activity.MAX_ENTRIES))}
+
+
+@app.post("/api/activity/clear")
+async def clear_activity():
+    activity.clear()
+    await broadcast({"type": "activity.cleared"})
+    return {"ok": True}
 
 
 @app.post("/api/memory/clear")
@@ -646,12 +729,17 @@ async def ws_chat(ws: WebSocket):
                 await _send(ws, {"type": "idle"})
                 continue
             if msg.get("type") == "chat":
+                chat_text = str(msg.get("text", ""))
+                activity.record(
+                    "chat", f"you: {chat_text}",
+                    detail=f"{msg.get('provider') or _profile.default_provider or 'auto'}"
+                           f"/{msg.get('model') or _profile.default_model or 'auto'}")
                 if not await _send(ws, {"type": "activity", "text": "Thinking…"}):
                     break
                 final = None
                 dropped = False
                 try:
-                    async for ev in reply_stream(msg.get("text", ""), _profile, _mem,
+                    async for ev in reply_stream(chat_text, _profile, _mem,
                                                  msg.get("provider"), msg.get("model"),
                                                  msg.get("auto_route", True),
                                                  msg.get("emotion")):
@@ -670,6 +758,15 @@ async def ws_chat(ws: WebSocket):
                              "model": msg.get("model") or ""}
                     if not await _send(ws, {"type": "message", **final}):
                         dropped = True
+                if final:
+                    activity.record(
+                        "reply", f"mitsu: {final.get('text', '')}",
+                        detail=f"{final.get('provider', '')}/{final.get('model', '')}"
+                               + (f" · {final.get('route')}" if final.get("route") else ""),
+                        ok=True)
+                else:
+                    activity.record("reply", "mitsu: (no reply)", detail="chat",
+                                    ok=False)
                 speak = None
                 if msg.get("speak", True) and final and final.get("text"):
                     speak = {"type": "speak", "text": final["text"],
@@ -723,6 +820,19 @@ def _terminal_changed(action: str, meta: dict) -> None:
 
 
 terminal_tools.manager.add_listener(_terminal_changed)
+
+
+def _activity_changed(entry: dict) -> None:
+    """Mirror Mitsu's live activity into every connected UI."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    loop.create_task(broadcast({"type": "activity.log", "entry": entry}))
+
+
+activity.subscribe(_activity_changed)
+activity.hook_policy()
 
 
 @app.get("/api/agents")
@@ -796,6 +906,85 @@ async def term_run(t: TermIn):
     """One-shot approval-gated command runner (kept for compatibility)."""
     return await shell_tool.run(t.cmd, cwd=t.cwd, granted_token=t.token,
                                 password_provider=_sudo_password_provider)
+
+
+class SystemTerminalIn(BaseModel):
+    cwd: str = ""
+
+
+@app.post("/api/terminal/system")
+async def terminal_system(body: SystemTerminalIn | None = None):
+    """Open the user's real desktop terminal emulator in the workspace."""
+    import os
+    import shutil
+    import subprocess
+
+    raw_cwd = ((body.cwd if body else "") or _profile.workspace_dir
+               or str(Path.home()))
+    try:
+        cwd_path = Path(raw_cwd).expanduser().resolve()
+    except OSError:
+        cwd_path = Path.home()
+    roots = _allowed_roots()
+    if not cwd_path.is_dir() or not any(
+            cwd_path == root or root in cwd_path.parents for root in roots):
+        cwd_path = Path.home()
+
+    exe = ""
+    args: list[str] = []
+    if os.name == "nt":
+        for cand in ("wt.exe", "cmd.exe"):
+            found = shutil.which(cand)
+            if found:
+                exe = found
+                args = ([found, "-d", str(cwd_path)] if cand == "wt.exe"
+                        else [found, "/c", "start", "cmd", "/K", f"cd /d {cwd_path}"])
+                break
+    elif sys_platform() == "darwin":
+        found = shutil.which("open")
+        if found:
+            exe = found
+            args = [found, "-a", "Terminal", str(cwd_path)]
+    else:
+        named = [
+            ("kitty", ["--directory", str(cwd_path)]),
+            ("foot", ["--working-directory", str(cwd_path)]),
+            ("alacritty", ["--working-directory", str(cwd_path)]),
+            ("konsole", ["--workdir", str(cwd_path)]),
+            ("wezterm", ["start", "--cwd", str(cwd_path)]),
+            ("gnome-terminal", [f"--working-directory={cwd_path}"]),
+            ("xterm", []),
+        ]
+        preferred = (os.environ.get("TERMINAL") or "").strip()
+        order = ([preferred] if preferred else []) + [n for n, _ in named]
+        table = dict(named)
+        for cand in order:
+            base = Path(cand).name
+            found = shutil.which(cand)
+            if not found:
+                continue
+            exe = found
+            args = [found] + table.get(base, [])
+            if cand == preferred and base not in table:
+                args = [found]
+            break
+    if not exe:
+        return {"ok": False, "error": "No desktop terminal emulator found on PATH."}
+    try:
+        proc = subprocess.Popen(args or [exe], cwd=str(cwd_path), start_new_session=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+    except Exception as exc:
+        return {"ok": False, "error": f"Could not launch {Path(exe).name}: {exc}"}
+    activity.record("terminal", f"opened system terminal: {Path(exe).name}",
+                    detail=str(cwd_path))
+    return {"ok": True, "terminal": Path(exe).name, "cwd": str(cwd_path),
+            "pid": proc.pid}
+
+
+def sys_platform() -> str:
+    import sys
+    return sys.platform
 
 
 class TerminalCreateIn(BaseModel):
@@ -1468,6 +1657,8 @@ async def build(b: BuildIn):
                                        prov, mod, on_event=broadcast,
                                        stage_models=sm or None,
                                        max_steps=b.max_steps)
+    activity.record("build", f"build started: {b.goal[:140]}",
+                    detail=f"{prov}/{mod} → {dest} · task {task.id}")
     import asyncio as _a
     _a.create_task(runner())
     return {"task_id": task.id, "status": task.status}
@@ -1554,6 +1745,8 @@ async def fleet_start(f: FleetIn):
                           on_event=broadcast, origin=(f.origin or "ui")[:16])
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    activity.record("fleet", f"fleet started: {goal[:140]}",
+                    detail=f"{run.get('id')} · {prov}/{mod} · {f.max_workers} worker(s)")
     return {"ok": True, **run}
 
 
