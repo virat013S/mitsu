@@ -536,7 +536,7 @@ async function boot() {
   $('froot').value = profile.workspace_dir || '';
   $('git-cwd').value = profile.workspace_dir || '';
   $('ci-root').value = profile.workspace_dir || '';
-  connect(); loadAuto(); loadSkills(); loadMcp(); loadPlugins(); refreshTasks(); refreshFleet(); loadMem(); loadWake(); refreshOllama();
+  connect(); loadAuto(); loadSkills(); loadMcp(); loadPlugins(); refreshTasks(); refreshFleet(); loadMem(); loadWake(); refreshOllama(); refreshCheckpoints();
   loadActivity(); updateContext(); loadSessions(false);
   refreshQuestions(); fillLiveModels();
   loadCiServers();
@@ -1005,6 +1005,7 @@ function connect() {
           addMsg('MITSU', m.text, `${m.provider}/${m.model}`);
         }
         loadMem();
+        refreshCheckpoints();
         if (m.image) addImg('MITSU ▣', m.image);
         if (m.approval) askAgentApproval(m.approval);
         if (m.question) addQuestionCard(m.question);
@@ -1041,6 +1042,7 @@ function connect() {
     if (m.type === 'activity.cleared') { actEntries = []; renderActivity(); }
     if (m.type === 'context.compacted') { updateContext(); loadMem(); }
     if (m.type === 'git.worktrees_changed') refreshWorktrees();
+    if (m.type === 'checkpoints.changed') refreshCheckpoints();
     if (m.type === 'session.changed') {
       loadSessions(false);
       if (m.active && m.active !== activeSessionId && !sessionSwitching && !streamEl) {
@@ -1068,6 +1070,7 @@ function connect() {
         const sub = `${m.provider || ''}/${m.model || ''}`.replace(/^\/|\/$/g, '');
         addMsg('MITSU', m.text, sub);
         loadMem();
+        refreshCheckpoints();
         meta.textContent = `model ${m.model || ''} · fleet ${m.run ? m.run.id : ''}`;
         act.textContent = m.ok ? 'Fleet report ready' : 'Fleet failed';
       } else if (m.run && m.run.status === 'failed') {
@@ -1317,6 +1320,13 @@ async function slash(t) {
       if (card) card.open = true;
       await refreshWorktrees();
       say('Worktrees live in the Git panel (right rail): create one, then Use it — this session binds to that folder.');
+      break;
+    }
+    case 'undo': {
+      const d = await undoLastChange();
+      if (d && d.error) say('Undo failed: ' + d.error);
+      else if (d) say(d.message + (d.skipped ? ` (${d.skipped} unrestorable change(s) skipped.)` : ''));
+      else say('Undo cancelled.');
       break;
     }
     case 'tasks': refreshTasks(); say('Tasks refreshed (right rail).'); break;
@@ -1947,6 +1957,64 @@ $('fdel').onclick = async () => {
   });
   $('fview').classList.add('hidden'); $('ftree').click();
 };
+// undo checkpoints: every approved save/delete is snapshotted server-side
+async function refreshCheckpoints() {
+  const box = $('cp-list');
+  if (!box) return;
+  try {
+    const r = await fetch('/api/checkpoints?limit=15');
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || r.status);
+    const list = d.checkpoints || [];
+    box.innerHTML = '';
+    if (!list.length) { box.textContent = 'No checkpoints yet.'; return; }
+    list.forEach(c => {
+      const row = document.createElement('div');
+      const when = c.ts ? new Date(c.ts * 1000).toLocaleTimeString() : '';
+      const verb = c.action === 'delete' ? 'deleted' : (c.existed ? 'changed' : 'created');
+      let note = '';
+      if (c.undone) note = ' · undone';
+      else if (!c.restorable) note = " · can't restore (" + (c.reason === 'too-large' ? 'too large' : (c.reason || 'unrestorable')) + ')';
+      row.textContent = `${when} ${verb} ${c.path}${note}`;
+      if (c.undone) row.style.opacity = '0.55';
+      box.appendChild(row);
+    });
+  } catch (e) {
+    box.textContent = 'Checkpoints: ' + (e.message || e);
+  }
+}
+async function undoLastChange() {
+  const tok = await requestApproval('undo the last file change');
+  if (!tok) return null;
+  const r = await fetch('/api/checkpoints/undo', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: tok })
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    act.textContent = 'Undo failed: ' + (d.detail || r.status);
+    return { error: d.detail || ('HTTP ' + r.status) };
+  }
+  let msg = d.message || 'Undone.';
+  if (d.skipped) msg += ` (${d.skipped} unrestorable change(s) skipped.)`;
+  act.textContent = msg;
+  refreshCheckpoints();
+  if (fpath && froot && !$('fview').classList.contains('hidden')) {
+    try {
+      const res = await fetch('/api/workspace/file?root='
+        + encodeURIComponent(froot) + '&path=' + encodeURIComponent(fpath));
+      if (res.ok) {
+        const c = await res.json();
+        $('ftext').value = c.content || '';
+      } else {
+        $('fview').classList.add('hidden');  // undo removed the open file
+      }
+    } catch (e) { /* tree refresh below still shows the truth */ }
+    $('ftree').click();
+  }
+  return d;
+}
+$('cp-undo').onclick = async () => { await undoLastChange(); };
 // wake word toggle + event
 $('wake').onchange = async () => {
   try {

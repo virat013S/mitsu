@@ -957,6 +957,7 @@ async def ws_chat(ws: WebSocket):
 
 
 from ..agents.registry import list_agents
+from ..tools import checkpoints as checkpoint_tools
 from ..tools import files as file_tools
 from ..tools import git as git_tools
 from ..tools import shell as shell_tool
@@ -1053,12 +1054,44 @@ class WriteIn(BaseModel):
 
 @app.post("/api/workspace/write")
 async def ws_write(w: WriteIn):
-    return {"ok": True, "msg": file_tools.write(w.root, w.path, w.content, w.token)}
+    msg = file_tools.write(w.root, w.path, w.content, w.token)
+    await broadcast({"type": "checkpoints.changed"})
+    return {"ok": True, "msg": msg}
 
 
 @app.post("/api/workspace/delete")
 async def ws_delete(w: WriteIn):
-    return {"ok": True, "msg": file_tools.remove(w.root, w.path, w.token)}
+    msg = file_tools.remove(w.root, w.path, w.token)
+    await broadcast({"type": "checkpoints.changed"})
+    return {"ok": True, "msg": msg}
+
+
+@app.get("/api/checkpoints")
+async def list_checkpoints(limit: int = 30):
+    return {"ok": True, "checkpoints": checkpoint_tools.list_entries(limit)}
+
+
+class UndoIn(BaseModel):
+    token: str = ""
+
+
+@app.post("/api/checkpoints/undo")
+async def undo_checkpoint(a: UndoIn):
+    """Restore the most recent checkpointed file change (approval-gated)."""
+    try:
+        out = checkpoint_tools.undo_latest(
+            a.token, allowed_roots=_allowed_roots())
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except checkpoint_tools.CheckpointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+    activity.record("undo", f"undid change to {out.get('path', '')}",
+                    detail=out.get("root", ""))
+    await broadcast({"type": "checkpoints.changed", "path": out.get("path", "")})
+    return out
 
 
 class TermIn(BaseModel):

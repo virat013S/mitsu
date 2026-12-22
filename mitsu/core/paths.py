@@ -32,6 +32,16 @@ def sessions_path() -> Path:
     return data_dir() / "sessions.json"
 
 
+def checkpoints_path() -> Path:
+    return data_dir() / "checkpoints.json"
+
+
+def checkpoint_blob_dir() -> Path:
+    p = data_dir() / "checkpoint-blobs"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def log_path() -> Path:
     return data_dir() / "mitsu.log"
 
