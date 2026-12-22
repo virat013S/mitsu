@@ -3,7 +3,8 @@
 Plans install into ``<data>/lsp-bin/`` with fixed argv (never a shell):
 
 * npm packages → one shared ``npm`` prefix (``node_modules/.bin``);
-* pip packages → ``pip install --target <key>/pylib``;
+* pip packages → a per-server venv (``pip --target`` scripts cannot
+  find their package — the venv interpreter carries the right path);
 * Go tools → ``go install`` with a managed ``GOBIN``;
 * rust-analyzer → ``rustup component add`` (binary lands in
   ``~/.cargo/bin``).
@@ -89,7 +90,7 @@ def _binary_paths(plan: dict, key: str, name: str) -> list[Path]:
     if kind == "npm":
         base = lsp_bin_dir() / "npm" / "node_modules" / ".bin"
     elif kind == "pip":
-        base = lsp_bin_dir() / key / "pylib" / ("Scripts" if os.name == "nt" else "bin")
+        base = lsp_bin_dir() / key / "venv" / ("Scripts" if os.name == "nt" else "bin")
     elif kind == "go":
         base = lsp_bin_dir() / key / "bin"
     elif kind == "rustup":
@@ -141,40 +142,46 @@ def _precondition(plan: dict) -> str | None:
                 "rustup component add rust-analyzer.")
     if kind == "pip":
         import importlib.util
+        if importlib.util.find_spec("venv") is None:
+            return ("venv is not available in this Python (on Debian/Ubuntu: "
+                    "sudo apt install python3-venv) — install the server "
+                    "manually (pip install pyright) instead.")
         if importlib.util.find_spec("pip") is None:
             return ("pip is not available in this Python — install pyright "
                     "manually (pip install pyright) instead.")
     return None
 
 
-def _build_argv(plan: dict, key: str) -> tuple[list[str], dict[str, str], Path]:
-    """Fixed argv + extra env + cwd for a plan (no shell anywhere)."""
+def _build_steps(plan: dict, key: str) -> list[tuple[list[str], dict[str, str], Path]]:
+    """Fixed argv steps (+ env + cwd) for a plan (no shell anywhere)."""
     kind = plan["kind"]
     env = dict(os.environ)
     if kind == "npm":
         prefix = lsp_bin_dir() / "npm"
         prefix.mkdir(parents=True, exist_ok=True)
-        argv = ["npm", "install", "--prefix", str(prefix),
-                "--no-fund", "--no-audit", *plan["packages"]]
-        cwd = prefix
-    elif kind == "pip":
-        target = lsp_bin_dir() / key / "pylib"
-        target.mkdir(parents=True, exist_ok=True)
-        argv = [sys.executable, "-m", "pip", "install", "--target",
-                str(target), "--disable-pip-version-check", *plan["packages"]]
-        cwd = target
-    elif kind == "go":
+        return [(["npm", "install", "--prefix", str(prefix),
+                  "--no-fund", "--no-audit", *plan["packages"]], env, prefix)]
+    if kind == "pip":
+        venv_dir = lsp_bin_dir() / key / "venv"
+        venv_dir.parent.mkdir(parents=True, exist_ok=True)
+        venv_python = venv_dir / ("Scripts" if os.name == "nt" else "bin") \
+            / ("python.exe" if os.name == "nt" else "python")
+        return [
+            ([sys.executable, "-m", "venv", str(venv_dir)], env, venv_dir.parent),
+            ([str(venv_python), "-m", "pip", "install",
+              "--disable-pip-version-check", *plan["packages"]], env, venv_dir),
+        ]
+    if kind == "go":
         gobin = lsp_bin_dir() / key / "bin"
         gobin.mkdir(parents=True, exist_ok=True)
         env["GOBIN"] = str(gobin)
-        argv = ["go", "install", *[p + "@latest" for p in plan["packages"]]]
-        cwd = gobin
-    elif kind == "rustup":
-        cwd = lsp_bin_dir()
-        argv = ["rustup", "component", "add", *plan["packages"]]
-    else:  # pragma: no cover - plans are closed over _PLANS
-        raise InstallError(f"Unsupported install kind for {key!r}.")
-    return argv, env, cwd
+        return [(["go", "install", *[p + "@latest" for p in plan["packages"]]],
+                 env, gobin)]
+    if kind == "rustup":
+        return [(["rustup", "component", "add", *plan["packages"]],
+                 env, lsp_bin_dir())]
+    # pragma: no cover - plans are closed over _PLANS
+    raise InstallError(f"Unsupported install kind for {key!r}.")
 
 
 async def _run_subprocess(argv, env, cwd, timeout):
@@ -248,14 +255,17 @@ async def install(key: str, runner=None, timeout: float | None = None) -> dict:
             return {"ok": True, "key": key, "kind": plan["kind"],
                     "installed": True, "already": True,
                     "command": str(existing), "output_tail": ""}
-        argv, env, cwd = _build_argv(plan, key)
-        rc, output = await run(argv, env, cwd,
-                               timeout if timeout is not None else _TIMEOUT)
-        tail = str(output or "")[-2000:]
-        if rc != 0:
-            raise InstallError(
-                f"Installing {key} failed (exit {rc}): {tail.strip()[:800]}",
-                status=502)
+        collected = ""
+        for argv, env, cwd in _build_steps(plan, key):
+            rc, output = await run(argv, env, cwd,
+                                   timeout if timeout is not None else _TIMEOUT)
+            collected += str(output or "")
+            tail = collected[-2000:]
+            if rc != 0:
+                raise InstallError(
+                    f"Installing {key} failed at `{argv[0]} …` "
+                    f"(exit {rc}): {tail.strip()[:800]}",
+                    status=502)
         found = _existing_binary(plan, key)
         if found is None:
             raise InstallError(

@@ -137,6 +137,33 @@ def test_install_npm_end_to_end(tmp_path):
     assert out2["already"] is True and len(calls) == 1
 
 
+def test_install_pip_uses_venv_steps(tmp_path):
+    """Regression (live v1.0.69): pip --target scripts cannot import their
+    package — pip installs must go into a venv so the interpreter
+    carries the right sys.path."""
+    calls = []
+
+    async def fake(argv, env, cwd, timeout):
+        calls.append(list(argv))
+        if "venv" in argv:
+            return 0, "created"
+        # pip step: argv[0] is the venv python; drop the server beside it.
+        b = Path(argv[0]).parent / "pyright-langserver"
+        b.parent.mkdir(parents=True, exist_ok=True)
+        b.write_text("#!/bin/sh\n")
+        b.chmod(0o755)
+        return 0, "installed pyright"
+
+    out = asyncio.run(installer.install("python", runner=fake))
+    assert out["installed"] is True
+    assert out["command"].endswith(os.path.join("venv", "bin", "pyright-langserver")) \
+        or out["command"].endswith("pyright-langserver")
+    assert len(calls) == 2
+    assert "venv" in calls[0]
+    assert "pip" in calls[1] and "pyright" in calls[1]
+    assert "--target" not in calls[1]
+
+
 def test_install_requires_toolchain(tmp_path, monkeypatch):
     monkeypatch.setattr(installer.shutil, "which",
                         lambda name: None if name == "npm" else "/usr/bin/" + name)
