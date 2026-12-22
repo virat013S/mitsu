@@ -587,11 +587,38 @@ def _parse_worktree_list(raw: str) -> list[dict]:
     return entries
 
 
-async def _list_entries(repo: Path, roots: list[Path]) -> list[dict]:
-    res = await _git(["worktree", "list", "--porcelain"], repo)
+async def _worktree_context(cwd: str | Path,
+                            allowed_roots: Sequence[str | Path] | None
+                            ) -> tuple[Path, Path, Path, Path, list[Path]]:
+    """Resolve ``(base, current_toplevel, main, run_from, roots)``.
+
+    ``--show-toplevel`` returns the *linked* checkout when cwd is inside
+    one, which would put the managed folder beside the wrong repo and
+    break removal of the very folder you are standing in. The main
+    checkout is the first ``git worktree list --porcelain`` entry; run
+    worktree-mutating commands from there (falling back to the current
+    toplevel if the main folder itself is gone/prunable).
+    """
+    base, toplevel, roots = await _repo(cwd, allowed_roots)
+    res = await _git(["worktree", "list", "--porcelain"], toplevel, timeout=10.0)
     if res["rc"] != 0:
         raise GitError(f"git worktree list failed: {_fail(res, 'git worktree list')}")
-    managed_root = _managed_root(repo)
+    parsed = _parse_worktree_list(res["stdout"])
+    main = toplevel
+    if parsed and (parsed[0].get("path") or "").strip():
+        try:
+            main = Path(parsed[0]["path"]).expanduser().resolve()
+        except OSError:
+            main = toplevel
+    run_from = main if main.is_dir() else toplevel
+    return base, toplevel, main, run_from, roots
+
+
+async def _list_entries(run_from: Path, main: Path, current: Path) -> list[dict]:
+    res = await _git(["worktree", "list", "--porcelain"], run_from)
+    if res["rc"] != 0:
+        raise GitError(f"git worktree list failed: {_fail(res, 'git worktree list')}")
+    managed_root = _managed_root(main)
     entries = []
     for i, entry in enumerate(_parse_worktree_list(res["stdout"])):
         path = Path(entry.get("path", "")).resolve()
@@ -604,21 +631,21 @@ async def _list_entries(repo: Path, roots: list[Path]) -> list[dict]:
             "locked": bool(entry.get("locked")),
             "prunable": bool(entry.get("prunable")),
             "main": i == 0,
-            "current": path == repo,
+            "current": path == current,
             "managed": _inside(path, [managed_root]),
         })
-    _ = roots
     return entries
 
 
 async def worktree_list(cwd: str | Path,
                         allowed_roots: Sequence[str | Path] | None = None) -> dict:
     """All linked worktrees of the repo at ``cwd`` (main marked first)."""
-    base, repo, roots = await _repo(cwd, allowed_roots)
-    entries = await _list_entries(repo, roots)
-    policy.log("git", f"list worktrees in {repo}", policy.SAFE)
-    return {"ok": True, "action": "worktrees", "root": str(repo),
-            "cwd": str(base), "managed_root": str(_managed_root(repo)),
+    base, toplevel, main, run_from, _roots = await _worktree_context(
+        cwd, allowed_roots)
+    entries = await _list_entries(run_from, main, toplevel)
+    policy.log("git", f"list worktrees in {main}", policy.SAFE)
+    return {"ok": True, "action": "worktrees", "root": str(main),
+            "cwd": str(base), "managed_root": str(_managed_root(main)),
             "worktrees": entries, "count": len(entries)}
 
 
@@ -636,7 +663,8 @@ async def worktree_create(cwd: str | Path, name: str = "", branch: str = "",
     clean_name = _check_wt_name(name)
     branch_name = _check_refname(branch) if str(branch or "").strip() else clean_name
     start = _check_rev(start_point, "start point", allow_empty=True)
-    base, repo, roots = await _repo(cwd, allowed_roots)
+    base, _toplevel, repo, run_from, roots = await _worktree_context(
+        cwd, allowed_roots)
     managed_root = _managed_root(repo)
     if roots and not _inside(managed_root, roots):
         raise PermissionError(
@@ -649,18 +677,18 @@ async def worktree_create(cwd: str | Path, name: str = "", branch: str = "",
         managed_root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise GitError(f"Could not create worktrees folder {managed_root}: {exc}") from exc
-    if await _branch_exists(repo, branch_name):
+    if await _branch_exists(run_from, branch_name):
         argv = ["worktree", "add", str(dest), branch_name]
     else:
         argv = ["worktree", "add", "-b", branch_name, str(dest)]
         if start:
             argv.append(start)
-    res = await _git(argv, repo, timeout=120.0)
+    res = await _git(argv, run_from, timeout=120.0)
     if res["rc"] != 0:
         raise GitError(f"git worktree add failed: {_fail(res, 'git worktree add')}")
     policy.log("git", f"create worktree {clean_name} (branch {branch_name}) "
                       f"in {repo}", policy.CONFIRM)
-    entries = await _list_entries(repo, roots)
+    entries = await _list_entries(run_from, repo, _toplevel)
     entry = next((e for e in entries if e["path"] == str(dest)), {
         "path": str(dest), "branch": branch_name, "head": "", "detached": False,
         "bare": False, "locked": False, "prunable": False,
@@ -681,7 +709,8 @@ async def worktree_remove(cwd: str | Path, path: str = "", force: bool = False,
     raw = str(path or "").strip()
     if not raw or "\x00" in raw or "\n" in raw:
         raise GitError("A worktree path is required.")
-    base, repo, roots = await _repo(cwd, allowed_roots)
+    base, toplevel, repo, run_from, roots = await _worktree_context(
+        cwd, allowed_roots)
     try:
         target = Path(raw).expanduser().resolve()
     except OSError as exc:
@@ -689,18 +718,18 @@ async def worktree_remove(cwd: str | Path, path: str = "", force: bool = False,
     if roots and not _inside(target, roots):
         raise PermissionError(
             f"Worktree is outside the allowed workspace: {target}")
-    entries = await _list_entries(repo, roots)
+    entries = await _list_entries(run_from, repo, toplevel)
     entry = next((e for e in entries if e["path"] == str(target)), None)
     if entry is None:
         raise GitError(f"Not a worktree of this repository: {target}")
     if entry["main"]:
         raise GitError("Refusing to remove the main worktree.")
     argv = ["worktree", "remove"] + (["--force"] if force else []) + [str(target)]
-    res = await _git(argv, repo, timeout=120.0)
+    res = await _git(argv, run_from, timeout=120.0)
     if res["rc"] != 0:
         raise GitError(f"git worktree remove failed: {_fail(res, 'git worktree remove')}")
     policy.log("git", f"remove worktree {target} in {repo}", level)
-    after = await _list_entries(repo, roots)
+    after = await _list_entries(run_from, repo, toplevel)
     return {"ok": True, "action": "worktree-remove", "root": str(repo),
             "path": str(target),
             "message": f"Removed worktree {target}.",
@@ -712,12 +741,13 @@ async def worktree_prune(cwd: str | Path, token: str = "",
                          allowed_roots: Sequence[str | Path] | None = None) -> dict:
     """Drop registrations for worktrees whose folders are gone."""
     _require_grant("worktree prune", token, policy.CONFIRM)
-    base, repo, roots = await _repo(cwd, allowed_roots)
-    res = await _git(["worktree", "prune"], repo, timeout=60.0)
+    base, toplevel, repo, run_from, _roots = await _worktree_context(
+        cwd, allowed_roots)
+    res = await _git(["worktree", "prune"], run_from, timeout=60.0)
     if res["rc"] != 0:
         raise GitError(f"git worktree prune failed: {_fail(res, 'git worktree prune')}")
     policy.log("git", f"prune worktrees in {repo}", policy.CONFIRM)
-    entries = await _list_entries(repo, roots)
+    entries = await _list_entries(run_from, repo, toplevel)
     return {"ok": True, "action": "worktree-prune", "root": str(repo),
             "message": "Pruned stale worktree registrations.",
             "output": (res["stdout"] + res["stderr"]).strip(),

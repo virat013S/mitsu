@@ -171,6 +171,39 @@ def test_worktree_prune_stale_registrations(tmp_path):
     assert all(e["path"] != created["worktree"]["path"] for e in out["worktrees"])
 
 
+def test_worktree_ops_from_linked_cwd_use_main_repo(tmp_path):
+    """Regression (live v1.0.60): panel cwd becomes the linked worktree.
+
+    Listing from there must still mark managed/main correctly, creating
+    must land beside the MAIN repo, and removing the very worktree you
+    are standing in must succeed (commands run from the main checkout).
+    """
+    repo = _make_repo(tmp_path / "repo")
+    policy.grant("wt-link-1")
+    created = asyncio.run(git_tools.worktree_create(
+        repo, name="inner", token="wt-link-1", allowed_roots=[tmp_path]))
+    linked = Path(created["worktree"]["path"])
+
+    out = asyncio.run(git_tools.worktree_list(linked, allowed_roots=[tmp_path]))
+    entries = {e["path"]: e for e in out["worktrees"]}
+    assert entries[str(repo)]["main"] is True
+    assert entries[str(linked)]["managed"] is True
+    assert entries[str(linked)]["current"] is True
+    assert out["managed_root"] == str(_managed_root(repo))
+
+    policy.grant("wt-link-2")
+    second = asyncio.run(git_tools.worktree_create(
+        linked, name="second", token="wt-link-2", allowed_roots=[tmp_path]))
+    assert second["worktree"]["path"] == str(_managed_root(repo) / "second")
+
+    # Remove the folder we are currently standing in (the UI's cwd).
+    policy.grant("wt-link-3")
+    out = asyncio.run(git_tools.worktree_remove(
+        linked, str(linked), token="wt-link-3", allowed_roots=[tmp_path]))
+    assert out["ok"] is True and not linked.exists()
+    assert all(e["path"] != str(linked) for e in out["worktrees"])
+
+
 # ---------------------------------------------------------------------------
 # Sessions: workspace binding
 # ---------------------------------------------------------------------------
