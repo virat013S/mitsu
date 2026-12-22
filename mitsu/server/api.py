@@ -18,6 +18,7 @@ from ..agents import live as live_runs
 from ..agents import questions as question_registry
 from ..brain.chat import reply, reply_stream
 from ..core import activity
+from ..core import project_config
 from ..core.paths import APP_HOST, APP_PORT
 from ..brain.memory.store import MemoryStore
 from ..brain.memory.extract import contains_secret
@@ -295,13 +296,54 @@ async def memory_remember(r: RememberIn):
             "error": "" if added else "Already in memory."}
 
 
+def _project_start_dir() -> str:
+    """Folder project config is discovered from: the active session's
+    bound workspace if any, else the profile workspace."""
+    sess = None
+    try:
+        sess = _sessions.get(_sessions.active_id) if _sessions.active_id else None
+    except Exception:
+        sess = None
+    if sess and str(sess.get("workspace_dir") or "").strip():
+        return str(sess["workspace_dir"])
+    return _profile.workspace_dir or ""
+
+
+def _chat_profile():
+    """Profile for chat/context: project config overlaid on the global
+    profile (explicit per-message picker choices still win inside
+    ``reply``). Returns the global profile itself when no project
+    config applies."""
+    found = project_config.find(_project_start_dir() or None,
+                                allowed_roots=_allowed_roots())
+    if not found["found"] or not found["values"]:
+        return _profile
+    eff, _applied = project_config.effective(_profile, found["values"])
+    return eff
+
+
+def _project_config_payload(start: str) -> dict:
+    found = project_config.find(start or None,
+                                allowed_roots=_allowed_roots())
+    if found["values"]:
+        eff, applied = project_config.effective(_profile, found["values"])
+    else:
+        eff, applied = _profile, []
+    keys = project_config.EFFECTIVE_KEYS
+    return {"ok": True, **found,
+            "effective": {k: getattr(eff, k, "") for k in keys},
+            "applied": applied,
+            "profile": {k: getattr(_profile, k, "") for k in keys}}
+
+
 @app.get("/api/context")
 async def context_usage(provider: str = "", model: str = ""):
     """Estimated token usage for the current chat plus the model's window."""
     from ..brain import context as context_mod
-    prov = provider or _profile.default_provider or "auto"
-    mod = model or _profile.default_model or "auto"
-    data = context_mod.usage(_profile, _mem, prov, mod)
+    eff = _chat_profile()
+    prov = provider or eff.default_provider or "auto"
+    mod = model or eff.default_model or "auto"
+    data = context_mod.usage(eff, _mem, prov, mod)
     data["data_dir"] = context_mod.profile_data_dir()
     return data
 
@@ -321,12 +363,13 @@ async def context_compact(body: CompactIn | None = None):
     """
     from ..brain import context as context_mod
     body = body or CompactIn()
-    prov = body.provider or _profile.default_provider or "auto"
-    mod = body.model or _profile.default_model or "auto"
-    before = context_mod.usage(_profile, _mem, prov, mod)
+    eff = _chat_profile()
+    prov = body.provider or eff.default_provider or "auto"
+    mod = body.model or eff.default_model or "auto"
+    before = context_mod.usage(eff, _mem, prov, mod)
     result = context_mod.compact_memory(_mem, keep=body.keep)
     _sync_active_session()
-    after = context_mod.usage(_profile, _mem, prov, mod)
+    after = context_mod.usage(eff, _mem, prov, mod)
     activity.record(
         "context",
         f"compacted {result['compacted']} older turn(s); "
@@ -724,7 +767,7 @@ async def chat(c: ChatIn):
     if c.session_id and c.session_id != _sessions.active_id:
         if _activate_session(c.session_id) is None:
             raise HTTPException(status_code=404, detail="session not found")
-    r = await reply(c.text, _profile, _mem, c.provider, c.model, c.auto_route, emotion=c.emotion)
+    r = await reply(c.text, _chat_profile(), _mem, c.provider, c.model, c.auto_route, emotion=c.emotion)
     _sync_active_session()
     out = {"text": r.text, "provider": r.provider, "model": r.model, "route": r.route_reason}
     if r.approval:
@@ -904,7 +947,7 @@ async def ws_chat(ws: WebSocket):
                 final = None
                 dropped = False
                 try:
-                    async for ev in reply_stream(chat_text, _profile, _mem,
+                    async for ev in reply_stream(chat_text, _chat_profile(), _mem,
                                                  msg.get("provider"), msg.get("model"),
                                                  msg.get("auto_route", True),
                                                  msg.get("emotion")):
@@ -1092,6 +1135,47 @@ async def undo_checkpoint(a: UndoIn):
                     detail=out.get("root", ""))
     await broadcast({"type": "checkpoints.changed", "path": out.get("path", "")})
     return out
+
+
+@app.get("/api/project-config")
+async def get_project_config(dir: str = ""):
+    """Effective project config for a folder (default: active session's
+    workspace, else the profile workspace)."""
+    return _project_config_payload((dir or "").strip() or _project_start_dir())
+
+
+class ProjectConfigIn(BaseModel):
+    dir: str = ""
+    values: dict = {}
+    token: str = ""
+
+
+@app.post("/api/project-config")
+async def save_project_config(a: ProjectConfigIn):
+    """Save ``<dir>/.mitsu/config.json`` (approval-gated + checkpointed).
+
+    Only allowlisted keys are written; anything else is a 400 listing
+    the validation problems.
+    """
+    start = (a.dir or "").strip() or _project_start_dir()
+    if not start:
+        raise HTTPException(status_code=400,
+                            detail="No project folder (set a workspace first).")
+    try:
+        project_config.save(start, a.values or {}, a.token,
+                            allowed_roots=_allowed_roots())
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+    payload = _project_config_payload(start)
+    activity.record("project-config",
+                    f"saved project config in {payload.get('root', '')}",
+                    detail=payload.get("path", ""))
+    return payload
 
 
 class TermIn(BaseModel):

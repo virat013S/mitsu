@@ -536,7 +536,7 @@ async function boot() {
   $('froot').value = profile.workspace_dir || '';
   $('git-cwd').value = profile.workspace_dir || '';
   $('ci-root').value = profile.workspace_dir || '';
-  connect(); loadAuto(); loadSkills(); loadMcp(); loadPlugins(); refreshTasks(); refreshFleet(); loadMem(); loadWake(); refreshOllama(); refreshCheckpoints();
+  connect(); loadAuto(); loadSkills(); loadMcp(); loadPlugins(); refreshTasks(); refreshFleet(); loadMem(); loadWake(); refreshOllama(); refreshCheckpoints(); refreshProjectConfig();
   loadActivity(); updateContext(); loadSessions(false);
   refreshQuestions(); fillLiveModels();
   loadCiServers();
@@ -1327,6 +1327,13 @@ async function slash(t) {
       if (d && d.error) say('Undo failed: ' + d.error);
       else if (d) say(d.message + (d.skipped ? ` (${d.skipped} unrestorable change(s) skipped.)` : ''));
       else say('Undo cancelled.');
+      break;
+    }
+    case 'project': {
+      openSettings();
+      switchCfgTab('general');
+      await refreshProjectConfig();
+      say('Project config lives in .mitsu/config.json in your workspace — status and fields are in Settings → General.');
       break;
     }
     case 'tasks': refreshTasks(); say('Tasks refreshed (right rail).'); break;
@@ -3267,6 +3274,7 @@ function applySessionWorkspace(sess) {
   if ($('git-cwd')) $('git-cwd').value = ws;
   if ($('froot')) $('froot').value = ws;
   if ($('ci-root')) $('ci-root').value = ws;
+  refreshProjectConfig();
 }
 function useWorktree(path) {
   if (!path) return;
@@ -3414,6 +3422,72 @@ function applyLookClasses() {
     ? 'Ctrl+Enter to send · Enter for a new line'
     : 'Enter to send · Shift+Enter for a new line';
 }
+/* ---- per-project config (.mitsu/config.json) ---- */
+function applyProjectLooks(eff) {
+  if (!eff) { applyLookClasses(); return; }
+  document.body.classList.toggle('paper', eff.theme === 'paper');
+  document.body.classList.toggle('density-compact', eff.ui_density === 'compact');
+  document.body.classList.toggle('density-comfortable', eff.ui_density === 'comfortable');
+  document.body.classList.toggle('reduce-motion', !!eff.reduce_motion);
+  applyAccent(eff.accent || 'blue');
+}
+async function refreshProjectConfig() {
+  const info = $('proj-info');
+  let sess = null;
+  try {
+    sess = (sessionsCache || []).find(s => s.id === activeSessionId) || null;
+  } catch (e) { sess = null; }
+  const dir = (sess && sess.workspace_dir)
+    || ($('git-cwd') && $('git-cwd').value.trim())
+    || ($('froot') && $('froot').value.trim())
+    || profile.workspace_dir || '';
+  try {
+    const r = await fetch('/api/project-config?dir=' + encodeURIComponent(dir));
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || r.status);
+    window._projValues = d.values || {};
+    if (info) {
+      if (d.found) {
+        const bits = (d.applied || []).map(k => `${k}: ${d.effective[k]}`);
+        info.textContent = `Project config active (${d.path}): `
+          + (bits.length ? bits.join(' · ') : 'no overrides')
+          + (d.ignored && d.ignored.length ? ` · ignored: ${d.ignored.join(', ')}` : '')
+          + (d.errors && d.errors.length ? ` · ⚠ ${d.errors[0]}` : '');
+      } else {
+        info.textContent = 'No project config found for this workspace (add .mitsu/config.json).';
+      }
+    }
+    applyProjectLooks(d.found ? d.effective : null);
+    const pm = $('proj-model'), pp = $('proj-provider');
+    if (pm && document.activeElement !== pm) {
+      pm.value = d.found && d.values && 'default_model' in d.values ? d.values.default_model : '';
+    }
+    if (pp && document.activeElement !== pp) {
+      pp.value = d.found && d.values && 'default_provider' in d.values ? d.values.default_provider : '';
+    }
+  } catch (e) {
+    if (info) info.textContent = 'Project config: ' + (e.message || e);
+  }
+}
+$('proj-save').onclick = async () => {
+  // Merge over the loaded values so hand-edited keys (personality,
+  // accent…) survive; clearing a field removes it (back to global).
+  const values = { ...(window._projValues || {}) };
+  const m = $('proj-model').value.trim();
+  if (m) values.default_model = m; else delete values.default_model;
+  const p = $('proj-provider').value.trim();
+  if (p) values.default_provider = p; else delete values.default_provider;
+  const tok = await requestApproval('save project config (.mitsu/config.json)');
+  if (!tok) return;
+  const r = await fetch('/api/project-config', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ values, token: tok })
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { showToast('Project config: ' + (d.detail || r.status), 'err'); return; }
+  showToast('Project config saved.');
+  refreshProjectConfig();
+};
 function initSettingsControls() {
   ddFill('c-theme', [{ v: 'dark', label: 'Dark' }, { v: 'paper', label: 'Light' }]);
   ddFill('c-density', [
