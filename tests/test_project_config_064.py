@@ -293,3 +293,7 @@ def test_ui_project_config_wiring():
     for needle in ("refreshProjectConfig", "/api/project-config",
                    "case 'project'", "applyProjectLooks"):
         assert needle in js, needle
+    # Regression (live v1.0.64): the approval modal must paint above the
+    # Settings modal, or approvals triggered from Settings are unclickable.
+    css = (root / "ui" / "styles.css").read_text()
+    assert "#approval{z-index:120}" in css
