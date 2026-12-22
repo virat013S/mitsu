@@ -3158,9 +3158,11 @@ async function refreshWorktrees() {
     box.textContent = 'Worktrees: ' + (e.message || e);
   }
 }
+let worktreesCache = [];
 function renderWorktrees(list) {
   const box = $('git-worktrees');
   if (!box) return;
+  worktreesCache = list || [];
   box.innerHTML = '';
   if (!list.length) { box.textContent = 'No worktrees.'; return; }
   list.forEach(w => {
@@ -3215,9 +3217,18 @@ function useWorktree(path) {
 }
 async function removeWorktree(path, btn) {
   const force = $('git-wt-force') && $('git-wt-force').checked;
+  const wasCurrent = gitCwd() === path;
   const label = (force ? 'force-remove' : 'remove') + ' worktree ' + path;
   const d = await gitMutation(label, 'worktrees/remove', { path, force }, btn);
-  if (d) refreshWorktrees();
+  if (d) {
+    if (wasCurrent) {
+      // The panel pointed at the folder just deleted: fall back to main.
+      const main = worktreesCache.find(w => w.main);
+      if (main) $('git-cwd').value = main.path;
+      refreshGit(true);
+    }
+    refreshWorktrees();
+  }
 }
 $('git-wt-create').onclick = async e => {
   const name = $('git-wt-name').value.trim();
