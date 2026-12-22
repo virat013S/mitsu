@@ -524,6 +524,7 @@ async function boot() {
   } catch (e) { $('sys').textContent = 'system: unknown'; }
   if (!profile.completed_onboarding) $('onboard').classList.remove('hidden');
   else {
+    await loadSessions(true);  // resume-render last session's turns, if any
     const h = new Date().getHours();
     const part = h < 5 ? 'night' : h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening';
     const name = profile.display_name ? `, ${profile.display_name}` : '';
@@ -536,7 +537,7 @@ async function boot() {
   $('git-cwd').value = profile.workspace_dir || '';
   $('ci-root').value = profile.workspace_dir || '';
   connect(); loadAuto(); loadSkills(); loadMcp(); loadPlugins(); refreshTasks(); refreshFleet(); loadMem(); loadWake(); refreshOllama();
-  loadActivity(); updateContext();
+  loadActivity(); updateContext(); loadSessions(false);
   refreshQuestions(); fillLiveModels();
   loadCiServers();
   if ((profile.workspace_dir || '').trim()) refreshGit(true);
@@ -1039,6 +1040,12 @@ function connect() {
     if (m.type === 'activity.log') pushActivity(m.entry);
     if (m.type === 'activity.cleared') { actEntries = []; renderActivity(); }
     if (m.type === 'context.compacted') { updateContext(); loadMem(); }
+    if (m.type === 'session.changed') {
+      loadSessions(false);
+      if (m.active && m.active !== activeSessionId && !sessionSwitching && !streamEl) {
+        activateSession(m.active, false);
+      }
+    }
     if (m.type === 'terminals.changed') refreshTerminals();
     if (m.type === 'notify') {
       $('alerts').textContent = `${m.title}: ${m.body}\n` + $('alerts').textContent;
@@ -1266,7 +1273,7 @@ function sendChat(t, opts) {
     ws.send(JSON.stringify({
       type: 'chat', text: t, provider: $('provider').value,
       model: $('model').value, auto_route: $('auto').checked, speak: $('speak').checked,
-      emotion: emo
+      emotion: emo, session_id: activeSessionId || undefined
     }));
   } catch (e) {
     addMsg('MITSU', 'Send failed (disconnected) — reconnecting, try again.');
@@ -1286,6 +1293,22 @@ async function slash(t) {
     case 'compact': {
       const keep = parseInt(arg, 10);
       await doCompact(Number.isFinite(keep) ? keep : 4, true);
+      break;
+    }
+    case 'new': {
+      const r = await newSession(arg);
+      if (r) say(`New session: ${r.session.title}`);
+      break;
+    }
+    case 'sessions': openSessions(); break;
+    case 'resume': {
+      if (!arg) { openSessions(); break; }
+      await loadSessions(false);
+      const q = arg.toLowerCase();
+      const hit = sessionsCache.find(s => s.id === arg || s.id.startsWith(arg))
+        || sessionsCache.find(s => (s.title || '').toLowerCase().includes(q));
+      if (hit) await activateSession(hit.id, true);
+      else say(`No session matching “${arg}”. /sessions lists them all.`);
       break;
     }
     case 'tasks': refreshTasks(); say('Tasks refreshed (right rail).'); break;
@@ -3609,6 +3632,185 @@ async function doCompact(keep, announce) {
 }
 $('c-compact').onclick = () => doCompact(4, false);
 
+/* ---- conversation sessions: create / switch / resume ---- */
+let activeSessionId = '';
+let sessionsCache = [];
+let sessionSwitching = false;
+let sessionsBooted = false;
+
+function sessionDate(ts) {
+  try { return new Date(ts * 1000).toLocaleString(); } catch (e) { return ''; }
+}
+
+async function loadSessions(renderInitial) {
+  try {
+    const r = await (await fetch('/api/sessions')).json();
+    sessionsCache = r.sessions || [];
+    activeSessionId = r.active || '';
+    const cur = sessionsCache.find(s => s.id === activeSessionId);
+    if ($('sessionlabel')) {
+      $('sessionlabel').textContent = cur ? `◷ ${cur.title}` : 'Sessions';
+    }
+    renderSessions();
+    if (renderInitial && !sessionsBooted && activeSessionId) {
+      sessionsBooted = true;
+      const d = await (await fetch(
+        `/api/sessions/${encodeURIComponent(activeSessionId)}`)).json();
+      if (d.ok && d.turns && d.turns.length && !streamEl) {
+        showSessionTurns(d.session, d.turns, true);
+      }
+    }
+  } catch (e) { /* the list is best-effort on boot */ }
+}
+
+function renderSessions() {
+  const box = $('sessionlist');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!sessionsCache.length) {
+    const p = document.createElement('p');
+    p.className = 'meta';
+    p.textContent = 'No sessions yet.';
+    box.appendChild(p);
+    return;
+  }
+  sessionsCache.forEach(s => {
+    const row = document.createElement('div');
+    row.className = 'sessionrow' + (s.id === activeSessionId ? ' on' : '');
+    const title = document.createElement('span');
+    title.className = 'stitle';
+    title.textContent = s.title || 'New conversation';
+    title.title = s.title || '';
+    const meta = document.createElement('span');
+    meta.className = 'smeta';
+    meta.textContent = `${s.turns} turn(s) · ${sessionDate(s.updated)}`;
+    row.append(title, meta);
+    const resume = document.createElement('button');
+    resume.type = 'button';
+    resume.textContent = s.id === activeSessionId ? 'Current' : 'Resume';
+    resume.disabled = s.id === activeSessionId;
+    resume.onclick = () => activateSession(s.id, true);
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.textContent = 'Rename';
+    rename.onclick = () => {
+      const t = prompt('Session name', s.title || '');
+      if (t !== null) renameSession(s.id, t);
+    };
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = 'Delete';
+    del.onclick = () => deleteSession(s.id);
+    row.append(resume, rename, del);
+    box.appendChild(row);
+  });
+}
+
+function showSessionTurns(sess, turns, clearFirst) {
+  if (clearFirst) log.innerHTML = '';
+  streamEl = null; streamBody = null;
+  (turns || []).forEach(tn => {
+    addMsg(tn.role === 'user' ? 'You' : 'MITSU', tn.content || '',
+           tn.compacted ? 'compacted' : '');
+  });
+  if (sess) {
+    activeSessionId = sess.id || activeSessionId;
+    if ($('sessionlabel')) {
+      $('sessionlabel').textContent = `◷ ${sess.title || 'New conversation'}`;
+    }
+  }
+  updateContext();
+  loadMem();
+}
+
+async function activateSession(id, announce) {
+  if (!id || sessionSwitching) return null;
+  sessionSwitching = true;
+  try {
+    const r = await (await fetch(
+      `/api/sessions/${encodeURIComponent(id)}/resume`, { method: 'POST' })).json();
+    if (!r.ok) {
+      if (announce) showToast('Could not resume that session.', 'err');
+      return null;
+    }
+    $('sessionpanel').classList.add('hidden');
+    showSessionTurns(r.session, r.turns || [], true);
+    await loadSessions(false);
+    renderSessions();
+    if (announce) showToast(`Resumed “${r.session.title}”.`, 'ok');
+    return r;
+  } catch (e) {
+    if (announce) showToast('Resume failed: ' + (e.message || e), 'err');
+    return null;
+  } finally {
+    sessionSwitching = false;
+  }
+}
+
+async function newSession(title) {
+  sessionSwitching = true;
+  try {
+    const r = await (await fetch('/api/sessions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: title || '' })
+    })).json();
+    if (!r.ok) { showToast('Could not start a new session.', 'err'); return null; }
+    $('sessionpanel').classList.add('hidden');
+    showSessionTurns(r.session, [], true);
+    await loadSessions(false);
+    renderSessions();
+    return r;
+  } catch (e) {
+    showToast('New session failed: ' + (e.message || e), 'err');
+    return null;
+  } finally {
+    sessionSwitching = false;
+  }
+}
+
+async function renameSession(id, title) {
+  try {
+    const r = await (await fetch(
+      `/api/sessions/${encodeURIComponent(id)}/rename`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title })
+      })).json();
+    if (!r.ok) { showToast('Rename failed.', 'err'); return; }
+    await loadSessions(false);
+    renderSessions();
+  } catch (e) {
+    showToast('Rename failed: ' + (e.message || e), 'err');
+  }
+}
+
+async function deleteSession(id) {
+  const s = sessionsCache.find(x => x.id === id);
+  const label = s ? (s.title || 'New conversation') : id;
+  if (!confirm(`Delete session “${label}”? Its transcript is removed.`)) return;
+  sessionSwitching = true;
+  try {
+    const r = await (await fetch(
+      `/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })).json();
+    if (!r.ok) { showToast('Delete failed.', 'err'); return; }
+    $('sessionpanel').classList.add('hidden');
+    showSessionTurns(r.session, r.turns || [], true);
+    await loadSessions(false);
+    renderSessions();
+    showToast('Session deleted.', 'ok');
+  } catch (e) {
+    showToast('Delete failed: ' + (e.message || e), 'err');
+  } finally {
+    sessionSwitching = false;
+  }
+}
+
+function openSessions() {
+  loadSessions(false).then(() => $('sessionpanel').classList.remove('hidden'));
+}
+$('sessions-btn').onclick = openSessions;
+$('session-close').onclick = () => $('sessionpanel').classList.add('hidden');
+$('session-new').onclick = () => newSession('');
+
 /* ---- quick prompts ---- */
 function buildSuggest() {
   const box = $('suggest'); if (!box) return;
@@ -3618,6 +3820,8 @@ function buildSuggest() {
     'Remember that I prefer concise answers',
     'What do you remember about me?',
     '/skills',
+    '/new',
+    '/sessions',
     '/compact',
     'Plan a small project',
   ];

@@ -652,6 +652,22 @@ body.paper .msgeditrow .save{color:#fff}
 .ctxmeter.warn .ctxbar i{background:#e5a54b}
 .ctxmeter.hot .ctxbar i{background:var(--red)}
 .ctxmeter.hot .ctxlabel{color:var(--red)}
+.sessionbtn{
+  flex:none;display:flex;align-items:center;max-width:220px;
+  background:var(--panel);border:1px solid var(--line);border-radius:8px;
+  padding:7px 9px;color:var(--muted);cursor:pointer;margin-left:8px;
+}
+.sessionbtn:hover{border-color:var(--line2);color:var(--fg);background:var(--panel)}
+.sessionbtn .ctxlabel{overflow:hidden;text-overflow:ellipsis}
+.sessionlist{display:flex;flex-direction:column;gap:6px;max-height:46vh;overflow:auto}
+.sessionrow{
+  display:flex;align-items:center;gap:8px;padding:8px 10px;
+  border:1px solid var(--line);border-radius:9px;background:var(--panel);
+}
+.sessionrow.on{border-color:var(--accent);background:var(--panel2)}
+.sessionrow .stitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);font-size:13px}
+.sessionrow .smeta{color:var(--muted);font-size:11px;white-space:nowrap}
+.sessionrow button{flex:none;padding:4px 9px;font-size:11px}
 
 /* ---- toast ---- */
 .toast{
@@ -707,6 +723,7 @@ body.paper .msgeditrow .save{color:#fff}
 .actkind.fleet{color:#67e8f9;border-color:#1d5660}
 .actkind.terminal{color:#5eead4;border-color:#1d554b}
 .actkind.context{color:#f9a8d4;border-color:#6b2348}
+.actkind.session{color:#c4b5fd;border-color:#4c348a}
 .actkind.info{color:#cbd5e1}
 .actmain{min-width:0;overflow-wrap:anywhere}
 .acttext{color:#e7e7ea}

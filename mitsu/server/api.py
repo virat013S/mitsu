@@ -78,6 +78,57 @@ _mem = MemoryStore.load()
 _sudo_password_provider = None  # set when UI connects (masked field flow)
 
 
+# ---- conversation sessions -------------------------------------------------
+# Each session owns its transcript; _mem.short always mirrors the ACTIVE
+# session (kept in sync by the save hook), while long_term/project stay
+# shared in memory.json. Switching sessions swaps _mem.short wholesale.
+from ..brain.memory import sessions as _sessions_mod  # noqa: E402
+
+_sessions = _sessions_mod.SessionStore.load()
+
+
+def _sync_active_session() -> dict | None:
+    """Persist _mem.short into the active session record."""
+    return _sessions.sync_active(list(_mem.short or []))
+
+
+def _load_active_into_mem() -> dict | None:
+    sess = _sessions.active()
+    if sess is not None:
+        _mem.short = [dict(t) for t in (sess.get("turns") or [])
+                      if isinstance(t, dict)]
+    return sess
+
+
+def _activate_session(sid: str) -> dict | None:
+    """Sync current turns away, then make ``sid`` the active session."""
+    if _sessions.get(sid) is None:
+        return None
+    _sync_active_session()
+    _sessions.activate(sid)
+    sess = _load_active_into_mem()
+    _mem.save()
+    return sess
+
+
+def _ensure_active_session() -> None:
+    """Startup: guarantee an active session; migrate legacy memory.json."""
+    if not _sessions.sessions:
+        _sessions.create()
+        # Pre-session builds kept the only conversation in memory.json's
+        # short window — adopt it as the default session's transcript.
+        _sync_active_session()
+    _load_active_into_mem()
+    _mem._save_hook = lambda _m: _sync_active_session()
+    try:
+        _mem.save()
+    except Exception:
+        pass
+
+
+_ensure_active_session()
+
+
 class ChatIn(BaseModel):
     text: str
     provider: str | None = None
@@ -85,6 +136,7 @@ class ChatIn(BaseModel):
     auto_route: bool = True
     speak: bool = True
     emotion: str | None = None
+    session_id: str | None = None  # chat into this session (activates it)
 
 
 class ProfileIn(BaseModel):
@@ -273,6 +325,7 @@ async def context_compact(body: CompactIn | None = None):
     mod = body.model or _profile.default_model or "auto"
     before = context_mod.usage(_profile, _mem, prov, mod)
     result = context_mod.compact_memory(_mem, keep=body.keep)
+    _sync_active_session()
     after = context_mod.usage(_profile, _mem, prov, mod)
     activity.record(
         "context",
@@ -303,6 +356,87 @@ async def clear_activity():
 async def clear_memory():
     _mem.forget_all()
     return {"ok": True}
+
+
+class SessionIn(BaseModel):
+    title: str = ""
+
+
+@app.get("/api/sessions")
+async def list_sessions():
+    _sync_active_session()
+    ordered = sorted(_sessions.sessions,
+                     key=lambda s: s.get("updated", 0), reverse=True)
+    return {"active": _sessions.active_id,
+            "sessions": [_sessions_mod.meta(s) for s in ordered]}
+
+
+@app.post("/api/sessions")
+async def create_session(body: SessionIn | None = None):
+    """Start a fresh conversation (becomes active; old turns sync away)."""
+    body = body or SessionIn()
+    _sync_active_session()
+    sess = _sessions.create(body.title)
+    _mem.short = []
+    _mem.save()
+    m = _sessions_mod.meta(sess)
+    activity.record("session", f"new session: {m['title']}")
+    await broadcast({"type": "session.changed", "active": sess["id"],
+                     "reason": "created", "session": m})
+    return {"ok": True, "session": m, "turns": []}
+
+
+@app.get("/api/sessions/{sid}")
+async def get_session(sid: str):
+    sess = _sessions.get(sid)
+    if sess is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if sid == _sessions.active_id:
+        _sync_active_session()
+        sess = _sessions.get(sid)
+    return {"ok": True, "session": _sessions_mod.meta(sess),
+            "turns": sess.get("turns") or []}
+
+
+@app.post("/api/sessions/{sid}/resume")
+async def resume_session(sid: str):
+    sess = _activate_session(sid)
+    if sess is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    m = _sessions_mod.meta(sess)
+    activity.record("session", f"resumed session: {m['title']}",
+                    detail=f"{m['turns']} turn(s)")
+    await broadcast({"type": "session.changed", "active": sid,
+                     "reason": "resumed", "session": m})
+    return {"ok": True, "session": m, "turns": sess.get("turns") or []}
+
+
+@app.post("/api/sessions/{sid}/rename")
+async def rename_session(sid: str, body: SessionIn):
+    if not (body.title or "").strip():
+        raise HTTPException(status_code=400, detail="title is empty")
+    if not _sessions.rename(sid, body.title):
+        raise HTTPException(status_code=404, detail="session not found")
+    m = _sessions_mod.meta(_sessions.get(sid))
+    await broadcast({"type": "session.changed", "active": _sessions.active_id,
+                     "reason": "renamed", "session": m})
+    return {"ok": True, "session": m}
+
+
+@app.delete("/api/sessions/{sid}")
+async def delete_session(sid: str):
+    if _sessions.get(sid) is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    _sync_active_session()
+    _sessions.delete(sid)
+    sess = _load_active_into_mem()
+    _mem.save()
+    m = _sessions_mod.meta(sess)
+    activity.record("session", f"deleted session {sid[:8]}…; "
+                               f"now on: {m['title']}")
+    await broadcast({"type": "session.changed", "active": sess["id"],
+                     "reason": "deleted", "session": m})
+    return {"ok": True, "session": m, "turns": sess.get("turns") or []}
 
 
 class MemItemIn(BaseModel):
@@ -571,7 +705,11 @@ async def vision_frame(f: FrameIn):
 
 @app.post("/api/chat")
 async def chat(c: ChatIn):
+    if c.session_id and c.session_id != _sessions.active_id:
+        if _activate_session(c.session_id) is None:
+            raise HTTPException(status_code=404, detail="session not found")
     r = await reply(c.text, _profile, _mem, c.provider, c.model, c.auto_route, emotion=c.emotion)
+    _sync_active_session()
     out = {"text": r.text, "provider": r.provider, "model": r.model, "route": r.route_reason}
     if r.approval:
         out["approval"] = r.approval
@@ -730,6 +868,17 @@ async def ws_chat(ws: WebSocket):
                 continue
             if msg.get("type") == "chat":
                 chat_text = str(msg.get("text", ""))
+                sid = str(msg.get("session_id") or "")
+                if sid and sid != _sessions.active_id:
+                    if _activate_session(sid) is None:
+                        await _send(ws, {
+                            "type": "message",
+                            "text": "That session no longer exists "
+                                    "(deleted?). Pick another from Sessions.",
+                            "provider": "mitsu", "model": "agent",
+                            "route": "session missing"})
+                        await _send(ws, {"type": "idle"})
+                        continue
                 activity.record(
                     "chat", f"you: {chat_text}",
                     detail=f"{msg.get('provider') or _profile.default_provider or 'auto'}"
@@ -773,6 +922,7 @@ async def ws_chat(ws: WebSocket):
                              "voice": _profile.voice,
                              "rate": _profile.speech_rate,
                              "lang": _profile.language}
+                _sync_active_session()
                 if final:
                     _last_reply = {"ts": time.time(),
                                    "message": {"type": "message", **final},

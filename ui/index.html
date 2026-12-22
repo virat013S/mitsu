@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Mitsu</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='5.5' fill='none' stroke='%234c9aff' stroke-width='1.8'/></svg>"/>
-<link rel="stylesheet" href="/ui/styles.css?v=20261222b"/>
+<link rel="stylesheet" href="/ui/styles.css?v=20261222c"/>
 </head>
 <body class="booting">
 <div id="boot">
@@ -188,6 +188,9 @@
         <button type="button" id="ctxmeter" class="ctxmeter" title="Context window usage (estimated)">
           <span id="ctxlabel" class="ctxlabel">ctx —</span>
           <span class="ctxbar"><i id="ctxfill"></i></span>
+        </button>
+        <button type="button" id="sessions-btn" class="sessionbtn" title="Conversation sessions — switch, resume or start a new chat">
+          <span id="sessionlabel" class="ctxlabel">Sessions</span>
         </button>
       </div>
 
@@ -604,7 +607,7 @@
 Alt+T terminal · Alt+O model library · Alt+R research · Alt+F files · Alt+S settings · Esc stop voice / close · Ctrl+Shift+X stop everything</div>
     <h3>Commands</h3>
     <div class="meta">/help /build &lt;goal&gt; /research &lt;q&gt; /fleet &lt;goal&gt; /remember &lt;fact&gt; /forget &lt;word&gt; /memory
-  /model [provider] [model] /voice &lt;name&gt; /tasks /pull &lt;ollama-model&gt; /work &lt;task&gt; /shot /what [question] /clear /compact /stop /always</div>
+  /model [provider] [model] /voice &lt;name&gt; /tasks /pull &lt;ollama-model&gt; /work &lt;task&gt; /shot /what [question] /clear /new /sessions /resume &lt;name&gt; /compact /stop /always</div>
     <h3>Try</h3>
     <div class="meta">open browser and type mitsu desktop agent · go to github.com ·
 replace hello with goodbye in notes.txt · fix the greeting in app.py ·
@@ -613,8 +616,20 @@ find hee-hee_hanush in my disk</div>
   </div>
 </div>
 
+<div id="sessionpanel" class="modal hidden">
+  <div class="card big">
+    <h3>Conversation sessions</h3>
+    <p class="meta">Each session is its own resumable chat. Remembered facts and project memory stay shared across sessions.</p>
+    <div id="sessionlist" class="sessionlist"></div>
+    <div class="row2">
+      <button type="button" id="session-new">New session</button>
+      <button type="button" id="session-close">Close</button>
+    </div>
+  </div>
+</div>
+
 <div id="pet" class="pet hidden"><span id="pface"></span><span id="pmsg"></span></div>
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-<script src="/ui/app.js?v=20261222b"></script>
+<script src="/ui/app.js?v=20261222c"></script>
 </body>
 </html>

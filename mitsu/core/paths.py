@@ -28,6 +28,10 @@ def memory_path() -> Path:
     return data_dir() / "memory.json"
 
 
+def sessions_path() -> Path:
+    return data_dir() / "sessions.json"
+
+
 def log_path() -> Path:
     return data_dir() / "mitsu.log"
 

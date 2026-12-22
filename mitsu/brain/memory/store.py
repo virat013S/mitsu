@@ -28,6 +28,10 @@ class MemoryStore:
     long_term: list[dict] = field(default_factory=list)  # lasting facts
     # Credential values seen this run. Never saved; used to scrub an echo.
     _secrets: set[str] = field(default_factory=set, repr=False, compare=False)
+    # Optional session-sync callback (set by the server): called with this
+    # store after every save so the active conversation session on disk
+    # always mirrors ``short``. Long-term/project stay shared in memory.json.
+    _save_hook: object = field(default=None, repr=False, compare=False)
 
     @classmethod
     def load(cls) -> "MemoryStore":
@@ -51,6 +55,12 @@ class MemoryStore:
             p.chmod(0o600)
         except OSError:
             pass
+        hook = self._save_hook
+        if callable(hook):
+            try:
+                hook(self)
+            except Exception:
+                pass  # session sync must never break memory saving
 
     def remember_turn(self, role: str, content: str) -> None:
         """Append a turn, keeping credentials out of the file on disk.
