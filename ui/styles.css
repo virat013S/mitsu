@@ -668,6 +668,12 @@ body.paper .msgeditrow .save{color:#fff}
 .sessionrow .stitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);font-size:13px}
 .sessionrow .smeta{color:var(--muted);font-size:11px;white-space:nowrap}
 .sessionrow button{flex:none;padding:4px 9px;font-size:11px}
+.wtlist{display:flex;flex-direction:column;gap:6px;margin:6px 0}
+.wtrow{display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.wtrow.on{border-color:var(--accent)}
+.wtrow .wpath{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);font-size:11px}
+.wtrow .wmeta{color:var(--muted);font-size:10px;white-space:nowrap}
+.wtrow button{flex:none;padding:3px 8px;font-size:11px}
 
 /* ---- toast ---- */
 .toast{

@@ -360,6 +360,7 @@ async def clear_memory():
 
 class SessionIn(BaseModel):
     title: str = ""
+    workspace_dir: str = ""
 
 
 @app.get("/api/sessions")
@@ -376,7 +377,7 @@ async def create_session(body: SessionIn | None = None):
     """Start a fresh conversation (becomes active; old turns sync away)."""
     body = body or SessionIn()
     _sync_active_session()
-    sess = _sessions.create(body.title)
+    sess = _sessions.create(body.title, workspace_dir=body.workspace_dir)
     _mem.short = []
     _mem.save()
     m = _sessions_mod.meta(sess)
@@ -420,6 +421,21 @@ async def rename_session(sid: str, body: SessionIn):
     m = _sessions_mod.meta(_sessions.get(sid))
     await broadcast({"type": "session.changed", "active": _sessions.active_id,
                      "reason": "renamed", "session": m})
+    return {"ok": True, "session": m}
+
+
+class SessionWorkspaceIn(BaseModel):
+    workspace_dir: str = ""
+
+
+@app.post("/api/sessions/{sid}/workspace")
+async def set_session_workspace(sid: str, body: SessionWorkspaceIn):
+    """Bind a session to a workspace folder ('' unbinds)."""
+    if not _sessions.set_workspace(sid, body.workspace_dir):
+        raise HTTPException(status_code=404, detail="session not found")
+    m = _sessions_mod.meta(_sessions.get(sid))
+    await broadcast({"type": "session.changed", "active": _sessions.active_id,
+                     "reason": "workspace", "session": m})
     return {"ok": True, "session": m}
 
 
@@ -1659,6 +1675,84 @@ async def git_stashes(cwd: str = "."):
 async def git_prs(cwd: str = ".", limit: int = 10, state: str = "open"):
     return await _git_endpoint(git_tools.pr_list(
         cwd, limit=limit, state=state, allowed_roots=_allowed_roots()))
+
+
+@app.get("/api/git/worktrees")
+async def git_worktrees(cwd: str = "."):
+    return await _git_endpoint(git_tools.worktree_list(
+        cwd, allowed_roots=_allowed_roots()))
+
+
+class GitWorktreeIn(BaseModel):
+    cwd: str = "."
+    name: str = ""
+    branch: str = ""
+    start_point: str = ""
+    session_id: str = ""
+    token: str = ""
+
+
+@app.post("/api/git/worktrees")
+async def git_worktree_create(a: GitWorktreeIn):
+    try:
+        out = await _git_endpoint(git_tools.worktree_create(
+            a.cwd, name=a.name, branch=a.branch, start_point=a.start_point,
+            token=a.token, allowed_roots=_allowed_roots()))
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+    wt = out.get("worktree") or {}
+    if a.session_id and wt.get("path") and _sessions.get(a.session_id):
+        _sessions.set_workspace(a.session_id, wt["path"])
+        out["session"] = _sessions_mod.meta(_sessions.get(a.session_id))
+    activity.record("worktree", f"created worktree {wt.get('branch', '')}",
+                    detail=wt.get("path", ""))
+    await broadcast({"type": "git.worktrees_changed", "root": out.get("root", "")})
+    return out
+
+
+class GitWorktreeRemoveIn(BaseModel):
+    cwd: str = "."
+    path: str = ""
+    force: bool = False
+    token: str = ""
+
+
+@app.post("/api/git/worktrees/remove")
+async def git_worktree_remove(a: GitWorktreeRemoveIn):
+    try:
+        out = await _git_endpoint(git_tools.worktree_remove(
+            a.cwd, path=a.path, force=a.force, token=a.token,
+            allowed_roots=_allowed_roots()))
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+    removed = out.get("path", "")
+    for s in list(_sessions.sessions):
+        if (s.get("workspace_dir") or "") == removed:
+            _sessions.set_workspace(s["id"], "")
+    activity.record("worktree", f"removed worktree {removed}")
+    await broadcast({"type": "git.worktrees_changed", "root": out.get("root", "")})
+    return out
+
+
+class GitWorktreePruneIn(BaseModel):
+    cwd: str = "."
+    token: str = ""
+
+
+@app.post("/api/git/worktrees/prune")
+async def git_worktree_prune(a: GitWorktreePruneIn):
+    try:
+        out = await _git_endpoint(git_tools.worktree_prune(
+            a.cwd, token=a.token, allowed_roots=_allowed_roots()))
+    finally:
+        if a.token:
+            policy.revoke(a.token)
+    activity.record("worktree", "pruned stale worktree registrations",
+                    detail=out.get("root", ""))
+    await broadcast({"type": "git.worktrees_changed", "root": out.get("root", "")})
+    return out
 
 
 class GitStageIn(BaseModel):

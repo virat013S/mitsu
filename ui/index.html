@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Mitsu</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='5.5' fill='none' stroke='%234c9aff' stroke-width='1.8'/></svg>"/>
-<link rel="stylesheet" href="/ui/styles.css?v=20261222c"/>
+<link rel="stylesheet" href="/ui/styles.css?v=20261222d"/>
 </head>
 <body class="booting">
 <div id="boot">
@@ -406,6 +406,14 @@
           <button id="git-pop" type="button">Pop stash</button>
           <button id="git-prs" type="button">PRs</button>
         </div>
+        <label class="meta" for="git-wt-name">Worktree — isolated checkout on its own branch, beside this repo</label>
+        <input id="git-wt-name" placeholder="Worktree name, e.g. fix-login"/>
+        <div class="row2">
+          <button id="git-wt-create" type="button">New worktree</button>
+          <button id="git-wt-prune" type="button">Prune stale</button>
+        </div>
+        <label class="chk" title="Allow removing worktrees that have unsaved changes (git discards them)"><input type="checkbox" id="git-wt-force"/><span>Force remove (discard changes)</span></label>
+        <div id="git-worktrees" class="wtlist meta">No worktrees loaded yet.</div>
         <input id="git-pr-title" placeholder="PR title (body below)"/>
         <textarea id="git-pr-body" rows="2" placeholder="PR body"></textarea>
         <button id="git-pr" type="button" class="wide">Create pull request</button>
@@ -607,7 +615,7 @@
 Alt+T terminal · Alt+O model library · Alt+R research · Alt+F files · Alt+S settings · Esc stop voice / close · Ctrl+Shift+X stop everything</div>
     <h3>Commands</h3>
     <div class="meta">/help /build &lt;goal&gt; /research &lt;q&gt; /fleet &lt;goal&gt; /remember &lt;fact&gt; /forget &lt;word&gt; /memory
-  /model [provider] [model] /voice &lt;name&gt; /tasks /pull &lt;ollama-model&gt; /work &lt;task&gt; /shot /what [question] /clear /new /sessions /resume &lt;name&gt; /compact /stop /always</div>
+  /model [provider] [model] /voice &lt;name&gt; /tasks /pull &lt;ollama-model&gt; /work &lt;task&gt; /shot /what [question] /clear /new /sessions /resume &lt;name&gt; /worktree /compact /stop /always</div>
     <h3>Try</h3>
     <div class="meta">open browser and type mitsu desktop agent · go to github.com ·
 replace hello with goodbye in notes.txt · fix the greeting in app.py ·
@@ -630,6 +638,6 @@ find hee-hee_hanush in my disk</div>
 
 <div id="pet" class="pet hidden"><span id="pface"></span><span id="pmsg"></span></div>
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-<script src="/ui/app.js?v=20261222c"></script>
+<script src="/ui/app.js?v=20261222d"></script>
 </body>
 </html>

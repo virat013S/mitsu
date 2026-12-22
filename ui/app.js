@@ -1040,6 +1040,7 @@ function connect() {
     if (m.type === 'activity.log') pushActivity(m.entry);
     if (m.type === 'activity.cleared') { actEntries = []; renderActivity(); }
     if (m.type === 'context.compacted') { updateContext(); loadMem(); }
+    if (m.type === 'git.worktrees_changed') refreshWorktrees();
     if (m.type === 'session.changed') {
       loadSessions(false);
       if (m.active && m.active !== activeSessionId && !sessionSwitching && !streamEl) {
@@ -1309,6 +1310,13 @@ async function slash(t) {
         || sessionsCache.find(s => (s.title || '').toLowerCase().includes(q));
       if (hit) await activateSession(hit.id, true);
       else say(`No session matching “${arg}”. /sessions lists them all.`);
+      break;
+    }
+    case 'worktree': {
+      const card = $('git-card');
+      if (card) card.open = true;
+      await refreshWorktrees();
+      say('Worktrees live in the Git panel (right rail): create one, then Use it — this session binds to that folder.');
       break;
     }
     case 'tasks': refreshTasks(); say('Tasks refreshed (right rail).'); break;
@@ -3089,6 +3097,7 @@ async function refreshGit(quiet) {
     if (!r.ok) throw new Error(ciErrText(d, r.status));
     gitLast = d;
     box.textContent = formatGitStatus(d);
+    refreshWorktrees();
     if (!quiet) $('git-note').textContent = '';
   } catch (e) {
     if (quiet) { box.textContent = 'No git repository loaded. Set a folder and press Status.'; return; }
@@ -3136,6 +3145,95 @@ async function gitMutation(label, path, payload, button) {
     if (button) button.disabled = false;
   }
 }
+/* ---------- worktrees: isolated checkouts beside the repo ---------- */
+async function refreshWorktrees() {
+  const box = $('git-worktrees');
+  if (!box) return;
+  try {
+    const r = await fetch('/api/git/worktrees?cwd=' + encodeURIComponent(gitCwd()));
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(ciErrText(d, r.status));
+    renderWorktrees(d.worktrees || []);
+  } catch (e) {
+    box.textContent = 'Worktrees: ' + (e.message || e);
+  }
+}
+function renderWorktrees(list) {
+  const box = $('git-worktrees');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!list.length) { box.textContent = 'No worktrees.'; return; }
+  list.forEach(w => {
+    const row = document.createElement('div');
+    row.className = 'wtrow' + (w.current ? ' on' : '');
+    const path = document.createElement('span');
+    path.className = 'wpath';
+    path.textContent = w.path;
+    path.title = w.path;
+    const meta = document.createElement('span');
+    meta.className = 'wmeta';
+    meta.textContent = [w.branch || '(detached)',
+      w.main ? 'main checkout' : (w.managed ? 'managed' : 'linked'),
+      w.prunable ? 'prunable' : ''].filter(Boolean).join(' · ');
+    row.append(path, meta);
+    if (!w.main) {
+      const use = document.createElement('button');
+      use.type = 'button';
+      use.textContent = w.current ? 'In use' : 'Use';
+      use.disabled = !!w.current;
+      use.onclick = () => useWorktree(w.path);
+      const rem = document.createElement('button');
+      rem.type = 'button';
+      rem.textContent = 'Remove';
+      rem.onclick = e => removeWorktree(w.path, e.currentTarget);
+      row.append(use, rem);
+    }
+    box.appendChild(row);
+  });
+}
+function applySessionWorkspace(sess) {
+  if (!sess || !sess.workspace_dir) return;
+  const ws = sess.workspace_dir;
+  if ($('git-cwd')) $('git-cwd').value = ws;
+  if ($('froot')) $('froot').value = ws;
+  if ($('ci-root')) $('ci-root').value = ws;
+}
+function useWorktree(path) {
+  if (!path) return;
+  applySessionWorkspace({ workspace_dir: path });
+  if (activeSessionId) {
+    fetch(`/api/sessions/${encodeURIComponent(activeSessionId)}/workspace`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspace_dir: path })
+    }).then(() => loadSessions(false)).catch(() => {});
+  }
+  refreshGit(true);
+  refreshWorktrees();
+  const ft = $('ftree');
+  if (ft) ft.click();
+  $('git-note').textContent = 'Workspace → ' + path;
+}
+async function removeWorktree(path, btn) {
+  const force = $('git-wt-force') && $('git-wt-force').checked;
+  const label = (force ? 'force-remove' : 'remove') + ' worktree ' + path;
+  const d = await gitMutation(label, 'worktrees/remove', { path, force }, btn);
+  if (d) refreshWorktrees();
+}
+$('git-wt-create').onclick = async e => {
+  const name = $('git-wt-name').value.trim();
+  if (!name) { $('git-note').textContent = 'Type a worktree name first.'; return; }
+  const d = await gitMutation('create worktree ' + name, 'worktrees',
+    { name, branch: name, session_id: activeSessionId || '' }, e.currentTarget);
+  if (d && d.worktree) {
+    $('git-wt-name').value = '';
+    refreshWorktrees();
+    useWorktree(d.worktree.path);
+  }
+};
+$('git-wt-prune').onclick = e =>
+  gitMutation('prune stale worktrees', 'worktrees/prune', {}, e.currentTarget)
+    .then(d => { if (d) refreshWorktrees(); });
+
 $('git-refresh').onclick = async e => {
   const btn = e.currentTarget;
   btn.disabled = true;
@@ -3652,6 +3750,7 @@ async function loadSessions(renderInitial) {
       $('sessionlabel').textContent = cur ? `◷ ${cur.title}` : 'Sessions';
     }
     renderSessions();
+    applySessionWorkspace(cur);
     if (renderInitial && !sessionsBooted && activeSessionId) {
       sessionsBooted = true;
       const d = await (await fetch(
@@ -3683,7 +3782,8 @@ function renderSessions() {
     title.title = s.title || '';
     const meta = document.createElement('span');
     meta.className = 'smeta';
-    meta.textContent = `${s.turns} turn(s) · ${sessionDate(s.updated)}`;
+    const wt = s.workspace_dir ? ' · ⎇ ' + s.workspace_dir.split('/').filter(Boolean).pop() : '';
+    meta.textContent = `${s.turns} turn(s) · ${sessionDate(s.updated)}${wt}`;
     row.append(title, meta);
     const resume = document.createElement('button');
     resume.type = 'button';
@@ -3717,6 +3817,12 @@ function showSessionTurns(sess, turns, clearFirst) {
     activeSessionId = sess.id || activeSessionId;
     if ($('sessionlabel')) {
       $('sessionlabel').textContent = `◷ ${sess.title || 'New conversation'}`;
+    }
+    applySessionWorkspace(sess);
+    if (sess.workspace_dir) {
+      refreshGit(true);
+      const ft = $('ftree');
+      if (ft) ft.click();
     }
   }
   updateContext();

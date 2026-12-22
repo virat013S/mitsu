@@ -41,6 +41,7 @@ def meta(session: dict) -> dict:
         "created": session.get("created", 0),
         "updated": session.get("updated", 0),
         "turns": len(session.get("turns") or []),
+        "workspace_dir": session.get("workspace_dir") or "",
     }
 
 
@@ -90,12 +91,13 @@ class SessionStore:
         return sess
 
     # -- lifecycle ----------------------------------------------------------
-    def create(self, title: str = "") -> dict:
+    def create(self, title: str = "", workspace_dir: str = "") -> dict:
         """New empty session, made active. Returns the session dict."""
         now = time.time()
         sess = {"id": uuid.uuid4().hex[:12],
                 "title": " ".join(str(title or "").split())[:80],
-                "created": now, "updated": now, "turns": []}
+                "created": now, "updated": now, "turns": [],
+                "workspace_dir": str(workspace_dir or "").strip()}
         self.sessions.append(sess)
         self.active_id = sess["id"]
         self.save()
@@ -120,6 +122,16 @@ class SessionStore:
         if self.get(sid) is None:
             return False
         self.active_id = sid
+        self.save()
+        return True
+
+    def set_workspace(self, sid: str, workspace_dir: str) -> bool:
+        """Bind (or, with '', unbind) a session to a workspace folder."""
+        sess = self.get(sid)
+        if sess is None:
+            return False
+        sess["workspace_dir"] = str(workspace_dir or "").strip()
+        sess["updated"] = time.time()
         self.save()
         return True
 
@@ -148,7 +160,8 @@ class SessionStore:
                 # Never leave the app session-less: fall back to a fresh one.
                 now = time.time()
                 fresh = {"id": uuid.uuid4().hex[:12], "title": "",
-                         "created": now, "updated": now, "turns": []}
+                         "created": now, "updated": now, "turns": [],
+                         "workspace_dir": ""}
                 self.sessions.append(fresh)
                 self.active_id = fresh["id"]
         self.save()
