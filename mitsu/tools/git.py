@@ -15,7 +15,7 @@ import shutil
 from pathlib import Path
 from typing import Any, Sequence
 
-from ..permissions import policy
+from ..permissions import isolation, policy
 
 
 class GitError(RuntimeError):
@@ -227,6 +227,7 @@ def _single_path(raw: str) -> str:
 
 
 def _require_grant(action: str, token: str, level: str) -> None:
+    isolation.require_writable(f"git {action}")
     if not token or not policy.is_granted(token):
         policy.log("git", f"{action} (denied: no grant)", level, granted=False)
         raise PermissionError(

@@ -215,7 +215,8 @@ def test_desk_ask_user_resumes_to_approval_and_switch_reaches_loop_state(
         monkeypatch.setattr(pipeline, "_fallback_pairs", lambda p, m: [])
         calls = []
 
-        async def fake_run(cmd, cwd=".", granted_token=None, password_provider=None):
+        async def fake_run(cmd, cwd=".", granted_token=None, password_provider=None,
+                           timeout=None, allowed_roots=None):
             calls.append(cmd)
             return {"rc": 0, "stdout": "speaker ok", "stderr": "", "elevated": False}
 

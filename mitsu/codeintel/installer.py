@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 from ..core.paths import lsp_bin_dir
+from ..permissions import isolation as _isolation
 
 __all__ = ["InstallError", "plan_for_key", "install_hint", "installable",
            "managed_candidates", "install"]
@@ -234,6 +235,7 @@ async def install(key: str, runner=None, timeout: float | None = None) -> dict:
     ``runner`` is injectable for tests: an async callable
     ``(argv, env, cwd, timeout) -> (rc, combined_output)``.
     """
+    _isolation.require_writable("installing a language server")
     key = str(key or "").strip()
     plan = _PLANS.get(key)
     if plan is None:

@@ -26,6 +26,7 @@ class UserProfile:
     always_listen: bool = True  # Always-on: mic opens on boot, talk anytime
     favorite_apps: list[str] = field(default_factory=list)
     workspace_dir: str = ""
+    isolation: str = "standard"  # standard | strict | readonly (see permissions/isolation)
     completed_onboarding: bool = False
     # Look & feel (applied live in the UI)
     accent: str = "blue"          # blue | sky | indigo | violet | emerald | rose

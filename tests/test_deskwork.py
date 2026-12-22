@@ -78,7 +78,8 @@ def _fake_shell(monkeypatch, outputs=None):
     calls = []
     outputs = outputs or {}
 
-    async def run(cmd, cwd=".", granted_token=None, password_provider=None):
+    async def run(cmd, cwd=".", granted_token=None, password_provider=None,
+                  timeout=None, allowed_roots=None):
         calls.append(cmd)
         return {"rc": 0, "stdout": outputs.get(cmd, f"ran {cmd}"),
                 "stderr": "", "elevated": False}

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..permissions import policy
+from ..permissions import isolation, policy
 from . import checkpoints
 
 MAX_READ = 200_000  # chars
@@ -46,6 +46,7 @@ def read(root: str, rel: str) -> str:
 
 
 def write(root: str, rel: str, content: str, granted_token: str = "") -> str:
+    isolation.require_writable(f"writing {rel}")
     if not granted_token or not policy.is_granted(granted_token):
         policy.log("files", f"write {rel} (denied: no grant)", policy.CONFIRM, granted=False)
         raise PermissionError("file write needs user approval (CONFIRM). Approve in Mitsu UI first.")
@@ -62,6 +63,7 @@ def write(root: str, rel: str, content: str, granted_token: str = "") -> str:
 
 
 def remove(root: str, rel: str, granted_token: str = "") -> str:
+    isolation.require_writable(f"deleting {rel}")
     if not granted_token or not policy.is_granted(granted_token):
         policy.log("files", f"delete {rel} (denied: no grant)", policy.SENSITIVE, granted=False)
         raise PermissionError("deleting files needs explicit approval (SENSITIVE).")

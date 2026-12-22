@@ -1132,6 +1132,12 @@ class ToolBox:
         return ""
 
     async def _run_command(self, args: dict) -> str:
+        from ..permissions import isolation as _iso
+        if _iso.is_readonly():
+            # Same bar as files.write: no exec at all in readonly mode.
+            raise ToolError(
+                "Commands are blocked by the readonly isolation profile. "
+                "Change it in Settings → General → Isolation to re-enable builds.")
         raw = _arg(args, "command", "cmd", "script", "shell", default="")
         if isinstance(raw, list):
             cmd = shlex.join([str(x) for x in raw])
@@ -1155,7 +1161,7 @@ class ToolBox:
         activity.record("exec", f"$ {cmd}", detail="running (coding workspace)…",
                         ok=None)
         self.commands_run += 1
-        env = dict(os.environ)
+        env = _iso.scrubbed_env() if _iso.is_strict() else dict(os.environ)
         env["PYTHONUNBUFFERED"] = "1"
         env["NO_COLOR"] = "1"
         env["CI"] = env.get("CI") or "1"

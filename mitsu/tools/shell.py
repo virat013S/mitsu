@@ -9,9 +9,11 @@ from __future__ import annotations
 import asyncio
 import shlex
 import time
+from pathlib import Path
+from typing import Sequence
 
 from ..core import activity
-from ..permissions import policy
+from ..permissions import isolation, policy
 from ..permissions.sudo import plan_privilege, request_sudo, run_elevated
 
 DESTRUCTIVE_HINTS = ("rm -rf", "mkfs", "dd if=", "> /dev/", "format", ":(){:|:&};:")
@@ -27,12 +29,28 @@ def is_destructive(cmd: str) -> bool:
 
 
 async def run(cmd: str, cwd: str = ".", granted_token: str = "",
-              password_provider=None, timeout: float = 120) -> dict:
+              password_provider=None, timeout: float = 120,
+              allowed_roots: Sequence[str | Path] | None = None) -> dict:
+    isolation.require_writable("running terminal commands")
     level = policy.SENSITIVE if is_destructive(cmd) else policy.CONFIRM
     if not granted_token or not policy.is_granted(granted_token):
         policy.log("terminal", f"{cmd} (denied: no grant)", level, granted=False)
         raise PermissionError(f"running commands needs approval ({level}). Approve in Mitsu UI first.")
     argv = shlex.split(cmd)
+    # Strict isolation: confine cwd to allowed roots, scrub secret env
+    # vars, and refuse elevation entirely.
+    strict = isolation.is_strict()
+    run_cwd = cwd or "."
+    run_env = None
+    if strict:
+        if argv and argv[0] == "sudo":
+            policy.log("terminal", f"{cmd} (denied: sudo in strict isolation)",
+                       policy.RESTRICTED, granted=False)
+            raise PermissionError(
+                "Strict isolation: sudo/elevation is disabled. "
+                "Switch the isolation profile to Standard to run elevated commands.")
+        run_cwd = str(isolation.confined_cwd(cwd or ".", allowed_roots))
+        run_env = isolation.scrubbed_env()
     plan = plan_privilege(argv)
     started = time.monotonic()
     activity.record("exec", f"$ {cmd}", detail="running…", ok=None)
@@ -48,8 +66,9 @@ async def run(cmd: str, cwd: str = ".", granted_token: str = "",
                         ok=cp.returncode == 0, output=_preview(out_s, err_s))
         return {"rc": cp.returncode, "stdout": out_s, "stderr": err_s, "elevated": True}
     proc = await asyncio.create_subprocess_shell(
-        cmd, cwd=cwd or ".",
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        cmd, cwd=run_cwd,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        env=run_env)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Sequence
 
 from ..core.paths import checkpoint_blob_dir, checkpoints_path
-from ..permissions import policy
+from ..permissions import isolation, policy
 
 MAX_ENTRIES = 200
 MAX_BLOB_BYTES = 5_000_000
@@ -156,6 +156,7 @@ def undo_latest(token: str = "",
     The restore itself is not checkpointed, so undo walks the stack
     backwards one entry per call.
     """
+    isolation.require_writable("undoing a file change")
     if not token or not policy.is_granted(token):
         policy.log("checkpoints", "undo (denied: no grant)",
                    policy.CONFIRM, granted=False)

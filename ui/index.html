@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Mitsu</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='5.5' fill='none' stroke='%234c9aff' stroke-width='1.8'/></svg>"/>
-<link rel="stylesheet" href="/ui/styles.css?v=20261222j"/>
+<link rel="stylesheet" href="/ui/styles.css?v=20261222l"/>
 </head>
 <body class="booting">
 <div id="boot">
@@ -538,6 +538,10 @@
       <label class="chk"><input type="checkbox" id="c-enter" checked/><span>Enter sends · Ctrl+Enter sends when off</span></label>
       <label class="chk"><input type="checkbox" id="c-notif" checked/><span>Notifications from tasks and alerts</span></label>
       <label class="chk" title="Open the mic on boot so you can talk without pressing anything"><input type="checkbox" id="c-always" checked/><span>Always listening on boot</span></label>
+      <label for="c-isolation-btn">Isolation profile</label>
+      <div class="dd"><button type="button" id="c-isolation-btn" class="dd-btn">…</button><div id="c-isolation-list" class="dd-list hidden"></div></div>
+      <select id="c-isolation" class="hidden"></select>
+      <p class="meta">Standard: approvals gate every action. Strict: commands confined to workspace folders, secrets stripped from command env, no sudo. Readonly: chat + reads only — writes, commands and installs are refused. A project config can only tighten this.</p>
       <div id="proj-info" class="meta">Project config: checking…</div>
       <label>Project provider <input id="proj-provider" placeholder="Provider for this project (blank = global)"/></label>
       <label>Project model <input id="proj-model" placeholder="Model for this project (blank = global)"/></label>
@@ -650,6 +654,6 @@ find hee-hee_hanush in my disk</div>
 
 <div id="pet" class="pet hidden"><span id="pface"></span><span id="pmsg"></span></div>
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-<script src="/ui/app.js?v=20261222j"></script>
+<script src="/ui/app.js?v=20261222l"></script>
 </body>
 </html>

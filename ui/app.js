@@ -657,7 +657,7 @@ ddBuild('provider'); ddBuild('model'); ddBuild('svoice'); ddBuild('key-prov');
 ddBuild('personality'); ddBuild('ob-personality');
 ddBuild('lm-provider'); ddBuild('lm-model');
 ddBuild('akind'); ddBuild('mcp-transport'); ddBuild('fleet-max');
-ddBuild('c-theme'); ddBuild('c-density'); ddBuild('c-accent');
+ddBuild('c-theme'); ddBuild('c-density'); ddBuild('c-accent'); ddBuild('c-isolation');
 ddBuild('c-lang'); ddBuild('c-voice');
 // selects whose options are static HTML still need their themed list filled
 ['akind', 'mcp-transport', 'fleet-max'].forEach(id => {
@@ -3650,6 +3650,11 @@ function initSettingsControls() {
     { v: 'comfortable', label: 'Comfortable' },
   ]);
   ddFill('c-accent', Object.keys(ACCENTS).map(k => ({ v: k, label: ACCENTS[k].label })));
+  ddFill('c-isolation', [
+    { v: 'standard', label: 'Standard — approvals gate actions' },
+    { v: 'strict', label: 'Strict — confined shell, no sudo, scrubbed env' },
+    { v: 'readonly', label: 'Readonly — chat + reads only, no writes' },
+  ]);
   paintAccentPreview();
 }
 function syncSettingsInputs() {
@@ -3663,6 +3668,8 @@ function syncSettingsInputs() {
   $('c-density').value = ['compact', 'default', 'comfortable'].includes(profile.ui_density)
     ? profile.ui_density : 'default'; ddPaint('c-density');
   $('c-accent').value = ACCENTS[profile.accent] ? profile.accent : 'blue'; ddPaint('c-accent');
+  $('c-isolation').value = ['standard', 'strict', 'readonly'].includes(profile.isolation)
+    ? profile.isolation : 'standard'; ddPaint('c-isolation');
   $('c-reduce').checked = !!profile.reduce_motion;
   $('c-showts').checked = !!profile.show_timestamps;
   $('c-speak').checked = profile.voice_replies !== false;
@@ -3716,6 +3723,12 @@ $('c-theme').addEventListener('change', async () => {
 $('c-density').addEventListener('change', async () => {
   profile.ui_density = $('c-density').value;
   applyLookClasses(); await saveProfile();
+});
+$('c-isolation').addEventListener('change', async () => {
+  profile.isolation = $('c-isolation').value;
+  await saveProfile();
+  showToast('Isolation profile: ' + profile.isolation,
+            profile.isolation === 'standard' ? 'ok' : 'err');
 });
 $('c-accent').addEventListener('change', async () => {
   profile.accent = $('c-accent').value;

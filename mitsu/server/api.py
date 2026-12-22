@@ -22,6 +22,7 @@ from ..core import project_config
 from ..core.paths import APP_HOST, APP_PORT
 from ..brain.memory.store import MemoryStore
 from ..brain.memory.extract import contains_secret
+from ..permissions import isolation
 from ..permissions import policy
 from ..permissions.sudo import ensure_elevated, plan_privilege
 from ..core.profile import UserProfile
@@ -75,6 +76,7 @@ async def _no_cache_ui(request, call_next):
     return resp
 tasks = TaskManager()
 _profile = UserProfile.load()
+isolation.set_mode(getattr(_profile, "isolation", "standard"))
 _mem = MemoryStore.load()
 _sudo_password_provider = None  # set when UI connects (masked field flow)
 
@@ -158,6 +160,7 @@ class ProfileIn(BaseModel):
     always_listen: bool = True
     favorite_apps: list[str] = []
     workspace_dir: str = ""
+    isolation: str = "standard"
     accent: str = "blue"
     ui_density: str = "default"
     reduce_motion: bool = False
@@ -216,10 +219,15 @@ async def get_profile():
 @app.post("/api/profile")
 async def set_profile(p: ProfileIn):
     global _profile
+    if isolation.normalize(p.isolation) != str(p.isolation or "").strip().lower() \
+            or str(p.isolation or "").strip().lower() not in isolation.MODES:
+        raise HTTPException(status_code=400,
+                            detail=f"isolation must be one of: {', '.join(isolation.MODES)}")
     for k, v in p.model_dump().items():
         setattr(_profile, k, v)
     _profile.completed_onboarding = True
     _profile.save()
+    isolation.set_mode(_profile.isolation)
     return _profile.__dict__
 
 
@@ -313,12 +321,15 @@ def _chat_profile():
     """Profile for chat/context: project config overlaid on the global
     profile (explicit per-message picker choices still win inside
     ``reply``). Returns the global profile itself when no project
-    config applies."""
+    config applies. Also syncs the process isolation mode (project
+    config may tighten it) so tool enforcement matches this chat."""
     found = project_config.find(_project_start_dir() or None,
                                 allowed_roots=_allowed_roots())
     if not found["found"] or not found["values"]:
+        isolation.set_mode(getattr(_profile, "isolation", "standard"))
         return _profile
     eff, _applied = project_config.effective(_profile, found["values"])
+    isolation.set_mode(getattr(eff, "isolation", "standard"))
     return eff
 
 
@@ -1188,7 +1199,8 @@ class TermIn(BaseModel):
 async def term_run(t: TermIn):
     """One-shot approval-gated command runner (kept for compatibility)."""
     return await shell_tool.run(t.cmd, cwd=t.cwd, granted_token=t.token,
-                                password_provider=_sudo_password_provider)
+                                password_provider=_sudo_password_provider,
+                                allowed_roots=_allowed_roots())
 
 
 class SystemTerminalIn(BaseModel):
@@ -1658,6 +1670,8 @@ async def codeintel_install(a: CiInstallIn):
                    "(SENSITIVE). Approve in Mitsu first.")
     try:
         out = await ci_installer.install(key)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except ci_installer.InstallError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc))
     finally:

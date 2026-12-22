@@ -40,7 +40,7 @@ _MAX_STR = 120
 #: Keys a project file may overlay onto the profile (order = display order).
 EFFECTIVE_KEYS = ("default_provider", "default_model", "provider_mode",
                   "personality", "accent", "theme", "ui_density",
-                  "reduce_motion", "talkativeness")
+                  "reduce_motion", "talkativeness", "isolation")
 _OVERLAY_KEYS = set(EFFECTIVE_KEYS)
 
 
@@ -149,6 +149,10 @@ def validate(raw) -> tuple[dict, list[str], list[str]]:
                 values[key] = v
             else:
                 errors.append("reduce_motion must be true or false.")
+        elif key == "isolation":
+            s = _str(key, v, enum=("standard", "strict", "readonly"))
+            if s is not None:
+                values[key] = s
     return values, ignored, errors
 
 
@@ -205,6 +209,12 @@ def effective(profile, values: dict):
               if k in values and hasattr(profile, k)}
     if getattr(profile, "personality", "") == "custom":
         subset.pop("personality", None)
+    if "isolation" in subset:
+        # A project file may only tighten isolation, never loosen it.
+        from ..permissions import isolation as _iso
+        if _iso.rank(subset["isolation"]) <= _iso.rank(
+                getattr(profile, "isolation", "standard")):
+            subset.pop("isolation", None)
     return replace(profile, **subset), list(subset.keys())
 
 

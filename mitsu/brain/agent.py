@@ -233,7 +233,8 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
             try:
                 result = await shell.run(args["cmd"], cwd=args.get("cwd", "."),
                                          granted_token=token,
-                                         password_provider=password_provider)
+                                         password_provider=password_provider,
+                                         allowed_roots=_roots(profile))
             except Exception as exc:
                 if not has_loop:
                     raise
