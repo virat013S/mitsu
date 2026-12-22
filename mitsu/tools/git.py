@@ -378,6 +378,47 @@ async def status(cwd: str | Path, allowed_roots: Sequence[str | Path] | None = N
     }
 
 
+def _parse_numstat_z(raw: str) -> list[dict]:
+    """Parse ``git diff --numstat -z`` output.
+
+    Records are ``adds<TAB>dels<TAB>path NUL``; renames/copies use an
+    empty path field followed by old and new path records. Binary
+    files report ``-`` for both counts.
+    """
+    entries: list[dict] = []
+    tokens = (raw or "").split("\x00")
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        i += 1
+        if not tok:
+            continue
+        parts = tok.split("\t", 2)
+        if len(parts) < 3:
+            continue
+        adds_s, dels_s, path = parts
+        old_path = ""
+        if path == "":
+            old_path = tokens[i] if i < len(tokens) else ""
+            i += 1
+            path = tokens[i] if i < len(tokens) else ""
+            i += 1
+        binary = adds_s == "-" or dels_s == "-"
+
+        def _count(s: str):
+            if binary:
+                return None
+            try:
+                return int(s)
+            except ValueError:
+                return None
+
+        entries.append({"path": path, "old_path": old_path,
+                        "adds": _count(adds_s), "dels": _count(dels_s),
+                        "binary": binary})
+    return entries
+
+
 async def diff(cwd: str | Path, staged: bool = False, ref: str = "",
                path: str = "", context: int = 3,
                allowed_roots: Sequence[str | Path] | None = None) -> dict:
@@ -400,10 +441,26 @@ async def diff(cwd: str | Path, staged: bool = False, ref: str = "",
         raise GitError(f"git diff failed: {_fail(res, 'git diff')}")
     full = res["stdout"]
     text, truncated = _truncate(full)
+    # Structured per-file summary for diff review UIs (same diff scope).
+    files: list[dict] = []
+    if full.strip():
+        ns_argv = ["diff", "--numstat", "-z", "--no-color"]
+        if staged:
+            ns_argv.append("--cached")
+        if ref:
+            ns_argv.append(ref)
+        ns_argv.append("--")
+        ns_argv.extend(paths)
+        ns = await _git(ns_argv, repo)
+        if ns["rc"] in (0, 1):
+            files = _parse_numstat_z(ns["stdout"])
     policy.log("git", f"diff{' --staged' if staged else ''} in {repo}", policy.SAFE)
     return {"ok": True, "action": "diff", "root": str(repo), "cwd": str(base),
             "staged": bool(staged), "ref": ref, "path": path or "",
-            "text": text, "truncated": truncated, "empty": not bool(full.strip())}
+            "text": text, "truncated": truncated, "empty": not bool(full.strip()),
+            "files": files, "file_count": len(files),
+            "total_adds": sum(f["adds"] or 0 for f in files),
+            "total_dels": sum(f["dels"] or 0 for f in files)}
 
 
 async def log(cwd: str | Path, limit: int = 20, path: str = "",

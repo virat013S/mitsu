@@ -676,6 +676,19 @@ body.paper .msgeditrow .save{color:#fff}
 .wtrow .wpath{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);font-size:11px}
 .wtrow .wmeta{color:var(--muted);font-size:10px;white-space:nowrap}
 .wtrow button{flex:none;padding:3px 8px;font-size:11px}
+.difffiles{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.difffiles button{padding:3px 8px;font-size:11px;font-family:var(--mono)}
+.difffiles button.on{border-color:var(--accent);color:var(--fg)}
+.difffiles .da{color:#3fb68b}
+.difffiles .dd2{color:#e5534b}
+.diffbody{font-family:var(--mono);font-size:11px;line-height:1.55;overflow-x:auto;border:1px solid var(--line);border-radius:8px;padding:6px 0;background:var(--panel);margin-bottom:6px}
+.dl-head{font-weight:600;color:var(--fg);padding:6px 8px 2px;white-space:nowrap}
+.dl-row{display:flex;white-space:pre}
+.dl-no{flex:none;width:82px;text-align:right;padding-right:10px;color:var(--muted);user-select:none}
+.dl-txt{white-space:pre}
+.dl-add{background:rgba(63,182,139,.13)}
+.dl-del{background:rgba(229,83,75,.13)}
+.dl-hunk{color:var(--muted)}
 
 /* ---- toast ---- */
 .toast{

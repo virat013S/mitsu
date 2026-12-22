@@ -3161,8 +3161,119 @@ function formatGitStatus(d) {
 }
 function showGitOut(text) {
   const out = $('git-out');
+  const dv = $('git-diffview');
+  if (dv) dv.classList.add('hidden');
   out.classList.remove('hidden');
   out.textContent = text || '';
+}
+/* ---- structured diff review ---- */
+let gitDiffFilter = '';
+function parseDiffText(text, files) {
+  const segs = [];
+  let cur = null;
+  (text || '').split('\n').forEach(ln => {
+    if (ln.startsWith('diff --git ')) {
+      cur = { header: ln, lines: [] };
+      segs.push(cur);
+    } else if (cur) {
+      cur.lines.push(ln);
+    }
+  });
+  const byPath = {};
+  (files || []).forEach(f => { byPath[f.path] = f; });
+  segs.forEach((s, idx) => {
+    const m = s.header.match(/^diff --git a\/(.*) b\/(.*)$/);
+    const guess = m ? m[2] : '';
+    const meta = byPath[guess] || (files || [])[idx] || null;
+    s.path = meta ? meta.path : guess;
+    s.meta = meta;
+  });
+  return segs;
+}
+function renderGitDiff(d) {
+  gitDiffFilter = '';
+  const view = $('git-diffview');
+  $('git-out').classList.add('hidden');
+  view.classList.remove('hidden');
+  const segs = parseDiffText(d.text || '', d.files || []);
+  renderGitDiffChips(d, segs);
+  renderGitDiffBody(d, segs);
+}
+function renderGitDiffChips(d, segs) {
+  const box = $('git-difffiles');
+  box.innerHTML = '';
+  const mk = (build, active, onclick) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    if (active) b.className = 'on';
+    build(b);
+    b.onclick = onclick;
+    box.appendChild(b);
+  };
+  mk(b => { b.textContent = `All files (${segs.length})`; }, !gitDiffFilter,
+    () => { gitDiffFilter = ''; renderGitDiffChips(d, segs); renderGitDiffBody(d, segs); });
+  segs.forEach(s => {
+    mk(b => {
+      b.appendChild(document.createTextNode(s.path + ' '));
+      const m = s.meta;
+      if (m && !m.binary) {
+        const a = document.createElement('span');
+        a.className = 'da'; a.textContent = '+' + (m.adds || 0);
+        const del = document.createElement('span');
+        del.className = 'dd2'; del.textContent = ' −' + (m.dels || 0);
+        b.append(a, ' ', del);
+      } else if (m && m.binary) {
+        b.appendChild(document.createTextNode('binary'));
+      }
+    }, gitDiffFilter === s.path,
+      () => { gitDiffFilter = s.path; renderGitDiffChips(d, segs); renderGitDiffBody(d, segs); });
+  });
+}
+function renderGitDiffBody(d, segs) {
+  const body = $('git-diffbody');
+  body.innerHTML = '';
+  const row = (o, n, txt, cls) => {
+    const r = document.createElement('div');
+    r.className = 'dl-row' + (cls ? ' ' + cls : '');
+    const no = document.createElement('span');
+    no.className = 'dl-no';
+    no.textContent = (o ? o + ' ' : '    ') + (n || '');
+    const t = document.createElement('span');
+    t.className = 'dl-txt';
+    t.textContent = txt;
+    r.append(no, t);
+    body.appendChild(r);
+  };
+  if (d.truncated) row('', '', '… diff truncated — narrow it with Staged or a path filter …', 'dl-hunk');
+  if (d.empty || !segs.length) { row('', '', '(no diff)', 'dl-hunk'); return; }
+  const show = gitDiffFilter ? segs.filter(s => s.path === gitDiffFilter) : segs;
+  show.forEach(s => {
+    const head = document.createElement('div');
+    head.className = 'dl-head';
+    const m = s.meta;
+    head.textContent = s.path
+      + (m && m.old_path ? `  (renamed from ${m.old_path})` : '')
+      + (m ? (m.binary ? '  · binary' : `  +${m.adds || 0} −${m.dels || 0}`) : '');
+    body.appendChild(head);
+    let oldNo = 0, newNo = 0, inHunk = false;
+    s.lines.forEach(ln => {
+      if (ln.startsWith('@@')) {
+        const mm = ln.match(/@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+        if (mm) { oldNo = +mm[1]; newNo = +mm[2]; inHunk = true; }
+        row('', '', ln, 'dl-hunk');
+        return;
+      }
+      if (!inHunk) {
+        if (ln.startsWith('Binary files')) row('', '', ln, 'dl-hunk');
+        return;
+      }
+      const sign = ln[0];
+      if (sign === '+') row('', newNo++, ln, 'dl-add');
+      else if (sign === '-') row(oldNo++, '', ln, 'dl-del');
+      else if (sign === '\\') row('', '', ln, 'dl-hunk');
+      else row(oldNo++, newNo++, ln, '');
+    });
+  });
 }
 async function refreshGit(quiet) {
   const box = $('git-status');
@@ -3186,7 +3297,8 @@ async function gitRead(path, params, button, format) {
     const r = await fetch('/api/git/' + path + '?' + q.toString());
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(ciErrText(d, r.status));
-    showGitOut(format(d));
+    const txt = format(d);
+    if (txt !== null && txt !== undefined) showGitOut(txt);
   } catch (e) {
     showGitOut(path + ' failed: ' + (e.message || e));
   } finally {
@@ -3328,7 +3440,7 @@ $('git-refresh').onclick = async e => {
   btn.disabled = false;
 };
 $('git-diff-btn').onclick = e => gitRead('diff', { staged: $('git-staged').checked ? 'true' : 'false' },
-  e.currentTarget, d => d.empty ? '(no diff)' : (d.text || '(no diff)'));
+  e.currentTarget, d => { renderGitDiff(d); return null; });
 $('git-log-btn').onclick = e => gitRead('log', { limit: '15' }, e.currentTarget,
   d => (d.commits || []).length
     ? d.commits.map(c => c.short + ' ' + c.date.slice(0, 10) + ' ' + c.author + ': ' + c.subject + (c.refs ? ' (' + c.refs + ')' : '')).join('\n')
