@@ -142,16 +142,221 @@ def smoke() -> None:
         smoke_server(exe, env)
 
 
-def pack() -> Path:
+def _version() -> str:
+    try:
+        import tomllib
+        data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        return str(data["project"]["version"])
+    except Exception:
+        return "0.0.0"
+
+
+def _icon_png(dest: Path) -> bool:
+    """Rasterize the app icon to PNG (from the .ico's largest frame)."""
+    try:
+        from PIL import Image
+        ico = ROOT / "mitsu" / "assets" / "mitsu.ico"
+        with Image.open(ico) as im:
+            im.size = max(im.ico.sizes(), key=lambda s: s[0] * s[1]) \
+                if hasattr(im, "ico") and im.ico.sizes() else im.size
+            im.convert("RGBA").save(dest, "PNG")
+        return dest.exists()
+    except Exception as exc:
+        print(f"icon rasterize skipped ({exc})", flush=True)
+        return False
+
+
+def _appimagetool() -> list[str] | None:
+    """Locate (or download+extract) appimagetool as a command prefix."""
+    import shutil
+    import urllib.request
+    tool_cache = ROOT / "build" / "appimagetool"
+    extracted = tool_cache / "squashfs-root" / "AppRun"
+    if extracted.exists():
+        return [str(extracted)]
+    found = os.environ.get("APPIMAGETOOL") or shutil.which("appimagetool")
+    candidates = [Path(found)] if found else []
+    arch = "aarch64" if machine() == "arm64" else "x86_64"
+    cached = tool_cache / f"appimagetool-{arch}.AppImage"
+    candidates.append(cached)
+    tool = next((c for c in candidates if c.is_file()), None)
+    if tool is None:
+        url = ("https://github.com/AppImage/appimagetool/releases/download/"
+               f"continuous/appimagetool-{arch}.AppImage")
+        try:
+            tool_cache.mkdir(parents=True, exist_ok=True)
+            print(f"downloading appimagetool from {url}", flush=True)
+            urllib.request.urlretrieve(url, cached)  # noqa: S310 - fixed URL
+            cached.chmod(0o755)
+            tool = cached
+        except Exception as exc:
+            print(f"appimagetool download failed ({exc}); skipping AppImage",
+                  flush=True)
+            return None
+    try:
+        subprocess.run([str(tool), "--appimage-extract"], cwd=str(tool_cache),
+                       check=True, capture_output=True, timeout=300)
+    except Exception as exc:
+        print(f"appimagetool extract failed ({exc}); skipping AppImage",
+              flush=True)
+        return None
+    return [str(extracted)] if extracted.exists() else [str(tool)]
+
+
+def pack_appimage(name: str) -> Path | None:
+    tool = _appimagetool()
+    if tool is None:
+        return None
+    import shutil
+    appdir = DIST / "AppDir"
+    if appdir.exists():
+        shutil.rmtree(appdir)
+    (appdir / "usr" / "share" / "icons" / "hicolor" / "256x256" / "apps").mkdir(
+        parents=True, exist_ok=True)
+    shutil.copytree(DIST / "mitsu", appdir / "mitsu")
+    apprun = appdir / "AppRun"
+    apprun.write_text('#!/bin/sh\nexec "$APPDIR/mitsu/mitsu" "$@"\n')
+    apprun.chmod(0o755)
+    shutil.copyfile(ROOT / "packaging" / "mitsu.desktop",
+                    appdir / "mitsu.desktop")
+    icon = appdir / "mitsu.png"
+    if not _icon_png(icon):
+        shutil.copyfile(ROOT / "mitsu" / "assets" / "mitsu.svg",
+                        appdir / "mitsu.svg")
+        icon = appdir / "mitsu.svg"
+    shutil.copyfile(icon, appdir / "usr" / "share" / "icons" / "hicolor"
+                    / "256x256" / "apps" / icon.name)
+    out = DIST / f"{name}.AppImage"
+    if out.exists():
+        out.unlink()
+    env = dict(os.environ)
+    env["ARCH"] = "aarch64" if machine() == "arm64" else "x86_64"
+    run([*tool, str(appdir), str(out)], env=env)
+    return out
+
+
+def _ar_member(name: str, data: bytes) -> bytes:
+    header = f"{name:<16}{0:<12}{0:<6}{0:<6}{0o100644:<8}{len(data):<10}`\n"
+    out = header.encode() + data
+    if len(data) % 2:
+        out += b"\n"
+    return out
+
+
+def _tar_gz_bytes(stage: Path, arc_prefix: str = "./") -> bytes:
+    import io
+    buf = io.BytesIO()
+
+    def _norm(ti: tarfile.TarInfo) -> tarfile.TarInfo:
+        ti.mtime = 0
+        ti.uid = ti.gid = 0
+        ti.uname = ti.gname = "root"
+        return ti
+
+    with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=6,
+                      format=tarfile.GNU_FORMAT) as t:
+        t.add(stage, arcname=".", filter=_norm)
+    return buf.getvalue()
+
+
+def pack_deb() -> Path:
+    """Pure-Python .deb (ar + control.tar.gz + data.tar.gz) — no dpkg needed."""
+    import shutil
+    arch = {"x64": "amd64", "arm64": "arm64"}.get(machine(), machine())
+    version = _version()
+    out = DIST / f"mitsu_{version}_{arch}.deb"
+    stage = DIST / "deb-stage"
+    if stage.exists():
+        shutil.rmtree(stage)
+    app_root = stage / "usr" / "lib" / "mitsu" / "app"
+    shutil.copytree(DIST / "mitsu", app_root)
+    wrapper = stage / "usr" / "bin" / "mitsu"
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
+    wrapper.write_text('#!/bin/sh\nexec /usr/lib/mitsu/app/mitsu "$@"\n')
+    wrapper.chmod(0o755)
+    apps = stage / "usr" / "share" / "applications"
+    apps.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / "packaging" / "mitsu.desktop", apps / "mitsu.desktop")
+    icons = stage / "usr" / "share" / "icons" / "hicolor" / "256x256" / "apps"
+    icons.mkdir(parents=True, exist_ok=True)
+    if not _icon_png(icons / "mitsu.png"):
+        shutil.copyfile(ROOT / "mitsu" / "assets" / "mitsu.svg", icons / "mitsu.svg")
+    doc = stage / "usr" / "share" / "doc" / "mitsu"
+    doc.mkdir(parents=True, exist_ok=True)
+    lic = ROOT / "LICENSE"
+    if lic.exists():
+        shutil.copyfile(lic, doc / "copyright")
+    installed_kb = sum(p.stat().st_size for p in stage.rglob("*") if p.is_file()) // 1024
+    control = (
+        "Package: mitsu\n"
+        f"Version: {version}\n"
+        f"Architecture: {arch}\n"
+        "Maintainer: Mitsu contributors\n"
+        f"Installed-Size: {installed_kb}\n"
+        "Section: utils\n"
+        "Priority: optional\n"
+        "Description: Mitsu, your local AI companion\n"
+        " A local-first desktop AI assistant with voice, sessions, git\n"
+        " workflows, code intelligence and approval-gated tools.\n"
+    )
+    ctl_dir = DIST / "deb-control"
+    if ctl_dir.exists():
+        shutil.rmtree(ctl_dir)
+    ctl_dir.mkdir(parents=True)
+    (ctl_dir / "control").write_text(control)
+    data_tgz = _tar_gz_bytes(stage)
+    control_tgz = _tar_gz_bytes(ctl_dir)
+    with open(out, "wb") as fh:
+        fh.write(b"!<arch>\n")
+        fh.write(_ar_member("debian-binary", b"2.0\n"))
+        fh.write(_ar_member("control.tar.gz", control_tgz))
+        fh.write(_ar_member("data.tar.gz", data_tgz))
+    shutil.rmtree(stage, ignore_errors=True)
+    shutil.rmtree(ctl_dir, ignore_errors=True)
+    return out
+
+
+def _iscc() -> str | None:
+    import shutil
+    found = shutil.which("iscc") or shutil.which("ISCC.exe")
+    if found:
+        return found
+    for root in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
+        if not root:
+            continue
+        for ver in ("Inno Setup 6", "Inno Setup 5"):
+            cand = Path(root) / ver / "ISCC.exe"
+            if cand.exists():
+                return str(cand)
+    return None
+
+
+def pack_windows_installer(name: str) -> Path | None:
+    iscc = _iscc()
+    if iscc is None:
+        print("Inno Setup (ISCC) not found; skipping installer .exe "
+              "(zip still built)", flush=True)
+        return None
+    out_name = f"{name}-setup"
+    run([iscc, f"/DAppVersion={_version()}",
+         f"/DSourceDir={DIST / 'mitsu'}", f"/DOutputDir={DIST}",
+         f"/DOutputName={out_name}", str(ROOT / "packaging" / "mitsu.iss")])
+    out = DIST / f"{out_name}.exe"
+    return out if out.exists() else None
+
+
+def pack() -> list[Path]:
     name = archive_name()
     DIST.mkdir(parents=True, exist_ok=True)
+    outs: list[Path] = []
     if sys.platform == "darwin":
         src = DIST / "Mitsu.app"
         out = DIST / f"{name}.zip"
         if out.exists():
             out.unlink()
         run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(src), str(out)])
-        return out
+        outs.append(out)
+        return outs
     if sys.platform == "win32":
         src = DIST / "mitsu"
         out = DIST / f"{name}.zip"
@@ -160,14 +365,23 @@ def pack() -> Path:
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             for p in sorted(src.rglob("*")):
                 z.write(p, Path("mitsu") / p.relative_to(src))
-        return out
+        outs.append(out)
+        inst = pack_windows_installer(name)
+        if inst is not None:
+            outs.append(inst)
+        return outs
     src = DIST / "mitsu"
     out = DIST / f"{name}.tar.gz"
     if out.exists():
         out.unlink()
     with tarfile.open(out, "w:gz", compresslevel=6) as t:
         t.add(src, arcname="mitsu")
-    return out
+    outs.append(out)
+    appimage = pack_appimage(name)
+    if appimage is not None:
+        outs.append(appimage)
+    outs.append(pack_deb())
+    return outs
 
 
 def main() -> None:
@@ -179,9 +393,9 @@ def main() -> None:
         str(ROOT / "packaging" / "mitsu.spec"),
     ])
     smoke()
-    out = pack()
-    size = out.stat().st_size / (1024 * 1024)
-    print(f"\nbuilt {out} ({size:.1f} MiB)", flush=True)
+    for out in pack():
+        size = out.stat().st_size / (1024 * 1024)
+        print(f"built {out} ({size:.1f} MiB)", flush=True)
 
 
 if __name__ == "__main__":

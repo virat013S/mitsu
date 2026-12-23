@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#0b0c0e</color>
+    <!-- Desktop palette (ui/styles.css) -->
+    <color name="mitsu_bg">#0b0c0e</color>
+    <color name="mitsu_panel">#101216</color>
+    <color name="mitsu_panel2">#15181d</color>
+    <color name="mitsu_fg">#e7e7ea</color>
+    <color name="mitsu_muted">#9a9aa3</color>
+    <color name="mitsu_line">#262a31</color>
+    <color name="mitsu_line2">#343a43</color>
+    <color name="mitsu_accent">#4c9aff</color>
+    <color name="mitsu_accent2">#7db9ff</color>
+    <color name="mitsu_accent_deep">#2563eb</color>
+    <color name="mitsu_green">#7fc08d</color>
+    <color name="mitsu_red">#e07a7a</color>
+</resources>

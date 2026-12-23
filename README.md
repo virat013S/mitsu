@@ -752,8 +752,9 @@ instead of failing every turn.
 
 - Python 3.11 or newer
 - A microphone and speakers for voice (typing works without them)
-- Linux is the main development target. Tagged releases also ship Windows x64
-  and macOS arm64 builds. macOS x64 is supported from source only.
+- Linux is the main development target. Tagged releases also ship Windows x64,
+  Linux arm64, macOS arm64 builds and an Android APK. macOS x64 is supported
+  from source only.
 - Ollama is optional. Without it, Mitsu falls back to keyless Pollinations.
 
 ## Operating systems
@@ -774,7 +775,21 @@ CI build. "Works" means Mitsu does it itself; no manual step beyond installing.
 | Login autostart | .desktop | .desktop | HKCU Run | LaunchAgent | LaunchAgent |
 | Whisper listening | yes | yes | yes | yes | yes |
 | Piper speech | yes | **no** | yes | **needs Rosetta** | yes |
-| Packaged build | yes | no | yes | yes | no |
+| Packaged build | yes | yes | yes | yes | no |
+
+**Android** ships as a sideload APK from GitHub releases (Play Store later).
+It is a standalone on-phone app, not a remote control: chat runs on an
+on-device model you download in-app (LiteRT-LM bundles, fully offline), or
+switch to cloud providers (Pollinations keyless, OpenRouter, or any
+OpenAI-compatible endpoint with your key, stored encrypted on the phone).
+Speech in/out uses the system recognizer and voices; "Hey Mitsu" wake-word
+listening runs on-device (Vosk) as a foreground service. Phone actions —
+calls, messages, opening apps/games, torch, alarms, volume/brightness,
+calculator, reading notifications and the screen, tapping/typing in other
+apps — are handled locally before the model sees the text, the same split
+as the desktop agent. Minimum Android 8; accessibility and notification
+access are opt-in in Android Settings. Connecting the phone to a desktop
+Mitsu (device link) comes later.
 
 Every tagged release launches the packaged app with `--help`, runs `doctor`,
 and starts its server to check `/api/health` and the UI on Linux x64, Windows
@@ -782,7 +797,7 @@ x64, and macOS arm64. That proves the server and web UI start on those
 systems. The native window, tray, desktop integrations, microphone, camera,
 and browser takeover are implemented per platform and covered by unit tests,
 but the headless CI smoke does not open a window or use a device. Check those
-once on the target machine.
+once on the target machine. The Android APK is smoke-launched in CI.
 
 The two gaps are Piper's own release matrix, not Mitsu: upstream ships
 `piper_linux_x86_64` and `piper_macos_x64` only. On Linux arm64 (Raspberry Pi,
@@ -836,10 +851,17 @@ to the application menu with its own icon. After an upgrade, run
 
 Tagged releases include portable builds made by GitHub Actions:
 
-- Linux x64: unpack the `.tar.gz`, then run `mitsu/mitsu`.
-- Windows x64: unpack the `.zip`, then run `mitsu/mitsu.exe`. If SmartScreen
-  warns, choose **More info -> Run anyway**. Windows 10/11 include WebView2;
-  older images need the Evergreen runtime.
+- Linux x64/arm64: the `.AppImage` runs anywhere (`./mitsu-linux-*.AppImage`);
+  the `.deb` installs on Debian/Ubuntu (`sudo apt install ./mitsu_*.deb`,
+  adds a menu entry and `/usr/bin/mitsu`). The `.tar.gz` remains for manual
+  installs.
+- Windows x64: `mitsu-windows-x64-setup.exe` is the installer (per-user,
+  shortcuts, uninstaller). The plain `.zip` also works without installing.
+  If SmartScreen warns, choose **More info -> Run anyway**. Windows 10/11
+  include WebView2; older images need the Evergreen runtime.
+- Android: `app-release.apk` (debug-signed sideload build) — enable
+  "install unknown apps" for your browser/file manager, then open the APK.
+  Play Store later.
 - macOS arm64: unzip `Mitsu.app`, then open it. The first launch needs
   right-click -> Open (or System Settings -> Privacy & Security -> Open
   Anyway) because the build is unsigned and not notarized. Grant

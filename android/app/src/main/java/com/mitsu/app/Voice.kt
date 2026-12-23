@@ -1,0 +1,102 @@
+package com.mitsu.app
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import java.util.Locale
+
+/** System speech-to-text (on-device where available) and text-to-speech. */
+class Voice(private val ctx: Context) {
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    var speechRate: Float = 1.0f
+
+    fun initTts() {
+        if (tts != null) return
+        tts = TextToSpeech(ctx) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val r = tts?.setLanguage(Locale.getDefault())
+                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts?.language = Locale.US
+                }
+                tts?.setSpeechRate(speechRate)
+                ttsReady = true
+            }
+        }
+    }
+
+    fun speak(text: String) {
+        initTts()
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        tts?.setSpeechRate(speechRate)
+        tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "mitsu-reply")
+    }
+
+    fun stopSpeaking() {
+        tts?.stop()
+    }
+
+    fun shutdown() {
+        try { tts?.stop(); tts?.shutdown() } catch (_: Exception) {}
+        tts = null
+        ttsReady = false
+    }
+
+    /**
+     * One-shot dictation via the system recognizer. [onText] gets the
+     * transcript; [onError] a human message. Returns false when speech
+     * recognition is unavailable on this device.
+     */
+    fun listen(onText: (String) -> Unit, onError: (String) -> Unit): Boolean {
+        if (!SpeechRecognizer.isRecognitionAvailable(ctx)) {
+            onError("Speech recognition isn't available on this device.")
+            return false
+        }
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(ctx)
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            // Prefer the on-device recognizer where the system offers one.
+            putExtra("android.speech.extra.PREFER_OFFLINE", true)
+        }
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                val msg = when (error) {
+                    SpeechRecognizer.ERROR_AUDIO -> "I couldn't hear that — try again."
+                    SpeechRecognizer.ERROR_NO_MATCH -> "I didn't catch anything."
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "You went quiet — tap the mic when ready."
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                    SpeechRecognizer.ERROR_NETWORK -> "Speech service is unreachable right now."
+                    else -> "Listening failed (code $error)."
+                }
+                onError(msg)
+                recognizer.destroy()
+            }
+            override fun onResults(results: Bundle?) {
+                val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val text = list?.firstOrNull()?.trim().orEmpty()
+                recognizer.destroy()
+                if (text.isEmpty()) onError("I didn't catch anything.")
+                else onText(text)
+            }
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        recognizer.startListening(intent)
+        return true
+    }
+}

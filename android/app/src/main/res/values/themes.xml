@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Mitsu" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">#4c9aff</item>
+        <item name="colorPrimaryVariant">#2563eb</item>
+        <item name="colorOnPrimary">#ffffff</item>
+        <item name="colorSecondary">#7db9ff</item>
+        <item name="android:windowBackground">@android:color/background_dark</item>
+    </style>
+</resources>
