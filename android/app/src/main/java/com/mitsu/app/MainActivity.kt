@@ -476,24 +476,26 @@ class MainActivity : AppCompatActivity() {
 
     // -------------------------------------------------------------------- tabs
 
-    // Pane indexes shared by phone bottom-nav and tablet rail.
-    private val paneHome get() = findViewById<View>(R.id.homePane)
-    private val paneChat get() = findViewById<View>(R.id.chatPane)
-    private val paneSettings get() = findViewById<View>(R.id.settingsPane)
-    private val paneModels get() = findViewById<View>(R.id.modelsPane)
-    private val paneActivity get() = findViewById<View>(R.id.activityPane)
+    // FrameLayout child order in both phone and tablet layouts:
+    // home(0), chat(1), models(2), activity(3), settings(4).
+    // Visibility is toggled on the FrameLayout's actual children — ground
+    // truth, immune to include/id resolution quirks on any Android version.
     private var railButtons: MutableList<Button> = mutableListOf()
     private var syncingNav = false
 
-    private fun panes(): List<View> =
-        listOf(paneHome, paneChat, paneSettings, paneModels, paneActivity)
+    private fun paneFrame(): android.widget.FrameLayout =
+        findViewById(R.id.paneFrame)
 
     private fun showPane(index: Int) {
-        panes().forEachIndexed { i, pane ->
-            pane.visibility = if (i == index) View.VISIBLE else View.GONE
+        val frame = paneFrame()
+        var shown: View? = null
+        for (i in 0 until frame.childCount) {
+            val child = frame.getChildAt(i)
+            val visible = i == index
+            child.visibility = if (visible) View.VISIBLE else View.GONE
+            if (visible) shown = child
         }
-        val shown = panes()[index]
-        if (animationsEnabled()) {
+        if (shown != null && animationsEnabled()) {
             try {
                 shown.startAnimation(
                     AnimationUtils.loadAnimation(this, R.anim.fade_slide_up)
@@ -512,9 +514,9 @@ class MainActivity : AppCompatActivity() {
             val itemId = when (index) {
                 0 -> R.id.nav_home
                 1 -> R.id.nav_chat
-                2 -> R.id.nav_voice
-                3 -> R.id.nav_models
-                else -> R.id.nav_activity
+                2 -> R.id.nav_models
+                3 -> R.id.nav_activity
+                else -> R.id.nav_voice
             }
             findViewById<BottomNavigationView?>(R.id.bottomNav)?.selectedItemId = itemId
             restyleRail(index)
@@ -526,8 +528,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun restyleRail(selected: Int) {
         val palette = Accent.current(this)
+        val paneOfButton = listOf(0, 1, 4, 2, 3) // rail order -> pane index
         railButtons.forEachIndexed { i, btn ->
-            val active = i == selected
+            val active = paneOfButton.getOrElse(i) { -1 } == selected
             btn.setTextColor(
                 if (active) palette.accent2 else Color.parseColor("#9a9aa3")
             )
@@ -544,12 +547,12 @@ class MainActivity : AppCompatActivity() {
             val index = when (item.itemId) {
                 R.id.nav_home -> 0
                 R.id.nav_chat -> 1
-                R.id.nav_voice -> 2
-                R.id.nav_models -> 3
-                else -> 4
+                R.id.nav_voice -> 4
+                R.id.nav_models -> 2
+                else -> 3
             }
             showPane(index)
-            if (index == 2) scrollSettingsToVoice()
+            if (index == 4) scrollSettingsToVoice()
             true
         }
         val rail = findViewById<LinearLayout?>(R.id.navRail)
@@ -557,9 +560,9 @@ class MainActivity : AppCompatActivity() {
             val items = listOf(
                 "⌂  Home" to 0,
                 "💬  Chat" to 1,
-                "〰  Voice" to 2,
-                "⬡  Models" to 3,
-                "☰  Activity" to 4
+                "〰  Voice" to 4,
+                "⬡  Models" to 2,
+                "☰  Activity" to 3
             )
             for ((label, index) in items) {
                 val b = Button(this).apply {
@@ -570,7 +573,7 @@ class MainActivity : AppCompatActivity() {
                     setBackgroundColor(Color.TRANSPARENT)
                     setOnClickListener {
                         showPane(index)
-                        if (index == 2) scrollSettingsToVoice()
+                        if (index == 4) scrollSettingsToVoice()
                     }
                 }
                 railButtons.add(b)
@@ -716,11 +719,11 @@ class MainActivity : AppCompatActivity() {
             }
             updateCloudStatus(); updateEngineStatus()
         }
-        findViewById<View>(R.id.homeModelsAll)?.setOnClickListener { showPane(3) }
-        findViewById<View>(R.id.homeModelRow)?.setOnClickListener { showPane(3) }
-        findViewById<View>(R.id.homeProviderRow)?.setOnClickListener { showPane(3) }
+        findViewById<View>(R.id.homeModelsAll)?.setOnClickListener { showPane(2) }
+        findViewById<View>(R.id.homeModelRow)?.setOnClickListener { showPane(2) }
+        findViewById<View>(R.id.homeProviderRow)?.setOnClickListener { showPane(2) }
         findViewById<View>(R.id.homeVoiceAll)?.setOnClickListener {
-            showPane(2)
+            showPane(4)
             scrollSettingsToVoice()
         }
         findViewById<View>(R.id.cardFleet)?.setOnClickListener {
@@ -745,8 +748,8 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("Got it", null)
                 .show()
         }
-        findViewById<View>(R.id.cardActivity)?.setOnClickListener { showPane(4) }
-        findViewById<View>(R.id.cardSettings)?.setOnClickListener { showPane(2) }
+        findViewById<View>(R.id.cardActivity)?.setOnClickListener { showPane(3) }
+        findViewById<View>(R.id.cardSettings)?.setOnClickListener { showPane(4) }
         findViewById<View>(R.id.cardDocs)?.setOnClickListener {
             AlertDialog.Builder(this)
                 .setTitle("Talking to phone Mitsu")

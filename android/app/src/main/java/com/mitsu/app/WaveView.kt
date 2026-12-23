@@ -27,6 +27,8 @@ class WaveView @JvmOverloads constructor(
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bars = 18
 
+    private var tick = 0
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if (animator == null) {
@@ -36,7 +38,7 @@ class WaveView @JvmOverloads constructor(
                 repeatMode = ValueAnimator.REVERSE
                 addUpdateListener {
                     phase = (it.animatedValue as Float) * 6.28318f
-                    invalidate()
+                    if (++tick % 3 == 0) invalidate()
                 }
                 start()
             }

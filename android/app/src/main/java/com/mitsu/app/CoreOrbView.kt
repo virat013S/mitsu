@@ -42,6 +42,8 @@ class CoreOrbView @JvmOverloads constructor(
     private var animator: ValueAnimator? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
+    private var tick = 0
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if (animator == null) {
@@ -52,7 +54,9 @@ class CoreOrbView @JvmOverloads constructor(
                 interpolator = LinearInterpolator()
                 addUpdateListener {
                     angle = it.animatedValue as Float
-                    invalidate()
+                    // Throttle redraws (~20fps): the rotation is slow and
+                    // this avoids burning a core on continuous invalidation.
+                    if (++tick % 3 == 0) invalidate()
                 }
                 start()
             }
