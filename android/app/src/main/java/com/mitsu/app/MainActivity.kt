@@ -5,6 +5,7 @@ import android.animation.ObjectAnimator
 import android.Manifest
 import android.app.ActivityManager
 import android.content.BroadcastReceiver
+import android.content.res.ColorStateList
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -19,7 +20,9 @@ import android.view.Gravity
 import android.view.View
 import android.view.animation.AnimationUtils
 import android.view.inputmethod.EditorInfo
-import com.google.android.material.tabs.TabLayout
+import android.widget.CheckBox
+import android.widget.Toast
+import com.google.android.material.bottomnavigation.BottomNavigationView
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -69,12 +72,21 @@ class MainActivity : AppCompatActivity() {
         bindViews()
         loadSessions()
         wireChat()
-        wireTabs()
+        wireNavigation()
         wireModels()
         wireSettings()
+        wireHome()
         buildQuickRow()
+        buildAccentRow()
+        applyAccent(Accent.current(this), rerender = false)
+        voice.onDoneSpeaking = {
+            if (prefs().getBoolean("handsfree", false)) {
+                runOnUiThread { startVoiceInput() }
+            }
+        }
         startOrbPulse()
         renderCurrentSession()
+        logActivity("Mitsu started")
         refreshModelRows()
         updateEngineStatus()
         maybeAutoLoadModel()
@@ -182,6 +194,14 @@ class MainActivity : AppCompatActivity() {
         sess.updated = System.currentTimeMillis()
         addBubble("user", text)
         persistCurrent()
+        logActivity("You: " + text.take(48))
+
+        if (text.equals("stop", ignoreCase = true)) {
+            prefs().edit().putBoolean("handsfree", false).apply()
+            voice.stopSpeaking()
+            finishAssistant("Conversation stopped.")
+            return
+        }
 
         // Deterministic phone commands first (call, torch, apps, ...).
         val handled = try {
@@ -282,6 +302,7 @@ class MainActivity : AppCompatActivity() {
             persistCurrent()
         }
         if (bubble != null) bubble.text = text else addBubble("assistant", text)
+        logActivity("Replied: " + text.replace("\n", " ").take(56))
         if (prefs().getBoolean("speak", true)) voice.speak(text)
         scrollDown()
     }
@@ -301,7 +322,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startOrbPulse() {
         if (!animationsEnabled()) return
-        val orb = findViewById<TextView>(R.id.orbDot) ?: return
+        val orb = findViewById<View>(R.id.orbDot) ?: return
         val sx = ObjectAnimator.ofFloat(orb, "scaleX", 1f, 1.22f)
         val sy = ObjectAnimator.ofFloat(orb, "scaleY", 1f, 1.22f)
         sx.repeatCount = ObjectAnimator.INFINITE
@@ -353,7 +374,16 @@ class MainActivity : AppCompatActivity() {
         lp.width = LinearLayout.LayoutParams.WRAP_CONTENT
         when (role) {
             "user" -> {
-                tv.background = ContextCompat.getDrawable(this, R.drawable.bubble_user)
+                val palette = Accent.current(this)
+                val r = dp(18).toFloat()
+                val grad = android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(palette.accent, palette.deep)
+                ).apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadii = floatArrayOf(r, r, r, r, r, r, dp(6).toFloat(), dp(6).toFloat())
+                }
+                tv.background = grad
                 tv.setTextColor(Color.WHITE)
                 lp.gravity = Gravity.END
             }
@@ -446,36 +476,415 @@ class MainActivity : AppCompatActivity() {
 
     // -------------------------------------------------------------------- tabs
 
-    private fun wireTabs() {
-        val chat = findViewById<View>(R.id.chatPane)
-        val models = findViewById<View>(R.id.modelsPane)
-        val settings = findViewById<View>(R.id.settingsPane)
-        val panes = listOf(chat, models, settings)
-        val tabs = findViewById<TabLayout>(R.id.tabLayout)
-        listOf("Chat", "Models", "Settings").forEach { tabs.addTab(tabs.newTab().setText(it)) }
-        fun show(index: Int) {
-            panes.forEachIndexed { i, pane ->
-                pane.visibility = if (i == index) View.VISIBLE else View.GONE
+    // Pane indexes shared by phone bottom-nav and tablet rail.
+    private val paneHome get() = findViewById<View>(R.id.homePane)
+    private val paneChat get() = findViewById<View>(R.id.chatPane)
+    private val paneSettings get() = findViewById<View>(R.id.settingsPane)
+    private val paneModels get() = findViewById<View>(R.id.modelsPane)
+    private val paneActivity get() = findViewById<View>(R.id.activityPane)
+    private var railButtons: MutableList<Button> = mutableListOf()
+    private var syncingNav = false
+
+    private fun panes(): List<View> =
+        listOf(paneHome, paneChat, paneSettings, paneModels, paneActivity)
+
+    private fun showPane(index: Int) {
+        panes().forEachIndexed { i, pane ->
+            pane.visibility = if (i == index) View.VISIBLE else View.GONE
+        }
+        val shown = panes()[index]
+        if (animationsEnabled()) {
+            try {
+                shown.startAnimation(
+                    AnimationUtils.loadAnimation(this, R.anim.fade_slide_up)
+                )
+            } catch (_: Exception) {
             }
-            val shown = panes[index]
-            if (animationsEnabled()) {
-                try {
-                    shown.startAnimation(
-                        AnimationUtils.loadAnimation(this, R.anim.fade_slide_up)
-                    )
-                } catch (_: Exception) {
+        }
+        if (index == 1) scrollDown()
+        syncNavSelection(index)
+    }
+
+    private fun syncNavSelection(index: Int) {
+        if (syncingNav) return
+        syncingNav = true
+        try {
+            val itemId = when (index) {
+                0 -> R.id.nav_home
+                1 -> R.id.nav_chat
+                2 -> R.id.nav_voice
+                3 -> R.id.nav_models
+                else -> R.id.nav_activity
+            }
+            findViewById<BottomNavigationView?>(R.id.bottomNav)?.selectedItemId = itemId
+            restyleRail(index)
+        } catch (_: Exception) {
+        } finally {
+            syncingNav = false
+        }
+    }
+
+    private fun restyleRail(selected: Int) {
+        val palette = Accent.current(this)
+        railButtons.forEachIndexed { i, btn ->
+            val active = i == selected
+            btn.setTextColor(
+                if (active) palette.accent2 else Color.parseColor("#9a9aa3")
+            )
+            btn.background = if (active) {
+                ContextCompat.getDrawable(this, R.drawable.chip_bg)
+            } else null
+        }
+    }
+
+    private fun wireNavigation() {
+        val nav = findViewById<BottomNavigationView?>(R.id.bottomNav)
+        applyNavTint(Accent.current(this))
+        nav?.setOnItemSelectedListener { item ->
+            val index = when (item.itemId) {
+                R.id.nav_home -> 0
+                R.id.nav_chat -> 1
+                R.id.nav_voice -> 2
+                R.id.nav_models -> 3
+                else -> 4
+            }
+            showPane(index)
+            if (index == 2) scrollSettingsToVoice()
+            true
+        }
+        val rail = findViewById<LinearLayout?>(R.id.navRail)
+        if (rail != null) {
+            val items = listOf(
+                "⌂  Home" to 0,
+                "💬  Chat" to 1,
+                "〰  Voice" to 2,
+                "⬡  Models" to 3,
+                "☰  Activity" to 4
+            )
+            for ((label, index) in items) {
+                val b = Button(this).apply {
+                    text = label
+                    textSize = 15f
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    setPadding(dp(16), dp(12), dp(16), dp(12))
+                    setBackgroundColor(Color.TRANSPARENT)
+                    setOnClickListener {
+                        showPane(index)
+                        if (index == 2) scrollSettingsToVoice()
+                    }
+                }
+                railButtons.add(b)
+                rail.addView(b)
+            }
+        }
+        showPane(0)
+    }
+
+    private fun applyNavTint(palette: Accent.Palette) {
+        try {
+            val nav = findViewById<BottomNavigationView?>(R.id.bottomNav) ?: return
+            val states = arrayOf(
+                intArrayOf(android.R.attr.state_selected),
+                intArrayOf()
+            )
+            val colors = intArrayOf(palette.accent2, Color.parseColor("#9a9aa3"))
+            nav.itemIconTintList = ColorStateList(states, colors)
+            nav.itemTextColor = ColorStateList(states, colors)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun scrollSettingsToVoice() {
+        try {
+            val scroller = findViewById<ScrollView>(R.id.settingsPane)
+            val target = findViewById<Switch>(R.id.switchWake)
+            scroller.post { scroller.smoothScrollTo(0, target.top - dp(12)) }
+        } catch (_: Exception) {
+        }
+    }
+
+    // ------------------------------------------------------------------- home
+
+    private val activityLog = mutableListOf<String>()
+
+    private fun logActivity(text: String) {
+        try {
+            val ts = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+                .format(java.util.Date())
+            activityLog.add(0, "$ts  $text")
+            while (activityLog.size > 60) activityLog.removeAt(activityLog.lastIndex)
+            renderActivity()
+            updateHomeCards()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun renderActivity() {
+        try {
+            findViewById<TextView>(R.id.activityText)?.text =
+                if (activityLog.isEmpty()) "Nothing yet."
+                else activityLog.joinToString("\n")
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateHomeCards() {
+        try {
+            val totalMsgs = sessions.sumOf { it.messages.size }
+            findViewById<TextView>(R.id.memorySub)?.text =
+                "${sessions.size} chat(s) · $totalMsgs messages on this phone"
+            findViewById<TextView>(R.id.activitySub)?.text =
+                activityLog.firstOrNull()?.substringAfter("  ")?.take(30)
+                    ?: "Nothing yet"
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun wireHome() {
+        try {
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            val name = prefs().getString("user_name", "")?.trim().orEmpty()
+            val greet = when (hour) {
+                in 5..11 -> "Good morning"
+                in 12..17 -> "Good afternoon"
+                else -> "Good evening"
+            }
+            findViewById<TextView>(R.id.greetingText)?.text =
+                if (name.isNotEmpty()) "$greet, $name!" else "$greet!"
+        } catch (_: Exception) {
+        }
+        val gotoChat: () -> Unit = {
+            showPane(1)
+            inputText.requestFocus()
+        }
+        findViewById<View>(R.id.homeMessageBar)?.setOnClickListener { gotoChat() }
+        findViewById<Button>(R.id.btnSendHome)?.setOnClickListener { gotoChat() }
+        findViewById<TextView>(R.id.btnHomeMic)?.setOnClickListener {
+            showPane(1)
+            startVoiceInput()
+        }
+        val convoBtn = findViewById<TextView>(R.id.btnHomeConvo)
+        fun refreshConvoChip() {
+            val on = prefs().getBoolean("handsfree", false)
+            convoBtn?.setTextColor(
+                if (on) Accent.current(this).accent2 else Color.parseColor("#e7e7ea")
+            )
+            convoBtn?.text = if (on) "💬 Conversation on" else "💬 Conversation"
+        }
+        convoBtn?.setOnClickListener {
+            val next = !prefs().getBoolean("handsfree", false)
+            prefs().edit().putBoolean("handsfree", next).apply()
+            refreshConvoChip()
+            if (next) {
+                addSystem("Hands-free conversation on — reply out loud, then keep talking. Say “stop” to end.")
+                showPane(1)
+                startVoiceInput()
+            } else {
+                voice.stopSpeaking()
+                addSystem("Hands-free conversation off.")
+            }
+        }
+        refreshConvoChip()
+        findViewById<TextView>(R.id.btnHomeWake)?.setOnClickListener {
+            val sw = findViewById<Switch>(R.id.switchWake)
+            sw.isChecked = !sw.isChecked
+        }
+        // Voice card mirrors settings switches.
+        val homeSpeak = findViewById<CheckBox>(R.id.homeSpeak)
+        val homeWake = findViewById<CheckBox>(R.id.homeWakeCheck)
+        homeSpeak?.isChecked = prefs().getBoolean("speak", true)
+        homeSpeak?.setOnCheckedChangeListener { _, checked ->
+            prefs().edit().putBoolean("speak", checked).apply()
+            findViewById<Switch>(R.id.switchSpeak)?.let { if (it.isChecked != checked) it.isChecked = checked }
+            if (!checked) voice.stopSpeaking()
+        }
+        homeWake?.isChecked = WakeWordService.isRunning(this)
+        homeWake?.setOnCheckedChangeListener { _, checked ->
+            findViewById<Switch>(R.id.switchWake)?.let { if (it.isChecked != checked) it.isChecked = checked }
+        }
+        findViewById<Button>(R.id.btnTestMic)?.setOnClickListener {
+            showPane(1)
+            startVoiceInput()
+        }
+        // Models card mirrors.
+        val homeCloud = findViewById<Switch>(R.id.homeCloudSwitch)
+        homeCloud?.isChecked = cloudMode()
+        homeCloud?.setOnCheckedChangeListener { _, checked ->
+            prefs().edit().putBoolean("cloud_mode", checked).apply()
+            findViewById<Switch>(R.id.switchCloud)?.let {
+                if (it.isChecked != checked) it.isChecked = checked
+            }
+            updateCloudStatus(); updateEngineStatus()
+        }
+        findViewById<View>(R.id.homeModelsAll)?.setOnClickListener { showPane(3) }
+        findViewById<View>(R.id.homeModelRow)?.setOnClickListener { showPane(3) }
+        findViewById<View>(R.id.homeProviderRow)?.setOnClickListener { showPane(3) }
+        findViewById<View>(R.id.homeVoiceAll)?.setOnClickListener {
+            showPane(2)
+            scrollSettingsToVoice()
+        }
+        findViewById<View>(R.id.cardFleet)?.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Agent Fleet")
+                .setMessage(
+                    "The fleet (parallel coding agents) runs on your desktop Mitsu " +
+                        "and will appear here with device link — a later release. " +
+                        "On this phone, Mitsu answers with the on-device or cloud model above."
+                )
+                .setPositiveButton("Got it", null)
+                .show()
+        }
+        findViewById<View>(R.id.cardMemory)?.setOnClickListener {
+            val total = sessions.sumOf { it.messages.size }
+            AlertDialog.Builder(this)
+                .setTitle("Memory on this phone")
+                .setMessage(
+                    "${sessions.size} chat(s), $total messages stored locally in the app. " +
+                        "Desktop memory sync arrives with device link."
+                )
+                .setPositiveButton("Got it", null)
+                .show()
+        }
+        findViewById<View>(R.id.cardActivity)?.setOnClickListener { showPane(4) }
+        findViewById<View>(R.id.cardSettings)?.setOnClickListener { showPane(2) }
+        findViewById<View>(R.id.cardDocs)?.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Talking to phone Mitsu")
+                .setMessage(
+                    "Try:\n• call Mom · message Ravi running late\n" +
+                        "• open WhatsApp · take a photo\n" +
+                        "• torch on/off · alarm at 7:30 Wake me\n" +
+                        "• battery? · volume up · brightness 50\n" +
+                        "• calculate 15% of 240\n" +
+                        "• read my notifications · what's on my screen\n" +
+                        "• tap Send · type hello there (accessibility on)\n\n" +
+                        "Voice: tap 🎤 or say “Hey Mitsu” after enabling wake word in Settings."
+                )
+                .setPositiveButton("Got it", null)
+                .show()
+        }
+        findViewById<View>(R.id.cardAbout)?.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Mitsu for Android")
+                .setMessage(
+                    "On-device chat, voice and phone control.\n" +
+                        "Models run fully offline (LiteRT-LM) or via cloud providers you configure. " +
+                        "Desktop Mitsu v1.0.72 — phone link coming later."
+                )
+                .setPositiveButton("Got it", null)
+                .show()
+        }
+        findViewById<Button>(R.id.btnClearActivity)?.setOnClickListener {
+            activityLog.clear()
+            renderActivity()
+            updateHomeCards()
+        }
+        // System voice name for the voice card (fills in once TTS reports).
+        voice.initTts()
+        Thread {
+            Thread.sleep(1200)
+            val names = voice.voiceNames()
+            val picked = names.firstOrNull { it.contains("en", true) } ?: names.firstOrNull()
+            if (picked != null) {
+                runOnUiThread {
+                    findViewById<TextView>(R.id.voiceName)?.text = picked
                 }
             }
-            if (index == 0) scrollDown()
-        }
-        tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
-            override fun onTabSelected(tab: TabLayout.Tab?) {
-                show(tab?.position ?: 0)
+        }.start()
+        syncHomeModelCard()
+        updateHomeCards()
+        renderActivity()
+    }
+
+    private fun syncHomeModelCard() {
+        try {
+            val providerName = findViewById<TextView>(R.id.homeProviderName)
+            val providerSub = findViewById<TextView>(R.id.homeProviderSub)
+            val modelName = findViewById<TextView>(R.id.homeModelName)
+            if (cloudMode()) {
+                providerName?.text = "Cloud — ${cloudModel()}"
+                val host = try { Uri.parse(cloudBase()).host ?: cloudBase() } catch (_: Exception) { cloudBase() }
+                providerSub?.text = host
+                modelName?.text = cloudModel()
+            } else {
+                providerName?.text = "On-device model"
+                val loaded = engine.loadedPath
+                if (loaded != null) {
+                    providerSub?.text = "Loaded · fully offline"
+                    modelName?.text = File(loaded).name
+                } else {
+                    providerSub?.text = "Download one in Models"
+                    modelName?.text = "No model loaded"
+                }
             }
-            override fun onTabUnselected(tab: TabLayout.Tab?) {}
-            override fun onTabReselected(tab: TabLayout.Tab?) {}
-        })
-        show(0)
+        } catch (_: Exception) {
+        }
+    }
+
+    // ------------------------------------------------------------------ accent
+
+    private fun applyAccent(palette: Accent.Palette, rerender: Boolean = true) {
+        Accent.save(this, palette)
+        try {
+            val orb = findViewById<View>(R.id.orbDot)
+            if (orb is CoreOrbView) {
+                orb.accentColor = palette.accent
+                orb.accent2Color = palette.accent2
+                orb.deepColor = palette.deep
+            } else if (orb is TextView) {
+                orb.setTextColor(palette.accent)
+            }
+            (findViewById<View>(R.id.coreOrb) as? CoreOrbView)?.let {
+                it.accentColor = palette.accent
+                it.accent2Color = palette.accent2
+                it.deepColor = palette.deep
+            }
+            (findViewById<View>(R.id.waveView) as? WaveView)?.accentColor = palette.accent
+            findViewById<Button>(R.id.btnSend)?.backgroundTintList =
+                ColorStateList.valueOf(palette.deep)
+            findViewById<Button>(R.id.btnSendHome)?.backgroundTintList =
+                ColorStateList.valueOf(palette.accent)
+            applyNavTint(palette)
+            buildAccentRow()
+            if (rerender) renderCurrentSession()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildAccentRow() {
+        try {
+            val row = findViewById<LinearLayout>(R.id.accentRow) ?: return
+            row.removeAllViews()
+            val current = Accent.current(this)
+            for (p in Accent.ALL) {
+                val dot = TextView(this).apply {
+                    text = if (p.name == current.name) "✓" else ""
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    textSize = 16f
+                    contentDescription = p.label
+                }
+                val size = dp(42)
+                val lp = LinearLayout.LayoutParams(size, size)
+                lp.marginEnd = dp(10)
+                dot.layoutParams = lp
+                val shape = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(p.accent)
+                    if (p.name == current.name) {
+                        setStroke(dp(3), Color.WHITE)
+                    }
+                }
+                dot.background = shape
+                dot.setOnClickListener {
+                    applyAccent(p)
+                    Toast.makeText(this, "Accent: ${p.label}", Toast.LENGTH_SHORT).show()
+                    logActivity("Accent changed to ${p.label}")
+                }
+                row.addView(dot)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -703,6 +1112,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         modelStatus.text = engineStatus.text
+        syncHomeModelCard()
         try {
             when {
                 cloudMode() -> {
@@ -806,14 +1216,27 @@ class MainActivity : AppCompatActivity() {
         speakSwitch.isChecked = prefs().getBoolean("speak", true)
         speakSwitch.setOnCheckedChangeListener { _, checked ->
             prefs().edit().putBoolean("speak", checked).apply()
+            try {
+                findViewById<CheckBox>(R.id.homeSpeak)?.let {
+                    if (it.isChecked != checked) it.isChecked = checked
+                }
+            } catch (_: Exception) {
+            }
             if (!checked) voice.stopSpeaking()
         }
         val cloudSwitch = findViewById<Switch>(R.id.switchCloud)
         cloudSwitch.isChecked = cloudMode()
         cloudSwitch.setOnCheckedChangeListener { _, checked ->
             prefs().edit().putBoolean("cloud_mode", checked).apply()
+            try {
+                findViewById<Switch>(R.id.homeCloudSwitch)?.let {
+                    if (it.isChecked != checked) it.isChecked = checked
+                }
+            } catch (_: Exception) {
+            }
             updateCloudStatus()
             updateEngineStatus()
+            logActivity(if (checked) "Cloud mode on" else "Cloud mode off")
             addSystem(
                 if (checked) "Cloud mode on — answers come from ${cloudModel()}."
                 else "Cloud mode off — on-device model answers (load one in Models)."
@@ -841,6 +1264,12 @@ class MainActivity : AppCompatActivity() {
             else -> "Download the wake-word model, then turn listening on."
         }
         wakeSwitch.setOnCheckedChangeListener { _, checked ->
+            try {
+                findViewById<CheckBox>(R.id.homeWakeCheck)?.let {
+                    if (it.isChecked != checked) it.isChecked = checked
+                }
+            } catch (_: Exception) {
+            }
             if (checked) {
                 if (!WakeWordService.isModelReady(this)) {
                     wakeStatus.text = "Download the wake-word model first (button below)."

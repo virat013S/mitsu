@@ -14,6 +14,8 @@ class Voice(private val ctx: Context) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     var speechRate: Float = 1.0f
+    /** Fired when a reply finishes speaking (drives hands-free loops). */
+    var onDoneSpeaking: (() -> Unit)? = null
 
     fun initTts() {
         if (tts != null) return
@@ -24,6 +26,17 @@ class Voice(private val ctx: Context) {
                     tts?.language = Locale.US
                 }
                 tts?.setSpeechRate(speechRate)
+                tts?.setOnUtteranceProgressListener(
+                    object : android.speech.tts.UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) {
+                            onDoneSpeaking?.invoke()
+                        }
+                        @Deprecated("deprecated in API 26")
+                        override fun onError(utteranceId: String?) {}
+                        override fun onError(utteranceId: String?, errorCode: Int) {}
+                    }
+                )
                 ttsReady = true
             }
         }
@@ -35,6 +48,15 @@ class Voice(private val ctx: Context) {
         if (clean.isEmpty()) return
         tts?.setSpeechRate(speechRate)
         tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "mitsu-reply")
+    }
+
+    fun voiceNames(): List<String> {
+        initTts()
+        return try {
+            tts?.voices?.map { it.name }.orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     fun stopSpeaking() {

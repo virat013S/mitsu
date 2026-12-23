@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="utf-8"?>
+    <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+        android:id="@+id/settingsPane"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Settings"
+                android:textColor="@color/mitsu_fg"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:text="Appearance"
+                android:textColor="@color/mitsu_fg"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="Accent colour — same choices as desktop Settings → Looks"
+                android:textColor="@color/mitsu_muted" />
+
+            <LinearLayout
+                android:id="@+id/accentRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal" />
+
+
+            <Switch
+                android:id="@+id/switchSpeak"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="Speak replies aloud"
+                android:textColor="@color/mitsu_fg" />
+
+            <Switch
+                android:id="@+id/switchCloud"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="Use cloud AI instead of the on-device model"
+                android:textColor="@color/mitsu_fg" />
+
+            <Button
+                android:id="@+id/btnCloudConfig"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Cloud provider &amp; key…" />
+
+            <TextView
+                android:id="@+id/cloudStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:textColor="@color/mitsu_accent2" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:text="Speech rate"
+                android:textColor="@color/mitsu_muted" />
+
+            <SeekBar
+                android:id="@+id/rateSeek"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <Switch
+                android:id="@+id/switchWake"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:text="Wake word — say “Hey Mitsu”"
+                android:textColor="@color/mitsu_fg" />
+
+            <Button
+                android:id="@+id/btnWakeModel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Download wake-word model (41 MB)" />
+
+            <TextView
+                android:id="@+id/wakeStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textColor="@color/mitsu_accent2" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="22dp"
+                android:text="Permissions &amp; phone access"
+                android:textColor="@color/mitsu_fg"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnPermMic"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Microphone permission" />
+
+            <Button
+                android:id="@+id/btnPermAccess"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Accessibility (read screen, tap, type)" />
+
+            <Button
+                android:id="@+id/btnPermNotif"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Notification access (read notifications)" />
+
+            <Button
+                android:id="@+id/btnPermBattery"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Battery optimisation (keep listening)" />
+
+            <TextView
+                android:id="@+id/aboutText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="22dp"
+                android:text="Mitsu for Android — on-device chat, voice and phone control. Your conversations stay on this phone unless you use an online feature."
+                android:textColor="@color/mitsu_muted" />
+        </LinearLayout>
+    </ScrollView>

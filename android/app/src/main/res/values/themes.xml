@@ -5,6 +5,10 @@
         <item name="colorPrimaryVariant">#2563eb</item>
         <item name="colorOnPrimary">#ffffff</item>
         <item name="colorSecondary">#7db9ff</item>
-        <item name="android:windowBackground">@android:color/background_dark</item>
+        <item name="android:windowBackground">#0b0c0e</item>
+        <item name="android:statusBarColor">#0b0c0e</item>
+        <item name="android:navigationBarColor">#0b0c0e</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 </resources>
