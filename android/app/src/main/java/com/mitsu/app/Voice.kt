@@ -13,7 +13,10 @@ import java.util.Locale
 class Voice(private val ctx: Context) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var pendingSpeak: String? = null
     var speechRate: Float = 1.0f
+    var pitch: Float = 1.0f
+    @Volatile var voiceName: String? = null
     /** Fired when a reply finishes speaking (drives hands-free loops). */
     var onDoneSpeaking: (() -> Unit)? = null
 
@@ -26,6 +29,7 @@ class Voice(private val ctx: Context) {
                     tts?.language = Locale.US
                 }
                 tts?.setSpeechRate(speechRate)
+                applyVoice()
                 tts?.setOnUtteranceProgressListener(
                     object : android.speech.tts.UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {}
@@ -38,7 +42,35 @@ class Voice(private val ctx: Context) {
                     }
                 )
                 ttsReady = true
+                pendingSpeak?.let { queued ->
+                    pendingSpeak = null
+                    tts?.speak(queued, TextToSpeech.QUEUE_FLUSH, null, "mitsu-reply")
+                }
             }
+        }
+    }
+
+    private fun applyVoice() {
+        try {
+            tts?.setSpeechRate(speechRate)
+            tts?.setPitch(pitch)
+            val wanted = voiceName
+            val all = tts?.voices.orEmpty()
+            // "Dante": the male voice preset (desktop Dante is Piper's
+            // hfc_male). On Android that maps to a male Google TTS voice
+            // (the "-iom-" family); fall back to any voice advertising
+            // itself as male, then to the current default.
+            if (wanted.isNullOrBlank() || wanted == "Dante") {
+                val male = all.firstOrNull { it.name.contains("-iom-", ignoreCase = true) }
+                    ?: all.firstOrNull { v ->
+                        v.features?.any { f -> f.contains("male", ignoreCase = true) } == true
+                    }
+                    ?: all.firstOrNull { it.name.contains("male", ignoreCase = true) }
+                male?.let { tts?.voice = it }
+            } else {
+                all.firstOrNull { it.name == wanted }?.let { tts?.voice = it }
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -46,7 +78,13 @@ class Voice(private val ctx: Context) {
         initTts()
         val clean = text.trim()
         if (clean.isEmpty()) return
-        tts?.setSpeechRate(speechRate)
+        applyVoice()
+        if (!ttsReady) {
+            // Voice engine still binding (e.g. the startup greeting):
+            // queue it instead of dropping the utterance.
+            pendingSpeak = clean
+            return
+        }
         tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "mitsu-reply")
     }
 

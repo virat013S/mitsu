@@ -29,6 +29,16 @@ class MitsuAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    /** Lock the screen ("Hey Mitsu, lock the screen"). API 28+. */
+    fun lockScreen(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return false
+        return try {
+            performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun screenText(): String {
         val root = rootInActiveWindow ?: return ""
         val out = LinkedHashSet<String>()

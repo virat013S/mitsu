@@ -27,10 +27,14 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ArrayAdapter
+import android.widget.RadioGroup
+import android.widget.Spinner
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -59,6 +63,7 @@ class MainActivity : AppCompatActivity() {
 
     private var wakeReceiver: BroadcastReceiver? = null
     private var pendingWakeListen = false
+    private var pendingTranscript: String? = null
     private lateinit var statusPill: TextView
     private var orbAnimator: AnimatorSet? = null
     private var thinkingAnimator: ObjectAnimator? = null
@@ -69,6 +74,23 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        // Back: close the desktop web view first, then go Home; only exit
+        // the app when already on Home.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val webPane = findViewById<View>(R.id.webPane)
+                if (webPane != null && webPane.visibility == View.VISIBLE) {
+                    closeDesktopLink()
+                    return
+                }
+                if (currentPane != 0) {
+                    showPane(0)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
         bindViews()
         loadSessions()
         wireChat()
@@ -100,6 +122,25 @@ class MainActivity : AppCompatActivity() {
         if (intent?.getBooleanExtra(EXTRA_WAKE, false) == true) {
             pendingWakeListen = true
         }
+        intent?.getStringExtra(WakeWordService.EXTRA_TRANSCRIPT)?.takeIf { it.isNotBlank() }?.let {
+            pendingTranscript = it
+        }
+        // Resume always-on listening if the user left it on (e.g. after the
+        // process was killed and they reopen Mitsu).
+        if (prefs().getBoolean("wake_enabled", false) &&
+            WakeWordService.isModelReady(this) &&
+            !WakeWordService.isRunning(this) &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        ) {
+            startWakeService()
+        }
+        if (!prefs().getBoolean("setup_done", false)) {
+            window.decorView.post { showFirstRunSetup() }
+        } else if (savedInstanceState == null) {
+            // Fresh launch: say the greeting out loud once.
+            window.decorView.postDelayed({ speakGreeting() }, 700)
+        }
     }
 
     override fun onResume() {
@@ -112,6 +153,22 @@ class MainActivity : AppCompatActivity() {
         if (pendingWakeListen) {
             pendingWakeListen = false
             startVoiceInput()
+        }
+        pendingTranscript?.let { text ->
+            pendingTranscript = null
+            sendUserText(text)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val text = intent.getStringExtra(WakeWordService.EXTRA_TRANSCRIPT)
+        if (!text.isNullOrBlank()) {
+            if (isResumedNow()) sendUserText(text) else pendingTranscript = text
+        }
+        if (intent.getBooleanExtra(EXTRA_WAKE, false)) {
+            if (isResumedNow()) startVoiceInput() else pendingWakeListen = true
         }
     }
 
@@ -158,6 +215,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun prefs() = getSharedPreferences("mitsu_prefs", Context.MODE_PRIVATE)
+
+    /** Time-of-day greeting with the user's name, e.g. "Good afternoon, Mitsuki!" */
+    private fun greetingText(): String {
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val greet = when (hour) {
+            in 5..11 -> "Good morning"
+            in 12..17 -> "Good afternoon"
+            else -> "Good evening"
+        }
+        val name = prefs().getString("user_name", "")?.trim().orEmpty()
+        return if (name.isNotEmpty()) "$greet, $name!" else "$greet!"
+    }
+
+    private fun speakGreeting() {
+        if (!prefs().getBoolean("speak", true)) return
+        voice.initTts()
+        voice.speak("${greetingText()} What are we working on?")
+    }
 
     // Cloud API key at rest: EncryptedSharedPreferences (AndroidKeyStore-backed),
     // falling back to plain private prefs if the keystore is unavailable.
@@ -213,6 +288,164 @@ class MainActivity : AppCompatActivity() {
         sendUserText(text)
     }
 
+
+    // ------------------------------------------------------------ first run
+
+    private fun showFirstRunSetup() {
+        if (isFinishing || isDestroyed) return
+        if (prefs().getBoolean("setup_done", false)) return
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(6))
+        }
+        fun label(text: String) = TextView(this).apply {
+            this.text = text
+            textSize = 15f
+            setTextColor(Color.parseColor("#e7e7ea"))
+            setPadding(0, dp(14), 0, dp(6))
+        }
+        fun permButton(text: String, action: () -> Unit) = Button(this).apply {
+            this.text = text
+            setOnClickListener { action() }
+        }
+        box.addView(label("What should I call you?"))
+        val nameInput = EditText(this).apply {
+            hint = "Your name"
+            setText(prefs().getString("user_name", "") ?: "")
+        }
+        box.addView(nameInput)
+
+        box.addView(label("Personality"))
+        val persGroup = RadioGroup(this)
+        val persIds = mutableListOf<Int>()
+        Personality.PRESETS.forEachIndexed { idx, preset ->
+            val rb = android.widget.RadioButton(this).apply {
+                text = "${preset.label} — ${preset.hint}"
+                textSize = 14f
+                setTextColor(Color.parseColor("#e7e7ea"))
+                id = View.generateViewId()
+            }
+            persIds.add(rb.id)
+            persGroup.addView(rb)
+            if (preset.id == "friendly") persGroup.check(rb.id)
+        }
+        box.addView(persGroup)
+        val customInput = EditText(this).apply {
+            hint = "Custom personality instructions (only for Custom)"
+            minLines = 2
+            setText(prefs().getString("custom_instructions", "") ?: "")
+        }
+        box.addView(customInput)
+
+        box.addView(label("When you say \u201CHey Mitsu\u201D, show:"))
+        val styleGroup = RadioGroup(this)
+        val styleLabels = listOf(
+            "island" to "Dynamic Island pill (floating bubble)",
+            "gemini" to "Gemini-style sheet (tall card)",
+            "app" to "Open the full Mitsu app"
+        )
+        val styleIds = mutableListOf<Int>()
+        styleLabels.forEach { (_, text) ->
+            val rb = android.widget.RadioButton(this).apply {
+                this.text = text
+                textSize = 14f
+                setTextColor(Color.parseColor("#e7e7ea"))
+                id = View.generateViewId()
+            }
+            styleIds.add(rb.id)
+            styleGroup.addView(rb)
+        }
+        styleGroup.check(styleIds[0])
+        box.addView(styleGroup)
+
+        val wakeSwitch = Switch(this).apply {
+            text = "Always-on \u201CHey Mitsu\u201D listening (background)"
+            isChecked = true
+            setTextColor(Color.parseColor("#e7e7ea"))
+        }
+        box.addView(wakeSwitch)
+        val cloudSwitch = Switch(this).apply {
+            text = "Cloud AI answers (online, when no local model)"
+            isChecked = true
+            setTextColor(Color.parseColor("#e7e7ea"))
+        }
+        box.addView(cloudSwitch)
+
+        box.addView(label("Permissions — optional, tap to grant:"))
+        box.addView(permButton("Microphone (voice + wake word)") {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 43)
+        })
+        box.addView(permButton("Floating island (display over apps)") {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {}
+        })
+        box.addView(permButton("Battery: keep listening in background") {
+            try {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {}
+        })
+        box.addView(permButton("Accessibility (read screen, tap, type, lock)") {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {}
+        })
+        box.addView(permButton("Notifications (read my notifications)") {
+            try {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: Exception) {}
+        })
+        box.addView(label("You can change all of this anytime in Voice/Settings."))
+
+        val scroll = ScrollView(this).apply { addView(box) }
+        AlertDialog.Builder(this)
+            .setTitle("Welcome to Mitsu")
+            .setView(scroll)
+            .setPositiveButton("Finish setup") { _, _ ->
+                val name = nameInput.text.toString().trim().take(40)
+                val persIdx = persIds.indexOf(persGroup.checkedRadioButtonId).coerceAtLeast(0)
+                val preset = Personality.PRESETS.getOrElse(persIdx) { Personality.PRESETS[0] }
+                val styleIdx = styleIds.indexOf(styleGroup.checkedRadioButtonId).coerceAtLeast(0)
+                val style = styleLabels.getOrElse(styleIdx) { styleLabels[0] }.first
+                prefs().edit()
+                    .putString("user_name", name)
+                    .putString("personality", preset.id)
+                    .putString("custom_instructions", customInput.text.toString().trim())
+                    .putString("wake_style", style)
+                    .putBoolean("cloud_mode", cloudSwitch.isChecked)
+                    .putBoolean("wake_enabled", wakeSwitch.isChecked)
+                    .putBoolean("setup_done", true)
+                    .apply()
+                try {
+                    val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                    val greet = when (hour) {
+                        in 5..11 -> "Good morning"
+                        in 12..17 -> "Good afternoon"
+                        else -> "Good evening"
+                    }
+                    findViewById<TextView>(R.id.greetingText)?.text =
+                        if (name.isNotEmpty()) "$greet, $name!" else "$greet!"
+                } catch (_: Exception) {
+                }
+                updateCloudStatus()
+                updateEngineStatus()
+                syncWakeControls()
+                if (wakeSwitch.isChecked) setWakeEnabled(true)
+                logActivity("First-run setup done")
+                Toast.makeText(this, "All set — say “Hey Mitsu” anytime", Toast.LENGTH_SHORT).show()
+                speakGreeting()
+            }
+            .setNegativeButton("Skip for now") { _, _ ->
+                prefs().edit().putBoolean("setup_done", true).apply()
+            }
+            .setCancelable(false)
+            .show()
+    }
+
     private fun sendUserText(text: String) {
         val sess = current ?: return
         if (sess.title == "New chat") {
@@ -221,7 +454,7 @@ class MainActivity : AppCompatActivity() {
         }
         sess.messages.add(ChatMessage("user", text))
         sess.updated = System.currentTimeMillis()
-        addBubble("user", text)
+        addBubble("user", text, msgIndex = sess.messages.lastIndex)
         persistCurrent()
         logActivity("You: " + text.take(48))
 
@@ -229,6 +462,37 @@ class MainActivity : AppCompatActivity() {
             prefs().edit().putBoolean("handsfree", false).apply()
             voice.stopSpeaking()
             finishAssistant("Conversation stopped.")
+            return
+        }
+
+        // Web browsing / research (standalone, on-device lookups).
+        val webJob: Pair<String, String>? =
+            if (WebTools.isLatestAndroid(text)) "latest_android" to ""
+            else WebTools.researchQuery(text)?.let { "research" to it }
+                ?: WebTools.searchQuery(text)?.let { "search" to it }
+                ?: WebTools.browseUrl(text)?.let { "browse" to it }
+        if (webJob != null) {
+            val (kind, arg) = webJob
+            val bubble = startThinking()
+            Thread {
+                try {
+                    val reply = when (kind) {
+                        "latest_android" -> WebTools.latestAndroidAnswer(
+                            android.os.Build.VERSION.RELEASE.orEmpty()
+                        )
+                        "research" -> WebTools.research(arg)
+                        "browse" -> WebTools.browse(arg)
+                        else -> WebTools.searchSummary(arg)
+                    }
+                    runOnUiThread { finishAssistant(reply, bubble) }
+                } catch (t: Throwable) {
+                    runOnUiThread {
+                        finishAssistant(
+                            "Web request failed: ${t.message ?: "network error"}", bubble
+                        )
+                    }
+                }
+            }.start()
             return
         }
 
@@ -243,77 +507,139 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (cloudMode()) {
-            sendCloud(sess)
-            return
-        }
-
-        val loaded = engine.loadedPath
-        if (loaded == null) {
+        if (!cloudMode() && engine.loadedPath == null) {
             finishAssistant(
                 "No model is loaded yet, so I can only do phone actions " +
                     "(try: call Mom · message Ravi running late · torch on · " +
                     "open WhatsApp · battery? · \"what's on my screen\"). " +
-                    "Open the Models tab to download my on-device brain — " +
-                    "after that I can chat fully offline."
+                    "Open the Models tab to download my on-device brain, or turn on " +
+                    "cloud AI in Settings — after that I can chat fully."
             )
             return
         }
+        runAgent(sess)
+    }
+
+    /**
+     * Agent loop (desktop-style): the model may emit one tool JSON per
+     * turn; we execute it on the phone / web and feed the observation
+     * back, up to AgentRunner.MAX_STEPS rounds. Runs on a worker thread.
+     */
+    private fun runAgent(sess: ChatSession) {
         val bubble = startThinking()
-        val full = StringBuilder()
-        engine.chat(
-            text,
-            onToken = { piece ->
-                full.append(piece)
-                runOnUiThread {
-                    stopThinking()
-                    bubble.text = full.toString()
-                    scrollDown()
+        val cloud = cloudMode()
+        Thread {
+            try {
+                val messages = mutableListOf<CloudEngine.Msg>()
+                if (cloud) {
+                    messages.add(
+                        CloudEngine.Msg(
+                            "system",
+                            AgentRunner.SYSTEM_PROMPT + " " + Personality.styleFor(this)
+                        )
+                    )
+                    sess.messages.takeLast(12).forEach {
+                        messages.add(CloudEngine.Msg(it.role, it.text))
+                    }
                 }
-            },
-            onDone = {
-                runOnUiThread {
-                    finishAssistant(full.toString().ifBlank { "…" }, bubble)
+                var prompt: String? = null
+                var finalText = ""
+                var lastObs = ""
+                for (step in 1..AgentRunner.MAX_STEPS) {
+                    runOnUiThread { bubble.text = "● ● ●  · working (step $step)" }
+                    val reply = if (cloud) {
+                        CloudEngine.chatOnce(cloudBase(), cloudKey(), cloudModel(), messages)
+                    } else {
+                        engine.chatOnce(prompt ?: sess.messages.last().text)
+                    }
+                    val parsed = AgentRunner.parseToolCall(reply)
+                    if (parsed == null) {
+                        finalText = reply.trim()
+                        break
+                    }
+                    val (tool, args) = parsed
+                    logActivity("Agent: $tool")
+                    val obs = executeTool(tool, args)
+                    lastObs = obs
+                    val observation = "Observation from $tool: $obs"
+                    if (cloud) {
+                        messages.add(CloudEngine.Msg("assistant", reply))
+                        messages.add(
+                            CloudEngine.Msg(
+                                "user",
+                                observation +
+                                    "\n\nContinue: emit the next tool JSON or answer the user in plain text."
+                            )
+                        )
+                    }
+                    prompt = observation +
+                        "\n\nContinue: emit the next tool JSON or answer the user in plain text."
+                    if (step == AgentRunner.MAX_STEPS) {
+                        finalText = "I used $tool — $obs\n\n(That's as far as I can go in one go; ask me to continue if needed.)"
+                    }
                 }
-            },
-            onError = { err ->
+                val doneText = finalText.ifBlank { lastObs.ifBlank { "Done." } }
+                runOnUiThread { finishAssistant(doneText, bubble) }
+            } catch (t: Throwable) {
                 runOnUiThread {
                     finishAssistant(
-                        "The on-device model ran into a problem: ${err.message ?: "unknown error"}",
-                        bubble
+                        "The agent hit a problem: ${t.message ?: "unknown error"}", bubble
                     )
                 }
             }
-        )
+        }.start()
     }
 
-    private fun sendCloud(sess: ChatSession) {
-        val history = sess.messages.map { CloudEngine.Msg(it.role, it.text) }
-        val bubble = startThinking()
-        val full = StringBuilder()
-        Thread {
-            CloudEngine.chat(
-                cloudBase(), cloudKey(), cloudModel(), history,
-                onToken = { piece ->
-                    full.append(piece)
-                    runOnUiThread {
-                        stopThinking()
-                        if (bubble.text.toString() != full.toString()) bubble.text = full.toString()
-                        scrollDown()
-                    }
-                },
-                onDone = {
-                    runOnUiThread {
-                        finishAssistant(full.toString().ifBlank { "…" }, bubble)
-                    }
-                },
-                onError = { msg ->
-                    runOnUiThread {
-                        finishAssistant("Cloud chat failed: $msg", bubble)
-                    }
-                }
-            )
-        }.start()
+    private fun executeTool(name: String, args: org.json.JSONObject): String {
+        fun a(k: String, def: String = "") = args.optString(k, def)
+        return try {
+            when (name) {
+                "call" -> PhoneActions.handle(
+                    this, "call " + a("name").ifBlank { a("number") }
+                ) ?: "Call needs a contact name or number."
+                "message" -> PhoneActions.handle(
+                    this, "message ${a("name")} ${a("text")}"
+                ) ?: "Message needs a name and text."
+                "open_app" -> PhoneActions.handle(
+                    this, "open ${a("app")}"
+                ) ?: "No matching app found."
+                "torch" -> PhoneActions.handle(
+                    this, if (args.optBoolean("on", true)) "torch on" else "torch off"
+                ) ?: "Torch unavailable."
+                "alarm" -> PhoneActions.handle(
+                    this, "alarm at ${a("time")} ${a("label")}"
+                ) ?: "Could not set the alarm."
+                "photo" -> PhoneActions.handle(this, "take a photo") ?: "Camera unavailable."
+                "battery" -> PhoneActions.handle(this, "battery?") ?: "Battery unknown."
+                "time" -> PhoneActions.handle(this, "what time is it") ?: ""
+                "date" -> PhoneActions.handle(this, "today") ?: ""
+                "volume" -> PhoneActions.handle(
+                    this, "volume " + a("action", "up")
+                ) ?: "Volume unchanged."
+                "brightness" -> PhoneActions.handle(
+                    this, "brightness " + args.optInt("value", 50)
+                ) ?: "Brightness unchanged."
+                "calculate" -> PhoneActions.handle(
+                    this, "calculate " + a("expression")
+                ) ?: "Calculation failed."
+                "web_search" -> WebTools.searchSummary(a("query"))
+                "browse" -> WebTools.browse(a("url"))
+                "lock_screen" -> PhoneActions.handle(
+                    this, "lock the screen"
+                ) ?: "Couldn't lock the screen."
+                "notifications" -> PhoneActions.handle(
+                    this, "read my notifications"
+                ) ?: "No notifications visible."
+                "read_screen" -> PhoneActions.handle(
+                    this, "what's on my screen"
+                ) ?: "Screen reading unavailable."
+                "tap" -> PhoneActions.handle(this, "tap " + a("text")) ?: "Tap failed."
+                "type" -> PhoneActions.handle(this, "type " + a("text")) ?: "Typing failed."
+                else -> "Unknown tool: $name"
+            }
+        } catch (t: Throwable) {
+            "Tool $name failed: ${t.message ?: "error"}"
+        }
     }
 
     /** Record an assistant reply (optionally into an existing streaming bubble). */
@@ -330,7 +656,12 @@ class MainActivity : AppCompatActivity() {
             }
             persistCurrent()
         }
-        if (bubble != null) bubble.text = text else addBubble("assistant", text)
+        if (bubble != null) {
+            bubble.alpha = 1f
+            bubble.textSize = 16f
+            bubble.setTextColor(Color.parseColor("#e7e7ea"))
+            bubble.text = text
+        } else addBubble("assistant", text, msgIndex = sess?.messages?.lastIndex ?: -1)
         logActivity("Replied: " + text.replace("\n", " ").take(56))
         if (prefs().getBoolean("speak", true)) voice.speak(text)
         scrollDown()
@@ -370,11 +701,12 @@ class MainActivity : AppCompatActivity() {
         thinkingView = null
     }
 
-    private fun addBubble(role: String, text: String, animate: Boolean = true): TextView {
+    private fun addBubble(role: String, text: String, animate: Boolean = true, msgIndex: Int = -1): TextView {
         val tv = TextView(this)
         tv.text = text
-        tv.textSize = 15f
-        tv.setPadding(36, 22, 36, 22)
+        tv.textSize = 16f
+        tv.setLineSpacing(0f, 1.18f)
+        tv.setPadding(dp(16), dp(11), dp(16), dp(11))
         val density = resources.displayMetrics.density
         val lp = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -414,6 +746,42 @@ class MainActivity : AppCompatActivity() {
         tv.layoutParams = lp
         tv.maxWidth = maxW
         msgList.addView(tv)
+        if (role == "user" || role == "assistant") {
+            tv.setOnLongClickListener { v ->
+                val popup = android.widget.PopupMenu(this, v)
+                popup.menu.add(0, 1, 0, "Copy")
+                if (role == "user" && msgIndex >= 0) {
+                    popup.menu.add(0, 2, 0, "Edit & resend")
+                }
+                if (role == "assistant") popup.menu.add(0, 3, 0, "Speak")
+                popup.menu.add(0, 4, 0, "Share")
+                popup.menu.add(0, 5, 0, "Delete message")
+                popup.setOnMenuItemClickListener { item ->
+                    when (item.itemId) {
+                        1 -> {
+                            val cm = getSystemService(android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(
+                                android.content.ClipData.newPlainText("Mitsu", tv.text)
+                            )
+                            Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+                        }
+                        2 -> editUserMessage(msgIndex, tv.text.toString())
+                        3 -> voice.speak(tv.text.toString())
+                        4 -> {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, tv.text.toString())
+                            }
+                            startActivity(Intent.createChooser(send, "Share"))
+                        }
+                        5 -> deleteMessageBubble(tv, role, msgIndex)
+                    }
+                    true
+                }
+                popup.show()
+                true
+            }
+        }
         if (animate && animationsEnabled()) {
             try {
                 tv.startAnimation(
@@ -429,6 +797,40 @@ class MainActivity : AppCompatActivity() {
         msgScroll.post { msgScroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }
 
+    private fun editUserMessage(index: Int, text: String) {
+        val sess = current ?: return
+        if (index !in sess.messages.indices) return
+        while (sess.messages.size > index) {
+            sess.messages.removeAt(sess.messages.lastIndex)
+        }
+        sess.updated = System.currentTimeMillis()
+        persistCurrent()
+        renderCurrentSession()
+        inputText.setText(text)
+        inputText.setSelection(text.length)
+        inputText.requestFocus()
+        Toast.makeText(this, "Edit, then Send to regenerate from here", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun deleteMessageBubble(tv: TextView, role: String, msgIndex: Int) {
+        val sess = current
+        if (sess != null) {
+            val idx = if (msgIndex in sess.messages.indices &&
+                sess.messages[msgIndex].role == role
+            ) {
+                msgIndex
+            } else {
+                sess.messages.indexOfFirst { it.role == role && it.text == tv.text.toString() }
+            }
+            if (idx >= 0) {
+                sess.messages.removeAt(idx)
+                sess.updated = System.currentTimeMillis()
+                persistCurrent()
+            }
+        }
+        (tv.parent as? android.view.ViewGroup)?.removeView(tv)
+    }
+
     private fun renderCurrentSession() {
         msgList.removeAllViews()
         val sess = current
@@ -439,7 +841,10 @@ class MainActivity : AppCompatActivity() {
         if ((sess?.messages?.size ?: 0) > history.size) {
             addBubble("system", "Showing your ${history.size} most recent messages.", animate = false)
         }
-        history.forEach { addBubble(it.role, it.text, animate = false) }
+        val baseIdx = (sess?.messages?.size ?: 0) - history.size
+        history.forEachIndexed { hi, m ->
+            addBubble(m.role, m.text, animate = false, msgIndex = baseIdx + hi)
+        }
         if ((sess?.messages?.size ?: 0) == 0) {
             addSystem(
                 "Hi, I'm Mitsu on your phone. Ask me things, or try phone " +
@@ -456,17 +861,99 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSessions() {
         persistCurrent()
-        val titles = sessions.map { s ->
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+        }
+        if (sessions.isEmpty()) {
+            box.addView(TextView(this).apply {
+                text = "No chats yet."
+                setTextColor(Color.parseColor("#9a9aa3"))
+                setPadding(0, dp(12), 0, dp(12))
+            })
+        }
+        var dialog: AlertDialog? = null
+        sessions.forEach { s ->
             val whenText = java.text.DateFormat.getDateTimeInstance(
                 java.text.DateFormat.SHORT, java.text.DateFormat.SHORT
             ).format(java.util.Date(s.updated))
-            "${s.title}  ·  $whenText"
-        }.toTypedArray()
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(6), dp(10), dp(6), dp(10))
+            }
+            val label = TextView(this).apply {
+                val mark = if (s.id == current?.id) "✓ " else ""
+                text = "$mark${s.title}  ·  $whenText  ·  ${s.messages.size} msgs"
+                textSize = 15f
+                setTextColor(Color.parseColor("#e7e7ea"))
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                setOnClickListener {
+                    current = s
+                    renderCurrentSession()
+                    updateHomeCards()
+                    dialog?.dismiss()
+                }
+                setOnLongClickListener {
+                    showRenameSession(s) { dialog?.dismiss(); showSessions() }
+                    true
+                }
+            }
+            val del = TextView(this).apply {
+                text = "🗑"
+                textSize = 18f
+                setPadding(dp(10), dp(6), dp(6), dp(6))
+                setOnClickListener { confirmDeleteSession(s) { dialog?.dismiss(); showSessions() } }
+            }
+            row.addView(label)
+            row.addView(del)
+            box.addView(row)
+        }
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Chats — tap to open · long-press to rename")
+            .setView(box)
+            .setNegativeButton("Close", null)
+            .create()
+        dialog.show()
+    }
+
+    private fun confirmDeleteSession(s: ChatSession, after: () -> Unit) {
         AlertDialog.Builder(this)
-            .setTitle("Chats")
-            .setItems(titles) { _, which ->
-                current = sessions.getOrNull(which)
-                renderCurrentSession()
+            .setTitle("Delete this chat?")
+            .setMessage("\u201C${s.title}\u201D and its ${s.messages.size} messages will be removed on this phone. This can't be undone.")
+            .setPositiveButton("Delete") { _, _ ->
+                sessions.remove(s)
+                if (current?.id == s.id) {
+                    if (sessions.isEmpty()) sessions.add(ChatSession())
+                    current = sessions.first()
+                    renderCurrentSession()
+                }
+                persistAll()
+                updateHomeCards()
+                Toast.makeText(this, "Chat deleted", Toast.LENGTH_SHORT).show()
+                after()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showRenameSession(s: ChatSession, after: () -> Unit) {
+        val input = EditText(this).apply {
+            setText(s.title)
+            setSelection(s.title.length)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Rename chat")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isNotEmpty()) {
+                    s.title = name.take(80)
+                    s.updated = System.currentTimeMillis()
+                    persistAll()
+                    renderCurrentSession()
+                }
+                after()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -511,6 +998,7 @@ class MainActivity : AppCompatActivity() {
     // truth, immune to include/id resolution quirks on any Android version.
     private var railButtons: MutableList<Button> = mutableListOf()
     private var syncingNav = false
+    private var currentPane = 0
 
     private fun paneFrame(): android.widget.FrameLayout =
         findViewById(R.id.paneFrame)
@@ -518,6 +1006,7 @@ class MainActivity : AppCompatActivity() {
     private var paneViews: List<View> = emptyList()
 
     private fun showPane(index: Int) {
+        currentPane = index
         // Attach/detach panes instead of toggling visibility: on some
         // devices (Android 16 / Vivo) GONE panes kept drawing through
         // retained hardware layers. A detached view cannot draw.
@@ -688,15 +1177,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun wireHome() {
         try {
-            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-            val name = prefs().getString("user_name", "")?.trim().orEmpty()
-            val greet = when (hour) {
-                in 5..11 -> "Good morning"
-                in 12..17 -> "Good afternoon"
-                else -> "Good evening"
-            }
-            findViewById<TextView>(R.id.greetingText)?.text =
-                if (name.isNotEmpty()) "$greet, $name!" else "$greet!"
+            findViewById<TextView>(R.id.greetingText)?.text = greetingText()
         } catch (_: Exception) {
         }
         val gotoChat: () -> Unit = {
@@ -746,7 +1227,7 @@ class MainActivity : AppCompatActivity() {
         }
         homeWake?.isChecked = WakeWordService.isRunning(this)
         homeWake?.setOnCheckedChangeListener { _, checked ->
-            findViewById<Switch>(R.id.switchWake)?.let { if (it.isChecked != checked) it.isChecked = checked }
+            setWakeEnabled(checked)
         }
         findViewById<Button>(R.id.btnTestMic)?.setOnClickListener {
             showPane(1)
@@ -803,7 +1284,9 @@ class MainActivity : AppCompatActivity() {
                         "• battery? · volume up · brightness 50\n" +
                         "• calculate 15% of 240\n" +
                         "• read my notifications · what's on my screen\n" +
-                        "• tap Send · type hello there (accessibility on)\n\n" +
+                        "• tap Send · type hello there (accessibility on)\n" +
+                        "• search web for <topic> · research <topic>\n" +
+                        "• browse https://example.com\n\n" +
                         "Voice: tap 🎤 or say “Hey Mitsu” after enabling wake word in Settings."
                 )
                 .setPositiveButton("Got it", null)
@@ -1057,6 +1540,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun wireModels() {
         modelsList.addView(modelStatus)
+        try {
+            val gpuSwitch = findViewById<Switch>(R.id.switchGpu)
+            gpuSwitch.isChecked = prefs().getBoolean("gpu_backend", false)
+            gpuSwitch.setOnCheckedChangeListener { _, checked ->
+                prefs().edit().putBoolean("gpu_backend", checked).apply()
+                modelStatus.text = if (checked) {
+                    "GPU acceleration on — applies when you (re)load a model. Falls back to CPU if unsupported."
+                } else {
+                    "CPU backend — applies when you (re)load a model."
+                }
+                logActivity(if (checked) "GPU backend on" else "CPU backend")
+            }
+        } catch (_: Exception) {
+        }
         refreshModelRows()
     }
 
@@ -1169,13 +1666,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadModel(model: CatalogModel, statusTv: TextView, file: File? = null) {
         val target = file ?: ModelStore.fileFor(this, model)
+        val useGpu = prefs().getBoolean("gpu_backend", false)
         statusTv.text = "Loading model into memory…"
+        val startedAt = System.currentTimeMillis()
         Thread {
             try {
-                engine.load(target.absolutePath)
+                engine.load(target.absolutePath, useGpu = useGpu, styleLine = Personality.styleFor(this))
+                val secs = (System.currentTimeMillis() - startedAt) / 1000
                 prefs().edit().putString("loaded_model", model.fileName).apply()
                 runOnUiThread {
-                    statusTv.text = "Loaded ✓"
+                    statusTv.text = "Loaded ✓ (${engine.lastBackend}, ${secs}s)"
                     modelStatus.text = "Model loaded: ${model.name}"
                     updateEngineStatus()
                     refreshModelRows()
@@ -1260,6 +1760,7 @@ class MainActivity : AppCompatActivity() {
             presets.addView(b)
         }
         preset("Pollinations", "https://text.pollinations.ai/openai", "openai-fast")
+        preset("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash")
         preset("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini")
         preset("Custom", cloudBase(), cloudModel())
         box.addView(TextView(this).apply {
@@ -1347,6 +1848,72 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        // Mitsu voice: picker + pitch + test.
+        voice.voiceName = prefs().getString("tts_voice", null)
+        val pitchPref = prefs().getInt("tts_pitch", 100)
+        voice.pitch = pitchPref / 100f
+        try {
+            val pitchSeek = findViewById<SeekBar>(R.id.pitchSeek)
+            pitchSeek.progress = pitchPref.coerceIn(50, 200)
+            pitchSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    voice.pitch = progress.coerceAtLeast(50) / 100f
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    val v = pitchSeek.progress.coerceIn(50, 200)
+                    prefs().edit().putInt("tts_pitch", v).apply()
+                    voice.pitch = v / 100f
+                }
+            })
+        } catch (_: Exception) {
+        }
+        try {
+            val spinner = findViewById<Spinner>(R.id.voiceSpinner)
+            val placeholder = listOf(prefs().getString("tts_voice", null) ?: "System default voice")
+            val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, placeholder)
+            spinner.adapter = adapter
+            Thread {
+                var names = emptyList<String>()
+                for (attempt in 0..7) {
+                    try { Thread.sleep(if (attempt == 0) 800 else 700) } catch (_: Exception) {}
+                    names = voice.voiceNames()
+                    if (names.isNotEmpty()) break
+                }
+                if (names.isNotEmpty()) {
+                    runOnUiThread {
+                        val combined = listOf("Dante (male voice)") + names
+                        val ad = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, combined)
+                        spinner.adapter = ad
+                        val saved = prefs().getString("tts_voice", null)
+                        val idx = names.indexOf(saved)
+                        spinner.setSelection(if (saved.isNullOrBlank() || saved == "Dante" || idx < 0) 0 else idx + 1)
+                    }
+                }
+            }.start()
+            spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                    val name = parent?.getItemAtPosition(pos)?.toString()
+                    if (!name.isNullOrBlank() && name.startsWith("Dante")) {
+                        prefs().edit().putString("tts_voice", "Dante").apply()
+                        voice.voiceName = "Dante"
+                    } else if (!name.isNullOrBlank() && name != "System default voice") {
+                        prefs().edit().putString("tts_voice", name).apply()
+                        voice.voiceName = name
+                    }
+                }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            findViewById<Button>(R.id.btnTestVoice).setOnClickListener {
+                voice.speak("Hi, I'm Mitsu. This is my voice.")
+                logActivity("Voice test")
+            }
+        } catch (_: Exception) {
+        }
+
         wakeSwitch.isChecked = WakeWordService.isRunning(this)
         wakeStatus.text = when {
             WakeWordService.isRunning(this) -> "Listening for “Hey Mitsu”…"
@@ -1354,32 +1921,41 @@ class MainActivity : AppCompatActivity() {
             else -> "Download the wake-word model, then turn listening on."
         }
         wakeSwitch.setOnCheckedChangeListener { _, checked ->
-            try {
-                findViewById<CheckBox>(R.id.homeWakeCheck)?.let {
-                    if (it.isChecked != checked) it.isChecked = checked
-                }
-            } catch (_: Exception) {
+            setWakeEnabled(checked)
+        }
+
+        try {
+            val styleGroup = findViewById<RadioGroup>(R.id.wakeStyleGroup)
+            when (prefs().getString("wake_style", "island")) {
+                "gemini" -> styleGroup.check(R.id.rbStyleGemini)
+                "app" -> styleGroup.check(R.id.rbStyleApp)
+                else -> styleGroup.check(R.id.rbStyleIsland)
             }
-            if (checked) {
-                if (!WakeWordService.isModelReady(this)) {
-                    wakeStatus.text = "Download the wake-word model first (button below)."
-                    wakeSwitch.isChecked = false
-                    return@setOnCheckedChangeListener
+            styleGroup.setOnCheckedChangeListener { _, checkedId ->
+                val style = when (checkedId) {
+                    R.id.rbStyleGemini -> "gemini"
+                    R.id.rbStyleApp -> "app"
+                    else -> "island"
                 }
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                    != PackageManager.PERMISSION_GRANTED
+                prefs().edit().putString("wake_style", style).apply()
+                logActivity("Wake style: $style")
+                if (style != "app" &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                    !Settings.canDrawOverlays(this)
                 ) {
-                    ActivityCompat.requestPermissions(
-                        this, arrayOf(Manifest.permission.RECORD_AUDIO), 43
-                    )
-                    wakeSwitch.isChecked = false
-                    return@setOnCheckedChangeListener
+                    wakeStatus.text = "Island needs “Display over other apps” — tap the floating island permission button below."
                 }
-                startWakeService()
-                wakeStatus.text = "Listening for “Hey Mitsu”…"
-            } else {
-                stopService(Intent(this, WakeWordService::class.java))
-                wakeStatus.text = "Wake word off."
+            }
+        } catch (_: Exception) {
+        }
+        findViewById<Button>(R.id.btnPermOverlay).setOnClickListener {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Exception) {
             }
         }
 
@@ -1428,10 +2004,72 @@ class MainActivity : AppCompatActivity() {
                 "Chats stay on this phone."
     }
 
-    private fun syncWakeSwitchFromService() {
+    private var applyingWake = false
+
+    private fun syncWakeControls() {
+        val on = WakeWordService.isRunning(this)
+        try { findViewById<CheckBox>(R.id.homeWakeCheck)?.let { if (it.isChecked != on) it.isChecked = on } } catch (_: Exception) {}
+        try { findViewById<Switch>(R.id.switchWake)?.let { if (it.isChecked != on) it.isChecked = on } } catch (_: Exception) {}
+    }
+
+    private fun syncWakeSwitchFromService() = syncWakeControls()
+
+    /** Single path for both wake toggles (Home checkbox + Settings switch). */
+    private fun setWakeEnabled(checked: Boolean) {
+        if (applyingWake) return
+        applyingWake = true
         try {
-            findViewById<Switch>(R.id.switchWake).isChecked =
-                WakeWordService.isRunning(this)
+            prefs().edit().putBoolean("wake_enabled", checked).apply()
+            if (!checked) {
+                stopService(Intent(this, WakeWordService::class.java))
+            } else if (!WakeWordService.isModelReady(this)) {
+                Toast.makeText(this, "Download the wake-word model first (Voice settings)", Toast.LENGTH_LONG).show()
+                prefs().edit().putBoolean("wake_enabled", false).apply()
+            } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 43)
+                prefs().edit().putBoolean("wake_enabled", false).apply()
+            } else {
+                startWakeService()
+                try {
+                    val pm = getSystemService(android.os.PowerManager::class.java)
+                    if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName) &&
+                        !prefs().getBoolean("battery_asked", false)
+                    ) {
+                        prefs().edit().putBoolean("battery_asked", true).apply()
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:$packageName")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        } finally {
+            applyingWake = false
+        }
+        // Reflect the requested state on whichever control is attached
+        // (service start is async, so trust the request when eligible).
+        val effective = WakeWordService.isRunning(this) ||
+            (checked && WakeWordService.isModelReady(this) &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                    PackageManager.PERMISSION_GRANTED)
+        applyingWake = true
+        try {
+            try { findViewById<CheckBox>(R.id.homeWakeCheck)?.let { it.isChecked = effective } } catch (_: Exception) {}
+            try { findViewById<Switch>(R.id.switchWake)?.let { it.isChecked = effective } } catch (_: Exception) {}
+        } finally {
+            applyingWake = false
+        }
+        try {
+            findViewById<TextView>(R.id.wakeStatus)?.text = when {
+                WakeWordService.isRunning(this) -> "Listening for \u201CHey Mitsu\u2026\u201D"
+                WakeWordService.isModelReady(this) -> "Wake-word model ready. Turn on to allow always-on listening."
+                else -> "Download the wake-word model, then turn listening on."
+            }
         } catch (_: Exception) {
         }
     }
@@ -1449,27 +2087,60 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun downloadWakeModel(statusTv: TextView) {
-        statusTv.text = "Downloading wake-word model (41 MB)…"
+        statusTv.text = "Downloading wake-word model (124 MB)…"
         Thread {
             try {
-                val zipUrl = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
+                val zipUrl = "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip"
                 val tmpZip = File(cacheDir, "vosk.zip")
-                val conn = URL(zipUrl).openConnection() as HttpURLConnection
-                conn.instanceFollowRedirects = true
-                conn.connectTimeout = 30_000
-                conn.readTimeout = 120_000
+                // Browser UA required: the host answers Java's default Agent
+                // with an error page instead of the zip (same trap as before).
+                var conn = URL(zipUrl).openConnection() as HttpURLConnection
+                var redirects = 0
+                while (true) {
+                    conn.connectTimeout = 30_000
+                    conn.readTimeout = 120_000
+                    conn.instanceFollowRedirects = false
+                    conn.setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+                            "(KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36 MitsuAndroid"
+                    )
+                    val code = conn.responseCode
+                    if (code in 300..399 && redirects < 6) {
+                        val loc = conn.getHeaderField("Location")
+                        conn.disconnect()
+                        if (loc.isNullOrBlank()) break
+                        conn = (URL(URL(zipUrl), loc).openConnection() as HttpURLConnection)
+                        redirects++
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        conn.disconnect()
+                        throw IllegalStateException("HTTP $code downloading wake-word model")
+                    }
+                    break
+                }
+                android.util.Log.i("WakeDownload", "HTTP ${conn.responseCode} len=${conn.contentLengthLong}")
                 conn.inputStream.use { input ->
                     tmpZip.outputStream().use { out -> input.copyTo(out) }
                 }
+                conn.disconnect()
                 val dest = WakeWordService.modelDir(this)
                 val staging = File(filesDir, "vosk-model.tmp")
                 if (staging.exists()) staging.deleteRecursively()
                 staging.mkdirs()
+                var extracted = 0
                 ZipInputStream(tmpZip.inputStream()).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        val rel = entry.name
-                            .removePrefix("vosk-model-small-en-us-0.15/")
+                        extracted++
+                        // Strip the archive's top-level model folder generically
+                        // (vosk-model-small-.../, vosk-model-en-us-0.22-lgraph/, ...).
+                        val rel = if (entry.name.startsWith("vosk-model") && entry.name.contains("/")) {
+                            entry.name.substringAfter("/")
+                        } else {
+                            entry.name
+                        }
                         if (rel.isNotBlank() && !rel.contains("..")) {
                             val outFile = File(staging, rel)
                             if (entry.isDirectory) {
@@ -1482,6 +2153,11 @@ class MainActivity : AppCompatActivity() {
                         zis.closeEntry()
                         entry = zis.nextEntry
                     }
+                }
+                if (extracted == 0) {
+                    throw IllegalStateException(
+                        "Downloaded file was not a valid model archive (HTTP page?)"
+                    )
                 }
                 if (dest.exists()) dest.deleteRecursively()
                 if (!staging.renameTo(dest)) {
@@ -1497,6 +2173,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (t: Throwable) {
+                android.util.Log.e("WakeDownload", "wake-word download failed", t)
                 runOnUiThread {
                     statusTv.text = "Wake-word download failed: ${t.message ?: "network error"}"
                 }
@@ -1517,21 +2194,84 @@ class MainActivity : AppCompatActivity() {
             return
         }
         voice.initTts()
-        val ok = voice.listen(
-            onText = { heard ->
-                runOnUiThread {
-                    inputText.setText(heard)
-                    sendUserText(heard)
+        // The wake-word service holds the mic while listening; recording
+        // through the system recognizer at the same time fails. Pause it
+        // for this dictation and resume afterwards.
+        val wasWaking = WakeWordService.isRunning(this) &&
+            prefs().getBoolean("wake_enabled", false)
+        if (wasWaking) {
+            stopService(Intent(this, WakeWordService::class.java))
+        }
+        fun resumeWake() {
+            if (wasWaking) startWakeService()
+        }
+        val doListen = Runnable {
+            val ok = voice.listen(
+                onText = { heard ->
+                    resumeWake()
+                    runOnUiThread {
+                        inputText.setText(heard)
+                        sendUserText(heard)
+                    }
+                },
+                onError = { msg ->
+                    resumeWake()
+                    runOnUiThread { addSystem(msg) }
                 }
-            },
-            onError = { msg -> runOnUiThread { addSystem(msg) } }
+            )
+            if (!ok) {
+                resumeWake()
+                addSystem("Speech recognition isn't available on this device.")
+            }
+        }
+        if (wasWaking) {
+            // Give Vosk a moment to release the microphone.
+            Thread {
+                try { Thread.sleep(450) } catch (_: Exception) {}
+                runOnUiThread { doListen.run() }
+            }.start()
+        } else {
+            doListen.run()
+        }
+    }
+
+    /** A command executed by the wake service in the background: show it
+     *  in the chat (the service already spoke the result). */
+    private fun showExternalResult(userText: String, assistantText: String) {
+        val sess = current
+        if (sess != null) {
+            sess.messages.add(ChatMessage("user", userText))
+            sess.messages.add(ChatMessage("assistant", assistantText))
+            sess.updated = System.currentTimeMillis()
+            persistCurrent()
+        }
+        addBubble("user", userText, msgIndex = sess?.messages?.size?.minus(2) ?: -1)
+        addBubble(
+            "assistant", assistantText,
+            msgIndex = sess?.messages?.lastIndex ?: -1
         )
-        if (!ok) addSystem("Speech recognition isn't available on this device.")
+        logActivity("Voice: " + userText.take(48))
+        scrollDown()
     }
 
     private fun registerWakeReceiver() {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == WakeWordService.ACTION_RESULT) {
+                    val userText = intent.getStringExtra("user_text")
+                    val assistantText = intent.getStringExtra("assistant_text")
+                    if (!userText.isNullOrBlank() && !assistantText.isNullOrBlank()) {
+                        runOnUiThread { showExternalResult(userText, assistantText) }
+                    } else if (!userText.isNullOrBlank()) {
+                        // Open-ended chat transcript from the wake service.
+                        if (isResumedNow()) {
+                            runOnUiThread { sendUserText(userText) }
+                        } else {
+                            pendingTranscript = userText
+                        }
+                    }
+                    return
+                }
                 if (intent?.action == WakeWordService.ACTION_WAKE) {
                     if (isResumedNow()) {
                         startVoiceInput()
@@ -1550,6 +2290,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val filter = IntentFilter(WakeWordService.ACTION_WAKE)
+        filter.addAction(WakeWordService.ACTION_RESULT)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(
                 receiver, filter, Context.RECEIVER_NOT_EXPORTED

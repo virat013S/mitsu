@@ -28,7 +28,24 @@ import kotlin.math.abs
  */
 object PhoneActions {
 
-    fun handle(activity: Activity, raw: String): String? {
+    /** Start an activity from Activity or service context alike. */
+    private fun start(ctx: Context, intent: Intent) {
+        if (ctx !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(intent)
+    }
+
+    private fun requestPerm(ctx: Context, perm: String, code: Int) {
+        if (ctx is Activity) {
+            ctx.requestPermissions(arrayOf(perm), code)
+        } else {
+            try {
+                start(ctx, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${ctx.packageName}")))
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun handle(ctx: Context, raw: String): String? {
         val text = raw.trim()
         val low = text.lowercase()
 
@@ -48,7 +65,7 @@ object PhoneActions {
                 cal.get(Calendar.YEAR))
         }
         if (low.contains("battery")) {
-            val bm = activity.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
             val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
             return if (pct >= 0) "Battery is at $pct percent." else "Battery level unknown."
         }
@@ -61,7 +78,7 @@ object PhoneActions {
             }
         }
         if (low.contains("notification")) {
-            val notes = MitsuNotificationListener.latest(activity)
+            val notes = MitsuNotificationListener.latest(ctx)
             if (notes.isEmpty()) {
                 return "I can't see any notifications right now. " +
                     "Enable Notification access for Mitsu in Settings if you want me to read them."
@@ -83,16 +100,16 @@ object PhoneActions {
         if (low == "torch on" || low == "turn on torch" || low == "flashlight on" ||
             low == "turn the torch on"
         ) {
-            return setTorch(activity, true)
+            return setTorch(ctx, true)
         }
         if (low == "torch off" || low == "turn off torch" || low == "flashlight off" ||
             low == "turn the torch off"
         ) {
-            return setTorch(activity, false)
+            return setTorch(ctx, false)
         }
 
         // --- volume ----------------------------------------------------------
-        val am = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (low == "volume up" || low == "turn volume up") {
             am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
             return "Volume up."
@@ -106,7 +123,7 @@ object PhoneActions {
             return "Muted."
         }
         if (low.startsWith("brightness")) {
-            return setBrightness(activity, low)
+            return setBrightness(ctx, low)
         }
 
         // --- alarm -----------------------------------------------------------
@@ -123,21 +140,25 @@ object PhoneActions {
                 putExtra(AlarmClock.EXTRA_SKIP_UI, false)
             }
             return try {
-                activity.startActivity(intent)
+                start(ctx, intent)
                 "Alarm set for %d:%02d — %s.".format(hour, min, label)
             } catch (_: Exception) {
                 "No clock app could take that alarm."
             }
         }
 
+        // --- lock screen -----------------------------------------------------
+        if (Regex("""^lock(\s+the)?\s+(screen|phone)$""").matches(low) ||
+            low == "lock the screen" || low == "lock screen" ||
+            low == "lock my phone" || low == "lock my screen" ||
+            low == "lock the phone"
+        ) {
+            return lockScreen(ctx)
+        }
+
         // --- camera ------------------------------------------------------------
         if (low == "take a photo" || low == "take photo" || low == "open camera") {
-            return try {
-                activity.startActivity(Intent(MediaStore.ACTION_IMAGE_CAPTURE))
-                "Camera opened."
-            } catch (_: Exception) {
-                "No camera app found."
-            }
+            return openCamera(ctx)
         }
 
         // --- tap / type via accessibility --------------------------------------
@@ -159,24 +180,24 @@ object PhoneActions {
         // --- call / message ------------------------------------------------------
         val callMatch = Regex("""(?:call|phone)\s+(.+)""").find(low)
         if (callMatch != null && !low.contains("call me")) {
-            return doCall(activity, callMatch.groupValues[1].trim())
+            return doCall(ctx, callMatch.groupValues[1].trim())
         }
         val msgMatch = Regex("""(?:message|text|sms)\s+(.+?)\s+(.+)""").find(text.lowercase())
         if (msgMatch != null) {
             val who = msgMatch.groupValues[1].trim()
             val body = text.substring(text.lowercase().indexOf(who.lowercase()) + who.length).trim()
-            return doMessage(activity, who, body)
+            return doMessage(ctx, who, body)
         }
 
         // --- open app --------------------------------------------------------------
         val openMatch = Regex("""(?:open|launch|start)\s+(.+)""").find(low)
         if (openMatch != null) {
             val query = openMatch.groupValues[1].trim()
-            val pkg = findApp(activity, query)
+            val pkg = findApp(ctx, query)
             if (pkg != null) {
-                val intent = activity.packageManager.getLaunchIntentForPackage(pkg)
+                val intent = ctx.packageManager.getLaunchIntentForPackage(pkg)
                 if (intent != null) {
-                    activity.startActivity(intent)
+                    start(ctx, intent)
                     return "Opening $query."
                 }
             }
@@ -186,11 +207,79 @@ object PhoneActions {
         return null
     }
 
+    private fun lockScreen(ctx: Context): String {
+        // 1) Accessibility global action (needs Mitsu's accessibility service on).
+        val svc = MitsuAccessibilityService.instance
+        if (svc != null && svc.lockScreen()) {
+            return "Locking your screen now."
+        }
+        // 2) Device admin force-lock (needs the user-approved admin activation).
+        try {
+            val dpm = ctx.getSystemService(Context.DEVICE_POLICY_SERVICE)
+                as android.app.admin.DevicePolicyManager
+            val admin = android.content.ComponentName(ctx, LockAdminReceiver::class.java)
+            if (dpm.isAdminActive(admin)) {
+                dpm.lockNow()
+                return "Locking your screen now."
+            }
+        } catch (_: Exception) {
+        }
+        // 3) Ask once via the system device-admin prompt (user approves there);
+        //    after activating, "lock the screen" works from anywhere.
+        try {
+            val admin = android.content.ComponentName(ctx, LockAdminReceiver::class.java)
+            val intent = Intent(android.app.admin.DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                putExtra(android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin)
+                putExtra(
+                    android.app.admin.DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                    "Lets Mitsu lock your screen when you say “Hey Mitsu, lock the screen”. " +
+                        "It can only lock — nothing else."
+                )
+            }
+            start(ctx, intent)
+            return "Lock needs one approval first — tap Activate on the system screen, " +
+                "then say “lock the screen” again. (Or enable Mitsu in Settings → Accessibility.)"
+        } catch (_: Exception) {
+            return "I can't lock the screen yet. Enable Mitsu in Settings → Accessibility, " +
+                "or activate Mitsu as a device admin in Settings → Security → Device admins."
+        }
+    }
+
+    private fun openCamera(ctx: Context): String {
+        // 1) Standard capture intent (resolves via <queries> on Android 11+).
+        try {
+            start(ctx, Intent(MediaStore.ACTION_IMAGE_CAPTURE))
+            return "Camera opened — take your shot there."
+        } catch (_: Exception) {
+        }
+        // 2) Known camera packages per OEM.
+        val pkgs = listOf(
+            "com.android.camera2", "com.google.android.GoogleCamera",
+            "org.codeaurora.snapcam", "com.vivo.camera",
+            "com.oppo.camera", "com.coloros.camera",
+            "com.samsung.android.camera", "com.oneplus.camera",
+            "com.huawei.camera", "com.xiaomi.camera"
+        )
+        for (pkg in pkgs) {
+            val intent = ctx.packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                return try {
+                    start(ctx, intent)
+                    "Camera opened."
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+            }
+        }
+        return "No camera app could be opened on this phone. " +
+            "Open your camera app manually, or grant Mitsu the Camera permission in Settings."
+    }
+
     // ------------------------------------------------------------------ helpers
 
-    private fun setTorch(activity: Activity, on: Boolean): String {
+    private fun setTorch(ctx: Context, on: Boolean): String {
         return try {
-            val cm = activity.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
             var done = false
             for (id in cm.cameraIdList) {
                 val flash = cm.getCameraCharacteristics(id)
@@ -208,18 +297,18 @@ object PhoneActions {
         }
     }
 
-    private fun setBrightness(activity: Activity, low: String): String {
-        if (!Settings.System.canWrite(activity)) {
+    private fun setBrightness(ctx: Context, low: String): String {
+        if (!Settings.System.canWrite(ctx)) {
             try {
-                activity.startActivity(
-                    Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${activity.packageName}"))
+                start(ctx, 
+                    Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${ctx.packageName}"))
                 )
             } catch (_: Exception) {}
             return "Brightness control needs the 'modify system settings' permission — opened that settings page for you."
         }
         return try {
             val cur = Settings.System.getInt(
-                activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 100)
+                ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 100)
             val next = when {
                 low.contains("up") || low.contains("increase") || low.contains("brighter") -> (cur + 40).coerceAtMost(255)
                 low.contains("down") || low.contains("decrease") || low.contains("dimmer") -> (cur - 40).coerceAtLeast(10)
@@ -228,24 +317,26 @@ object PhoneActions {
                     m?.groupValues?.get(1)?.toIntOrNull()?.let { (it * 255 / 100).coerceIn(10, 255) } ?: cur
                 }
             }
-            Settings.System.putInt(activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, 0)
-            Settings.System.putInt(activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS, next)
+            Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, 0)
+            Settings.System.putInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, next)
             "Brightness set to about ${next * 100 / 255} percent."
         } catch (t: Throwable) {
             "Couldn't change brightness: ${t.message ?: "error"}"
         }
     }
 
-    private fun resolveNumber(activity: Activity, who: String): Pair<String, String>? {
+    private fun resolveNumber(ctx: Context, who: String): Pair<String, String>? {
         // Direct number?
         val digits = who.replace(" ", "").replace("-", "")
         if (digits.matches(Regex("""\+?\d{5,15}"""))) return who to digits
-        if (activity.checkSelfPermission(Manifest.permission.READ_CONTACTS) !=
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             return null
         }
-        val cursor = activity.contentResolver.query(
+        val want = who.lowercase().trim()
+        // Exact-ish LIKE match first.
+        val likeCursor = ctx.contentResolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
             arrayOf(
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
@@ -254,30 +345,78 @@ object PhoneActions {
             "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
             arrayOf("%$who%"),
             null
-        ) ?: return null
-        cursor.use {
+        )
+        likeCursor?.use {
             if (it.moveToFirst()) {
                 val name = it.getString(0) ?: who
                 val num = it.getString(1) ?: return null
                 return name to num
             }
         }
-        return null
+        // Fuzzy fallback: speech recognition mangles names ("Dad" heard as
+        // "dead", "Mom" as "mum"). Pick the closest contact by edit
+        // distance, comparing both the full name and its first word.
+        val cursor = ctx.contentResolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            ),
+            null, null, null
+        ) ?: return null
+        var bestName: String? = null
+        var bestNum: String? = null
+        var bestDist = Int.MAX_VALUE
+        cursor.use {
+            while (it.moveToNext()) {
+                val name = it.getString(0)?.trim().orEmpty()
+                val num = it.getString(1)?.trim().orEmpty()
+                if (name.isEmpty() || num.isEmpty()) continue
+                val lower = name.lowercase()
+                val first = lower.split(" ").firstOrNull().orEmpty()
+                val dist = minOf(editDistance(want, lower), editDistance(want, first))
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestName = name
+                    bestNum = num
+                }
+            }
+        }
+        val threshold = if (want.length <= 4) 1 else 2
+        return if (bestName != null && bestDist <= threshold) {
+            android.util.Log.i("PhoneActions", "fuzzy contact: '$who' -> '$bestName' (dist=$bestDist)")
+            bestName!! to bestNum!!
+        } else {
+            null
+        }
     }
 
-    private fun doCall(activity: Activity, who: String): String {
-        val (name, number) = resolveNumber(activity, who)
+    private fun editDistance(a: String, b: String): Int {
+        val dp = Array(a.length + 1) { IntArray(b.length + 1) }
+        for (i in 0..a.length) dp[i][0] = i
+        for (j in 0..b.length) dp[0][j] = j
+        for (i in 1..a.length) {
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[i][j] = minOf(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
+            }
+        }
+        return dp[a.length][b.length]
+    }
+
+    private fun doCall(ctx: Context, who: String): String {
+        val (name, number) = resolveNumber(ctx, who)
             ?: return "I couldn't find a contact or number for $who. " +
                 "Grant Contacts permission in Settings, or say the number."
         return try {
-            if (activity.checkSelfPermission(Manifest.permission.CALL_PHONE) ==
+            if (ctx.checkSelfPermission(Manifest.permission.CALL_PHONE) ==
                 PackageManager.PERMISSION_GRANTED
             ) {
-                activity.startActivity(Intent(Intent.ACTION_CALL, Uri.parse("tel:$number")))
+                start(ctx, Intent(Intent.ACTION_CALL, Uri.parse("tel:$number")))
                 "Calling $name."
             } else {
-                activity.requestPermissions(arrayOf(Manifest.permission.CALL_PHONE), 41)
-                activity.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")))
+                requestPerm(ctx, Manifest.permission.CALL_PHONE, 41)
+                start(ctx, Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")))
                 "Opening the dialer for $name — tap call (grant phone permission and I'll dial directly)."
             }
         } catch (t: Throwable) {
@@ -285,15 +424,15 @@ object PhoneActions {
         }
     }
 
-    private fun doMessage(activity: Activity, whoRaw: String, body: String): String {
+    private fun doMessage(ctx: Context, whoRaw: String, body: String): String {
         val who = whoRaw.trim().trim(',', ':')
         val cleanBody = body.trim().trimStart(':', ',')
         if (cleanBody.isBlank()) return "Say it like: message Mom running late."
-        val (name, number) = resolveNumber(activity, who)
+        val (name, number) = resolveNumber(ctx, who)
             ?: return "I couldn't find a contact or number for $who."
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val sm = activity.getSystemService(SmsManager::class.java)
+                val sm = ctx.getSystemService(SmsManager::class.java)
                 sm?.sendTextMessage(number, null, cleanBody, null, null)
             } else {
                 @Suppress("DEPRECATION")
@@ -301,11 +440,11 @@ object PhoneActions {
             }
             "Message sent to $name."
         } catch (_: SecurityException) {
-            activity.requestPermissions(arrayOf(Manifest.permission.SEND_SMS), 42)
+            requestPerm(ctx, Manifest.permission.SEND_SMS, 42)
             try {
                 val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$number"))
                     .putExtra("sms_body", cleanBody)
-                activity.startActivity(intent)
+                start(ctx, intent)
                 "Opened your messaging app for $name — grant SMS permission and I'll send directly."
             } catch (t: Throwable) {
                 "Couldn't message $name: ${t.message ?: "error"}"
@@ -315,8 +454,8 @@ object PhoneActions {
         }
     }
 
-    private fun findApp(activity: Activity, query: String): String? {
-        val pm = activity.packageManager
+    private fun findApp(ctx: Context, query: String): String? {
+        val pm = ctx.packageManager
         val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(main, 0)
         val exact = apps.firstOrNull {

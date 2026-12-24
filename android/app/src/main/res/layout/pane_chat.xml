@@ -96,9 +96,11 @@
             android:imeOptions="actionSend"
             android:inputType="textCapSentences|textMultiLine"
             android:maxLines="4"
+            android:minHeight="44dp"
             android:paddingHorizontal="16dp"
-            android:paddingVertical="12dp"
+            android:paddingVertical="8dp"
             android:textColor="@color/mitsu_fg"
+            android:textSize="16sp"
             android:textColorHint="@color/mitsu_muted" />
 
         <Button

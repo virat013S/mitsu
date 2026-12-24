@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -2722,6 +2725,50 @@ async def ollama_rm(name: str):
     return {"ok": True, "msg": await S.remove(name)}
 
 
+_wake_launched_at = 0.0
+
+
+def _app_argv(cmd: str) -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.argv[0], cmd]
+    exe = shutil.which("mitsu")
+    if exe:
+        return [exe, cmd]
+    return [sys.executable, "-m", "mitsu", cmd]
+
+
+def _open_app_for_wake() -> None:
+    """No UI is connected: saying the wake word should OPEN the Mitsu
+    app window (connecting to this already-running server)."""
+    global _wake_launched_at
+    now = time.time()
+    if now - _wake_launched_at < 30:
+        return
+    _wake_launched_at = now
+    try:
+        subprocess.Popen(
+            _app_argv("native"),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception:
+        pass
+
+
+def _wake_fire(loop):
+    def fire(tag: str):
+        word, _, sc = tag.partition(":")
+        try:
+            score = round(float(sc), 2)
+        except ValueError:
+            score = 1.0
+        asyncio.run_coroutine_threadsafe(
+            broadcast({"type": "wake", "word": word, "score": score}), loop)
+        if not connected:
+            _open_app_for_wake()
+    return fire
+
+
 @app.get("/api/wake")
 async def wake_status():
     from ..voice import wake as W
@@ -2734,22 +2781,14 @@ async def wake_set(body: dict):
     from ..voice import wake as W
     if body.get("enabled"):
         loop = _a.get_running_loop()
-
-        def fire(tag: str):
-            word, _, sc = tag.partition(":")
-            try:
-                score = round(float(sc), 2)
-            except ValueError:
-                score = 1.0
-            _a.run_coroutine_threadsafe(
-                broadcast({"type": "wake", "word": word, "score": score}), loop)
         try:
-            W.start(on_wake=fire)
+            W.start(on_wake=_wake_fire(loop))
         except Exception as e:
-            from fastapi import HTTPException
             raise HTTPException(status_code=503, detail=str(e))
+        W.set_enabled_pref(True)
     else:
         W.stop()
+        W.set_enabled_pref(False)
     return W.status()
 
 
@@ -2888,6 +2927,15 @@ async def _start_background():
         except Exception:
             pass
     _a.create_task(_warm_ollama())
+
+    # Autostarted headless server: resume wake-word listening if the user
+    # left it on, so "hey mitsu" opens the app even before any UI loads.
+    try:
+        from ..voice import wake as _W
+        if _W.enabled_pref():
+            _W.start(on_wake=_wake_fire(_a.get_running_loop()))
+    except Exception:
+        pass
 
 
 if UI_DIR.exists():

@@ -16,7 +16,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from .default import (default_browser, find_named, open_default,
                       open_named)
@@ -300,6 +300,20 @@ def _normalise_url(value: str) -> str:
     return value
 
 
+def gmail_compose_url(to: str = "", subject: str = "", body: str = "") -> str:
+    """Gmail deep link that opens a prefilled compose window (draft only)."""
+    from .email import GMAIL_INBOX
+    base = GMAIL_INBOX.split("#")[0] + "#compose"
+    params = []
+    if to:
+        params.append("to=" + quote(to, safe="@._-"))
+    if subject:
+        params.append("su=" + quote(subject, safe=""))
+    if body:
+        params.append("body=" + quote(body, safe=""))
+    return base + ("?" + "&".join(params) if params else "")
+
+
 class BrowserSession:
     def __init__(self) -> None:
         self._pw = None
@@ -520,6 +534,25 @@ class BrowserSession:
         body = await page.inner_text("body")
         return {"ok": True, "url": page.url, "title": await page.title(),
                 "text": body[:12_000]}
+
+    async def gmail_compose(self, to: str = "", subject: str = "",
+                            body: str = "") -> dict:
+        """Open Gmail's compose window prefilled. NEVER sends: the user
+        reviews/edits and presses Send themselves."""
+        from .email import GMAIL_INBOX, _looks_signed_out
+        page = await self._ensure()
+        url = gmail_compose_url(to=to, subject=subject, body=body)
+        await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+        await page.wait_for_timeout(2500)
+        result = await self._snapshot(page)
+        if "accounts.google.com" in (page.url or ""):
+            result.update({"ok": False, "needs_login": True,
+                           "error": "Gmail isn't signed in in the Mitsu browser."})
+            return result
+        result["compose"] = True
+        result["to"] = to
+        result["subject"] = subject
+        return result
 
     async def unread_email(self, limit: int = 10) -> dict:
         """Read unread Gmail rows from the signed-in Mitsu profile."""
@@ -742,7 +775,8 @@ async def run(action: str, prefer: str = "", **kwargs) -> dict:
     async with _LOCK:
         result = await _run_once(session, action, prefer, **kwargs)
         retryable = action in {"open", "goto", "search", "type_search",
-                               "screenshot", "text", "email_unread"}
+                               "screenshot", "text", "email_unread",
+                               "gmail_compose"}
         for attempt in range(2):
             error = str(result.get("error") or "")
             crashed = ("has been closed" in error
@@ -815,6 +849,14 @@ async def _run_once(session: "BrowserSession", action: str, prefer: str,
                              "Ask me to open a page first; I will show it "
                              "there and read it separately.",
                 }
+        if action == "gmail_compose" and not target["drivable"]:
+            url = gmail_compose_url(to=str(kwargs.get("to") or ""),
+                                    subject=str(kwargs.get("subject") or ""),
+                                    body=str(kwargs.get("body") or ""))
+            result = await _default_only("goto", url=url,
+                                         prefer=prefer if prefer else "")
+            result["compose"] = True
+            return _focus_result(result, result.get("browser") or target["name"])
         if action == "email_unread" and not target["drivable"]:
             return {
                 "ok": False,
@@ -832,6 +874,11 @@ async def _run_once(session: "BrowserSession", action: str, prefer: str,
             result = await session.type_search(kwargs.get("query", ""))
         elif action == "email_unread":
             result = await session.unread_email(limit=kwargs.get("limit", 10))
+        elif action == "gmail_compose":
+            result = await session.gmail_compose(
+                to=str(kwargs.get("to") or ""),
+                subject=str(kwargs.get("subject") or ""),
+                body=str(kwargs.get("body") or ""))
         elif action == "click":
             result = await session.click(kwargs.get("target", ""))
         elif action == "screenshot":

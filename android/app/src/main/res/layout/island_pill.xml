@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:background="@drawable/card_bg"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingHorizontal="14dp"
+    android:paddingVertical="10dp">
+
+    <com.mitsu.app.CoreOrbView
+        android:id="@+id/islandOrb"
+        android:layout_width="44dp"
+        android:layout_height="44dp" />
+
+    <TextView
+        android:id="@+id/islandText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:maxWidth="230dp"
+        android:text="Listening…"
+        android:textColor="@color/mitsu_fg"
+        android:textSize="14sp" />
+
+    <com.mitsu.app.WaveView
+        android:id="@+id/islandWave"
+        android:layout_width="64dp"
+        android:layout_height="36dp"
+        android:layout_marginStart="12dp" />
+</LinearLayout>

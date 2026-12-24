@@ -84,6 +84,48 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content" />
 
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:text="Mitsu voice"
+                android:textColor="@color/mitsu_fg"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="The text-to-speech voice Mitsu speaks with"
+                android:textColor="@color/mitsu_muted" />
+
+            <Spinner
+                android:id="@+id/voiceSpinner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="Voice pitch"
+                android:textColor="@color/mitsu_muted" />
+
+            <SeekBar
+                android:id="@+id/pitchSeek"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="200" />
+
+            <Button
+                android:id="@+id/btnTestVoice"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Test voice" />
+
             <Switch
                 android:id="@+id/switchWake"
                 android:layout_width="match_parent"
@@ -97,7 +139,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Download wake-word model (41 MB)" />
+                android:text="Download wake-word model (124 MB)" />
 
             <TextView
                 android:id="@+id/wakeStatus"
@@ -105,6 +147,48 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:textColor="@color/mitsu_accent2" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="When you say “Hey Mitsu”, show:"
+                android:textColor="@color/mitsu_fg" />
+
+            <RadioGroup
+                android:id="@+id/wakeStyleGroup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp">
+
+                <RadioButton
+                    android:id="@+id/rbStyleIsland"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Dynamic Island pill (floating bubble)"
+                    android:textColor="@color/mitsu_fg" />
+
+                <RadioButton
+                    android:id="@+id/rbStyleGemini"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Gemini-style sheet (tall card)"
+                    android:textColor="@color/mitsu_fg" />
+
+                <RadioButton
+                    android:id="@+id/rbStyleApp"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Open the full Mitsu app"
+                    android:textColor="@color/mitsu_fg" />
+            </RadioGroup>
+
+            <Button
+                android:id="@+id/btnPermOverlay"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Floating island permission (display over apps)" />
 
             <TextView
                 android:layout_width="match_parent"

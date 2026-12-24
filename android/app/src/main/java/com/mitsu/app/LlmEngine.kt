@@ -27,17 +27,40 @@ class LlmEngine {
     var busy: Boolean = false
         private set
 
-    fun load(path: String) {
+    var lastBackend: String = "CPU"
+        private set
+
+    fun load(path: String, useGpu: Boolean = false, styleLine: String = "") {
         close()
-        val cfg = EngineConfig(modelPath = path, backend = Backend.CPU())
-        val eng = Engine(cfg)
-        eng.initialize()
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+        var eng: Engine? = null
+        var backendName = "CPU"
+        if (useGpu) {
+            try {
+                val gpuEng = Engine(
+                    EngineConfig(modelPath = path, backend = Backend.GPU())
+                )
+                gpuEng.initialize()
+                eng = gpuEng
+                backendName = "GPU"
+            } catch (t: Throwable) {
+                android.util.Log.w("LlmEngine", "GPU backend failed, falling back to CPU", t)
+                eng = null
+            }
+        }
+        if (eng == null) {
+            val cfg = EngineConfig(
+                modelPath = path,
+                backend = Backend.CPU(threads, threads)
+            )
+            eng = Engine(cfg)
+            eng.initialize()
+            backendName = "CPU"
+        }
+        lastBackend = backendName
         engine = eng
         val system = Contents.of(
-            "You are Mitsu, a helpful assistant living on the user's phone. " +
-                "Be concise and direct. You can also perform phone actions " +
-                "when the user asks (calls, messages, opening apps, torch, " +
-                "alarms) — those are handled by the app itself."
+            if (styleLine.isBlank()) IDENTITY else "$IDENTITY $styleLine"
         )
         conversation = eng.createConversation(
             ConversationConfig(systemInstruction = system)
@@ -47,6 +70,18 @@ class LlmEngine {
 
     fun unload() {
         close()
+    }
+
+    /** Blocking single-turn reply (used by the agent loop). Off UI thread. */
+    fun chatOnce(text: String): String {
+        val conv = conversation ?: throw IllegalStateException("No model loaded")
+        busy = true
+        try {
+            val msg = conv.sendMessage(text)
+            return extractText(msg)
+        } finally {
+            busy = false
+        }
     }
 
     private fun close() {
@@ -97,4 +132,18 @@ class LlmEngine {
         message.contents.contents
             .filterIsInstance<Content.Text>()
             .joinToString("") { it.text }
+
+    companion object {
+        const val IDENTITY =
+            "Your name is Mitsu — an AI assistant living on the user's Android phone. " +
+                "If the user asks who you are, answer that you are Mitsu. " +
+                "Never claim to be Qwen, Gemma, Llama, SmolLM, ChatGPT, Gemini, " +
+                "Claude, or any other model or company. If asked which model " +
+                "powers you, you may name that model, as Mitsu running on it. " +
+                "Today is 24 December 2026; your training may be out of date. " +
+                "For latest/current/recent versions, news or prices, say you need " +
+                "to check live sources rather than presenting old facts as current. " +
+                "Latest stable Android is 17 (June 2026); 15 (2024) and 16 (2025) are older. " +
+                "Be concise, direct, and helpful."
+    }
 }

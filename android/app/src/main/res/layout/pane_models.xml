@@ -22,6 +22,14 @@
         android:text="Downloaded once, runs fully offline on your phone. Bigger is smarter but slower and hungrier for RAM. Cloud answers are in Settings."
         android:textColor="@color/mitsu_muted" />
 
+    <Switch
+        android:id="@+id/switchGpu"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="GPU acceleration (faster on supported phones; falls back to CPU)"
+        android:textColor="@color/mitsu_fg" />
+
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"

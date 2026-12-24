@@ -88,3 +88,59 @@ def test_busy_real_profile_asks_before_reading_gmail(monkeypatch):
     assert reply is not None
     assert reply.approval is not None
     assert reply.approval["action"] == "browser_takeover"
+
+
+def test_gmail_compose_url_prefills_draft():
+    url = control.gmail_compose_url(
+        to="boss@example.com", subject="Leave request",
+        body="Dear Sir,\nPlease approve my holiday.")
+    assert url.startswith("https://mail.google.com/mail/u/0/#compose?")
+    assert "to=boss%40example.com" in url or "to=boss@example.com" in url
+    assert "su=Leave%20request" in url
+    assert "body=Dear%20Sir%2C%0APlease" in url
+
+
+def test_email_draft_opens_compose_and_never_sends(monkeypatch):
+    seen = {}
+
+    async def fake_run(action, **kwargs):
+        seen["action"] = action
+        seen.update(kwargs)
+        return {"ok": True, "compose": True}
+
+    monkeypatch.setattr(control, "run", fake_run)
+    reply = asyncio.run(agent._email_draft_action(
+        "write an email to my boss for holiday",
+        draft={"to": "", "subject": "Leave request",
+               "body": "Dear Sir,\nI request holiday leave."}))
+    assert reply is not None
+    assert seen["action"] == "gmail_compose"
+    assert seen["subject"] == "Leave request"
+    assert "haven't sent anything" in reply.text
+    assert "Dear Sir" in reply.text
+
+
+def test_email_draft_does_not_hijack_reading_or_chat():
+    assert asyncio.run(agent._email_draft_action(
+        "what are my unread emails", None, None, None, None, [])) is None
+    assert asyncio.run(agent._email_draft_action(
+        "the weather is nice today", None, None, None, None, [])) is None
+
+
+def test_email_draft_fallback_template_without_model():
+    draft = asyncio.run(agent._draft_email(
+        "write an email to my boss for holiday next week",
+        None, "no-such-provider-xyz", "no-model"))
+    assert draft["subject"] == "Leave request"
+    assert "leave" in draft["body"].lower()
+    assert draft["to"] == ""
+
+
+def test_wake_pref_persists(tmp_path, monkeypatch):
+    monkeypatch.setenv("MITSU_DATA_DIR", str(tmp_path))
+    from mitsu.voice import wake
+    assert wake.enabled_pref() is False
+    wake.set_enabled_pref(True)
+    assert wake.enabled_pref() is True
+    wake.set_enabled_pref(False)
+    assert wake.enabled_pref() is False

@@ -13,6 +13,37 @@ things, find files, open real apps, look at your screen when you ask, run tasks,
 and work in a project folder. It is a normal app you install and run, named
 Mitsu and nothing else.
 
+## What's new in 1.0.76
+
+**Android app — wake word that works in the background, setup, and voice.**
+"Hey Mitsu" now runs as a real background assistant: one free-form Vosk
+recognizer (larger English model, voice-recognition mic source, software
+gain for quiet speech) fuzzy-matches the wake phrase — including common
+mishearings of the name — and, in Dynamic Island or Gemini-sheet style,
+captures and executes the command *in the service* (call, message, open
+apps, torch, lock the screen, alarms, web search/browse) and speaks the
+result, without the app being open. The island needs the "display over
+other apps" permission; without it, commands still run and speak.
+First launch asks for your name, personality preset, wake style, and
+permissions. Startup speaks a time-of-day greeting ("Good afternoon,
+Mitsuki! What are we working on?"). Settings gained a **Mitsu voice**
+section: system voice picker (including the male **Dante** preset),
+pitch, speech rate, and a test-voice button. Also: lock-the-screen by
+voice (accessibility or device-admin, user-approved), fuzzy contact
+matching for misheard names ("dead" → Dad), latest-version questions
+answered from live web sources instead of stale model memory, chat
+session delete/rename and long-press message options (copy, edit &
+resend, speak, share, delete), a Gemini cloud preset, GPU-acceleration
+toggle for on-device models, and 429/503 retry on throttled gateways.
+
+**Desktop — runs at login, wake opens the app, email drafting.**
+`mitsu autostart` now starts the background server at login
+(`mitsu serve`, or `mitsu autostart --remove` to undo). The wake-word
+toggle is remembered across restarts, and saying the wake word with no
+Mitsu window open launches the app window against the running server.
+"Write an email to my boss for holiday" drafts the email with the model
+and opens it prefilled in Gmail's compose window — never sent for you.
+
 ## What it does
 
 - Listens continuously after startup. There is no wake word by default. The mic
@@ -127,6 +158,7 @@ rename draft.txt to final.txt
 make a folder called invoices
 delete old.txt
 save this to a file named notes.txt
+write an email to my boss for holiday
 open browser and type mitsu desktop agent
 open brave and search for arch linux news
 go to github.com
@@ -528,6 +560,10 @@ answers only to "mitsu" using a voiceprint of your own voice:
    `arecord`) or three enrolled samples, the toggle reports the real reason
    instead of pretending to listen. **Clear voiceprint** removes the stored
    samples.
+4. The toggle is remembered: a server started by login autostart resumes
+   listening on its own. Saying the wake word with no Mitsu window open
+   launches the app window (against the already-running server) instead
+   of speaking into the void.
 
 ## Skills
 
@@ -783,13 +819,22 @@ on-device model you download in-app (LiteRT-LM bundles, fully offline), or
 switch to cloud providers (Pollinations keyless, OpenRouter, or any
 OpenAI-compatible endpoint with your key, stored encrypted on the phone).
 Speech in/out uses the system recognizer and voices; "Hey Mitsu" wake-word
-listening runs on-device (Vosk) as a foreground service. Phone actions —
-calls, messages, opening apps/games, torch, alarms, volume/brightness,
-calculator, reading notifications and the screen, tapping/typing in other
-apps — are handled locally before the model sees the text, the same split
-as the desktop agent. Minimum Android 8; accessibility and notification
-access are opt-in in Android Settings. Connecting the phone to a desktop
-Mitsu (device link) comes later.
+listening runs on-device (Vosk, larger English model) as a foreground
+microphone service that keeps listening in the background — in island,
+Gemini-sheet, or full-app style — captures the command itself, executes
+it, and speaks the result. Phone actions — calls, messages, email and
+browser intents, opening apps/games, torch, alarms, volume/brightness,
+locking the screen, calculator, reading notifications and the screen,
+tapping/typing in other apps — are handled locally before the model
+sees the text, the same split as the desktop agent, with fuzzy contact
+matching for misheard names. The app greets you out loud on launch
+("Good morning/afternoon/evening, <your name>! What are we working
+on?"), first launch runs a setup for name, personality, wake style and
+permissions, and Settings → Mitsu voice picks the speaking voice
+(including the male Dante preset), pitch and rate. Minimum Android 8;
+accessibility, overlay and notification access are opt-in in Android
+Settings. Connecting the phone to a desktop Mitsu (device link) comes
+later.
 
 Every tagged release launches the packaged app with `--help`, runs `doctor`,
 and starts its server to check `/api/health` and the UI on Linux x64, Windows
@@ -805,9 +850,9 @@ Asahi) speech is unavailable until Piper publishes an arm64 build; listening
 still works. On Apple Silicon, install Rosetta 2 (`softwareupdate --install-rosetta`)
 and the x64 Piper binary runs under it.
 
-**Android is not supported.** It is a separate plan: the server/UI split maps
-onto a Termux backend plus a WebView shell, but voice, the tray, and app
-launching all need platform work. Not attempted here.
+Android is a separate codebase under `android/` (Kotlin, LiteRT-LM for the
+on-device brain, Vosk for the wake word); it shares no server with the
+desktop build and works without one.
 
 ## Install
 

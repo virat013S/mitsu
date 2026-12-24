@@ -8,6 +8,7 @@ discarded, nothing is saved or sent anywhere.
 """
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import threading
@@ -26,6 +27,28 @@ def _recorder() -> str | None:
     return shutil.which("parecord") or shutil.which("arecord")
 
 
+def _pref_path():
+    from ..core import paths as _cfg
+    return _cfg.data_dir() / "wake_pref.json"
+
+
+def enabled_pref() -> bool:
+    """Persisted wake toggle: so a headless autostart server resumes
+    listening after reboot without anyone opening the UI first."""
+    try:
+        return bool(json.loads(_pref_path().read_text()).get("enabled"))
+    except Exception:
+        return False
+
+
+def set_enabled_pref(enabled: bool) -> None:
+    try:
+        _pref_path().parent.mkdir(parents=True, exist_ok=True)
+        _pref_path().write_text(json.dumps({"enabled": bool(enabled)}))
+    except Exception:
+        pass
+
+
 def status() -> dict:
     from .enroll import enrolled as _enr
     try:
@@ -41,6 +64,7 @@ def status() -> dict:
         "mitsu_word": mitsu,
         "enrolled": mitsu,
         "listening": bool(_running),
+        "enabled_pref": enabled_pref(),
         "recorder": rec,
         "source": _SRC.get("name") or "",
     }

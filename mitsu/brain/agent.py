@@ -360,6 +360,9 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
             text = str(args.get("text") or "")
             if args.get("action") == "email_unread":
                 reply = await _email_action(text, None, [])
+            elif args.get("action") == "gmail_compose":
+                reply = await _email_draft_action(
+                    text, draft=args.get("args") or {})
             else:
                 reply = await _browser_action(text, None, [])
             if reply is None:
@@ -962,6 +965,8 @@ _EMAIL_WRITE = re.compile(
     r"\b(?:send|compose|write|draft|reply|forward|delete|archive|mark)\b",
     re.I,
 )
+_EMAIL_DRAFT_RE = re.compile(r"\b(?:e-?mail|gmail)\b", re.I)
+_EMAIL_DRAFT_VERB = re.compile(r"\b(?:write|draft|compose|send|prepare)\b", re.I)
 
 
 def _browser_prefer(name: str) -> str:
@@ -2167,6 +2172,7 @@ def _capabilities(text: str) -> AgentReply | None:
         "• open a real browser on your own default search engine, type your search, and show the results\n"
         "• play, pause, skip, and check music in your own player\n"
         "• read your unread Gmail in the browser you sign in to once\n"
+        "• draft emails for you (e.g. leave/holiday notes to your boss) and open them in Gmail compose — never sent without you pressing Send\n"
         "• type text, press keys, and use the clipboard on your desktop\n"
         "• move, copy, rename, trash files and create folders\n"
         "• edit files directly, or draft a code change for your approval\n"
@@ -3218,6 +3224,112 @@ def _busy_approval(result: dict, text: str, action: str,
         activity=["Waiting for your approval…"],
         approval=approval,
     )
+
+
+async def _email_draft_action(text: str, profile=None, provider_name=None,
+                              model=None, emit=None, activity=None,
+                              draft: dict | None = None) -> AgentReply | None:
+    """“Write an email to my boss for holiday”: draft it with the model,
+    then open it prefilled in Gmail's compose window. NEVER sent here —
+    the user reviews and presses Send themselves."""
+    if activity is None:
+        activity = []
+    if draft is None:
+        if not _EMAIL_DRAFT_RE.search(text) or not _EMAIL_DRAFT_VERB.search(text):
+            return None
+        if _EMAIL_READ.search(text) and not re.search(
+                r"\b(?:write|draft|compose|prepare)\b", text, re.I):
+            return None
+        draft = await _draft_email(text, profile, provider_name, model)
+    to = str(draft.get("to") or "")
+    subject = str(draft.get("subject") or "Request")
+    body = str(draft.get("body") or "")
+    await _say(emit, activity, "Drafting your email and opening Gmail compose…")
+    from ..browser.control import run as browser_run
+    result = await browser_run("gmail_compose", to=to, subject=subject, body=body)
+    busy = _busy_approval(result, text, "gmail_compose",
+                          {"to": to, "subject": subject, "body": body})
+    if busy:
+        return busy
+    draft_text = f"Subject: {subject}\n\n{body}"
+    if not result.get("ok"):
+        if result.get("needs_login"):
+            return AgentReply(
+                "Here's your draft — Gmail opened but isn't signed in yet in "
+                "the Mitsu browser. Sign in once there, then ask me again "
+                "and I'll open this same draft prefilled.\n\n" + draft_text,
+                "agent: email draft sign-in",
+                activity=["Draft ready; waiting for Gmail sign-in."],
+            )
+        return AgentReply(
+            "Here's your draft. I couldn't open Gmail compose "
+            f"({result.get('error') or 'unknown error'}), so nothing was "
+            "sent — copy this into your mail app:\n\n" + draft_text,
+            "agent: email draft compose failed",
+            activity=["Draft ready; compose failed."],
+        )
+    return AgentReply(
+        "I've opened your draft in Gmail's compose window — review it and "
+        "press Send yourself when you're happy. I haven't sent anything.\n\n"
+        + draft_text,
+        "agent: email draft",
+        activity=["Opened Gmail compose with your draft."],
+        memory_text=f"Drafted an email: {subject}",
+    )
+
+
+async def _draft_email(text: str, profile, provider_name, model) -> dict:
+    """Generate {to, subject, body} as JSON; template fallback offline."""
+    import json as _json
+    low = text.lower()
+    _addr = re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", text)
+    fallback = {
+        "to": _addr.group(0) if _addr else "",
+        "subject": ("Leave request" if re.search(r"holiday|leave|off work|vacation", low)
+                    else "Request"),
+        "body": (
+            "Dear Sir/Madam,\n\n"
+            "I am writing to request leave. I will make sure my work is "
+            "covered and everything is handed over before I go.\n\n"
+            "Thank you for your understanding. Please let me know if you "
+            "need any further information.\n\n"
+            "Kind regards"
+        ),
+    }
+    try:
+        from ..providers.base import ChatMessage
+        from ..providers.registry import get_provider, smart_default
+        if not provider_name or provider_name == "auto":
+            d = smart_default()
+            provider_name, model = d["provider"], model or d["model"]
+        elif not model:
+            from ..providers.registry import resolve_model
+            model = resolve_model(provider_name, "")
+        system = (
+            "Write the email the user asked for. Reply with ONLY a JSON object "
+            '{"to":"<address or empty>","subject":"...","body":"..."} with no '
+            "markdown. Be polite and professional, use only details the user "
+            "gave (never invent dates, names or addresses), keep it short."
+        )
+        res = await asyncio.wait_for(
+            get_provider(provider_name).chat(
+                [ChatMessage(role="system", content=system),
+                 ChatMessage(role="user", content=text)],
+                model or "", max_tokens=700, temperature=0.4),
+            timeout=120 if provider_name == "ollama" else 45)
+        raw = res.text or ""
+        start, end = raw.find("{"), raw.rfind("}")
+        if start >= 0 and end > start:
+            obj = _json.loads(raw[start:end + 1])
+            if str(obj.get("body") or "").strip():
+                return {
+                    "to": str(obj.get("to") or fallback["to"]),
+                    "subject": str(obj.get("subject") or fallback["subject"]),
+                    "body": str(obj.get("body")).strip(),
+                }
+    except Exception:
+        pass
+    return fallback
 
 
 async def _email_action(text: str, emit: Emit,
@@ -4357,6 +4469,11 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
 
     reply = await _desk_action(text, profile, mem, provider_name, model,
                                emit, activity)
+    if reply:
+        return finalize(reply)
+
+    reply = await _email_draft_action(text, profile, provider_name, model,
+                                      emit, activity)
     if reply:
         return finalize(reply)
 

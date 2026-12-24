@@ -42,7 +42,9 @@ def build_parser() -> argparse.ArgumentParser:
     li = sub.add_parser("listen", help="mic -> transcribe -> chat")
     li.add_argument("seconds", nargs="?", type=int, default=30)
     li.add_argument("--voice", default=None)
-    sub.add_parser("autostart", help="install login autostart (.desktop / shortcut)")
+    _as = sub.add_parser("autostart", help="install login autostart (.desktop / shortcut)")
+    _as.add_argument("--remove", action="store_true",
+                     help="remove login autostart (Mitsu stops starting at login)")
     su = sub.add_parser("su", help="super user: setup <pass> | unlock <pass> | disable | status")
     su.add_argument("action", choices=["setup", "unlock", "disable", "status"])
     su.add_argument("passphrase", nargs="?", default="")
@@ -233,6 +235,30 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.cmd == "autostart":
         import pathlib
+        if getattr(args, "remove", False):
+            removed = []
+            if sys.platform == "win32":
+                try:
+                    import winreg
+                    key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                         r"Software\Microsoft\Windows\CurrentVersion\Run", 0,
+                                         winreg.KEY_SET_VALUE)
+                    winreg.DeleteValue(key, "Mitsu")
+                    removed.append("HKCU Run\\Mitsu")
+                except Exception:
+                    pass
+            elif sys.platform == "darwin":
+                f = pathlib.Path("~/Library/LaunchAgents/com.mitsu.app.plist").expanduser()
+                if f.exists():
+                    f.unlink()
+                    removed.append(str(f))
+            else:
+                f = pathlib.Path("~/.config/autostart/mitsu.desktop").expanduser()
+                if f.exists():
+                    f.unlink()
+                    removed.append(str(f))
+            print("autostart removed:", ", ".join(removed) if removed else "nothing installed")
+            return
         if sys.platform == "win32":
             import winreg
             key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
@@ -264,9 +290,9 @@ def main(argv: list[str] | None = None) -> None:
                          capture_output=True, timeout=20)
                 except Exception:
                     pass
-                cmd = f'"{target}"'
+                cmd = f'"{target}" serve'
             else:
-                cmd = f'"{sys.executable}" "{pathlib.Path(__file__).resolve()}"'
+                cmd = f'"{sys.executable}" "{pathlib.Path(__file__).resolve()}" serve'
             winreg.SetValueEx(key, "Mitsu", 0, winreg.REG_SZ, cmd)
             print("autostart + Start Menu + `mitsu` command installed")
             return
@@ -280,10 +306,10 @@ def main(argv: list[str] | None = None) -> None:
             if getattr(sys, "frozen", False):
                 inner = pathlib.Path(sys.argv[0]).resolve()
                 bundle = next((p for p in inner.parents if p.suffix == ".app"), None)
-                argv = (["/usr/bin/open", "-a", str(bundle)] if bundle
-                        else [str(inner)])
+                argv = (["/usr/bin/open", "-a", str(bundle), "--args", "serve"] if bundle
+                        else [str(inner), "serve"])
             else:
-                argv = [sys.executable, str(pathlib.Path(__file__).resolve())]
+                argv = [sys.executable, str(pathlib.Path(__file__).resolve()), "serve"]
             target = agents / "com.mitsu.app.plist"
             target.write_bytes(plistlib.dumps({
                 "Label": "com.mitsu.app",
@@ -303,7 +329,8 @@ def main(argv: list[str] | None = None) -> None:
         desk.write_text(
             "[Desktop Entry]\nType=Application\nName=Mitsu\n"
             f"Icon={icon}\n"
-            f"Exec={exe}\n"
+            f"Exec={exe} serve\n"
+            "Comment=Run Mitsu in the background at login (say “mitsu” to open it)\n"
             "Terminal=false\nX-GNOME-Autostart-enabled=true\n")
         apps = pathlib.Path("~/.local/share/applications/mitsu.desktop").expanduser()
         apps.parent.mkdir(parents=True, exist_ok=True)
