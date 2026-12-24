@@ -84,12 +84,17 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { startVoiceInput() }
             }
         }
-        startOrbPulse()
         renderCurrentSession()
         logActivity("Mitsu started")
+        // Attach/detach only AFTER all wiring: findViewById cannot see
+        // views inside detached panes, and every wire* call above relies
+        // on finding them while all panes are still in the hierarchy.
+        showPane(0)
         refreshModelRows()
         updateEngineStatus()
-        maybeAutoLoadModel()
+        // NOTE: no auto-load of the on-device model at startup — loading
+        // hundreds of MB into RAM during launch made the UI freeze.
+        // Models load on demand from the Models tab.
         syncWakeSwitchFromService()
         registerWakeReceiver()
         if (intent?.getBooleanExtra(EXTRA_WAKE, false) == true) {
@@ -99,9 +104,33 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        try {
+            (findViewById<View>(R.id.coreOrb) as? CoreOrbView)?.startAnim()
+            (findViewById<View>(R.id.waveView) as? WaveView)?.startAnim()
+        } catch (_: Exception) {
+        }
         if (pendingWakeListen) {
             pendingWakeListen = false
             startVoiceInput()
+        }
+    }
+
+    override fun onStop() {
+        try {
+            (findViewById<View>(R.id.coreOrb) as? CoreOrbView)?.stopAnim()
+            (findViewById<View>(R.id.waveView) as? WaveView)?.stopAnim()
+        } catch (_: Exception) {
+        }
+        super.onStop()
+    }
+
+    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+        super.onRestoreInstanceState(savedInstanceState)
+        // Framework restores the bottom-nav selection after onCreate;
+        // re-assert Home so highlight and visible pane never disagree.
+        try {
+            showPane(0)
+        } catch (_: Exception) {
         }
     }
 
@@ -320,23 +349,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startOrbPulse() {
-        if (!animationsEnabled()) return
-        val orb = findViewById<View>(R.id.orbDot) ?: return
-        val sx = ObjectAnimator.ofFloat(orb, "scaleX", 1f, 1.22f)
-        val sy = ObjectAnimator.ofFloat(orb, "scaleY", 1f, 1.22f)
-        sx.repeatCount = ObjectAnimator.INFINITE
-        sx.repeatMode = ObjectAnimator.REVERSE
-        sy.repeatCount = ObjectAnimator.INFINITE
-        sy.repeatMode = ObjectAnimator.REVERSE
-        sx.duration = 1400
-        sy.duration = 1400
-        orbAnimator = AnimatorSet().apply {
-            playTogether(sx, sy)
-            start()
-        }
-    }
-
     private fun startThinking(): TextView {
         val tv = addBubble("assistant", "● ● ●")
         tv.setTextColor(Color.parseColor("#7db9ff"))
@@ -358,7 +370,7 @@ class MainActivity : AppCompatActivity() {
         thinkingView = null
     }
 
-    private fun addBubble(role: String, text: String): TextView {
+    private fun addBubble(role: String, text: String, animate: Boolean = true): TextView {
         val tv = TextView(this)
         tv.text = text
         tv.textSize = 15f
@@ -402,7 +414,7 @@ class MainActivity : AppCompatActivity() {
         tv.layoutParams = lp
         tv.maxWidth = maxW
         msgList.addView(tv)
-        if (animationsEnabled()) {
+        if (animate && animationsEnabled()) {
             try {
                 tv.startAnimation(
                     AnimationUtils.loadAnimation(this, R.anim.bubble_in)
@@ -421,7 +433,13 @@ class MainActivity : AppCompatActivity() {
         msgList.removeAllViews()
         val sess = current
         chatTitle.text = sess?.title ?: "Mitsu"
-        sess?.messages?.forEach { addBubble(it.role, it.text) }
+        // Cap + no entry animation for history: re-inflating a long
+        // transcript with per-bubble animations froze the UI on launch.
+        val history = sess?.messages?.takeLast(60).orEmpty()
+        if ((sess?.messages?.size ?: 0) > history.size) {
+            addBubble("system", "Showing your ${history.size} most recent messages.", animate = false)
+        }
+        history.forEach { addBubble(it.role, it.text, animate = false) }
         if ((sess?.messages?.size ?: 0) == 0) {
             addSystem(
                 "Hi, I'm Mitsu on your phone. Ask me things, or try phone " +
@@ -457,11 +475,22 @@ class MainActivity : AppCompatActivity() {
     // --------------------------------------------------------------- sessions
 
     private fun loadSessions() {
-        sessions = HistoryStore.loadAll(this)
-        if (sessions.isEmpty()) {
-            sessions.add(ChatSession())
-        }
-        current = sessions.first()
+        // Parse history off the main thread: a long chat file used to
+        // stall launch for seconds on slower devices.
+        val seed = ChatSession()
+        sessions = mutableListOf(seed)
+        current = seed
+        Thread {
+            val loaded = HistoryStore.loadAll(this)
+            if (loaded.isNotEmpty()) {
+                runOnUiThread {
+                    sessions = loaded
+                    current = loaded.first()
+                    renderCurrentSession()
+                    updateHomeCards()
+                }
+            }
+        }.start()
     }
 
     private fun persistCurrent() {
@@ -486,23 +515,28 @@ class MainActivity : AppCompatActivity() {
     private fun paneFrame(): android.widget.FrameLayout =
         findViewById(R.id.paneFrame)
 
+    private var paneViews: List<View> = emptyList()
+
     private fun showPane(index: Int) {
+        // Attach/detach panes instead of toggling visibility: on some
+        // devices (Android 16 / Vivo) GONE panes kept drawing through
+        // retained hardware layers. A detached view cannot draw.
+        // Pane views are captured once at wiring time (before the first
+        // detach), because after detaching, frame.childCount is 1 and
+        // index-based lookup would break.
         val frame = paneFrame()
-        var shown: View? = null
-        for (i in 0 until frame.childCount) {
-            val child = frame.getChildAt(i)
-            val visible = i == index
-            child.visibility = if (visible) View.VISIBLE else View.GONE
-            if (visible) shown = child
-        }
-        if (shown != null && animationsEnabled()) {
-            try {
-                shown.startAnimation(
-                    AnimationUtils.loadAnimation(this, R.anim.fade_slide_up)
-                )
-            } catch (_: Exception) {
-            }
-        }
+        val target = paneViews.getOrNull(index)
+        android.util.Log.i(
+            "MitsuNav",
+            "showPane($index) children=${frame.childCount} " +
+                "target=${target?.javaClass?.simpleName}#${target?.let { System.identityHashCode(it).toString(16) }}"
+        )
+        if (target == null) return
+        frame.removeAllViews()
+        target.visibility = View.VISIBLE
+        frame.addView(target)
+        // No pane-switch animation: detach/attach + animation layers
+        // caused half-drawn mixed frames on some devices.
         if (index == 1) scrollDown()
         syncNavSelection(index)
     }
@@ -541,6 +575,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun wireNavigation() {
+        // Capture pane roots while all are still attached (showPane(0)
+        // at the end of onCreate detaches the rest).
+        try {
+            val frame = paneFrame()
+            paneViews = (0 until frame.childCount).map { frame.getChildAt(it) }
+        } catch (_: Exception) {
+            paneViews = emptyList()
+        }
         val nav = findViewById<BottomNavigationView?>(R.id.bottomNav)
         applyNavTint(Accent.current(this))
         nav?.setOnItemSelectedListener { item ->
@@ -580,7 +622,8 @@ class MainActivity : AppCompatActivity() {
                 rail.addView(b)
             }
         }
-        showPane(0)
+        // Initial pane is shown at the end of onCreate (see showPane(0) call
+        // there) so wiring can still findViewById inside every pane.
     }
 
     private fun applyNavTint(palette: Accent.Palette) {
@@ -777,13 +820,19 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("Got it", null)
                 .show()
         }
+        findViewById<View>(R.id.cardUsbLink)?.setOnClickListener { openDesktopLink() }
+        findViewById<Button>(R.id.btnWebBack)?.setOnClickListener { closeDesktopLink() }
+        findViewById<Button>(R.id.btnWebReload)?.setOnClickListener {
+            findViewById<android.webkit.WebView>(R.id.webView)?.reload()
+        }
         findViewById<Button>(R.id.btnClearActivity)?.setOnClickListener {
             activityLog.clear()
             renderActivity()
             updateHomeCards()
         }
         // System voice name for the voice card (fills in once TTS reports).
-        voice.initTts()
+        // NOTE: no initTts() here — TextToSpeech binding on the main thread
+        // stalls some devices for seconds. speak() inits lazily.
         Thread {
             Thread.sleep(1200)
             val names = voice.voiceNames()
@@ -797,6 +846,57 @@ class MainActivity : AppCompatActivity() {
         syncHomeModelCard()
         updateHomeCards()
         renderActivity()
+    }
+
+    // ---------------------------------------------------------- USB desktop link
+
+    private var webReady = false
+
+    private fun openDesktopLink() {
+        val webPane = findViewById<View>(R.id.webPane) ?: return
+        val webView = findViewById<android.webkit.WebView>(R.id.webView) ?: return
+        if (!webReady) {
+            webReady = true
+            webView.settings.javaScriptEnabled = true
+            webView.settings.domStorageEnabled = true
+            webView.settings.databaseEnabled = true
+            webView.webViewClient = object : android.webkit.WebViewClient() {
+                override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    findViewById<TextView>(R.id.webError)?.visibility = View.GONE
+                    findViewById<TextView>(R.id.webUrlText)?.text = url ?: ""
+                }
+
+                override fun onReceivedError(
+                    view: android.webkit.WebView?,
+                    request: android.webkit.WebResourceRequest?,
+                    error: android.webkit.WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true) {
+                        val err = findViewById<TextView>(R.id.webError)
+                        err?.visibility = View.VISIBLE
+                        err?.text =
+                            "Can't reach desktop Mitsu at 127.0.0.1:8765.\n\n" +
+                                "On your PC:\n" +
+                                "1. Run:  mitsu serve\n" +
+                                "2. Run:  mitsu usb-link\n" +
+                                "3. Keep this phone connected by USB (USB debugging on).\n\n" +
+                                "Then tap ⟳ to retry."
+                    }
+                }
+            }
+        }
+        webPane.visibility = View.VISIBLE
+        val cur = webView.url
+        if (cur.isNullOrBlank() || cur == "about:blank") {
+            webView.loadUrl("http://127.0.0.1:8765/")
+        }
+        logActivity("Opened desktop Mitsu (USB link)")
+    }
+
+    private fun closeDesktopLink() {
+        findViewById<View>(R.id.webPane)?.visibility = View.GONE
     }
 
     private fun syncHomeModelCard() {
@@ -1085,19 +1185,6 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     statusTv.text = "Load failed: ${t.message ?: "error"}"
                 }
-            }
-        }.start()
-    }
-
-    private fun maybeAutoLoadModel() {
-        val name = prefs().getString("loaded_model", null) ?: return
-        val model = ModelStore.CATALOG.firstOrNull { it.fileName == name } ?: return
-        if (!ModelStore.isDownloaded(this, model)) return
-        Thread {
-            try {
-                engine.load(ModelStore.fileFor(this, model).absolutePath)
-                runOnUiThread { updateEngineStatus() }
-            } catch (_: Throwable) {
             }
         }.start()
     }

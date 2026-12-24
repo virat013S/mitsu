@@ -34,6 +34,7 @@ class WakeWordService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        running = true
         startForegroundWithNotification()
         if (!hasMicPermission()) {
             stopSelf()
@@ -99,6 +100,7 @@ class WakeWordService : Service() {
     }
 
     override fun onDestroy() {
+        running = false
         try { speechService?.stop() } catch (_: Exception) {}
         try { speechService?.shutdown() } catch (_: Exception) {}
         try { recognizer?.close() } catch (_: Exception) {}
@@ -148,12 +150,10 @@ class WakeWordService : Service() {
         fun isModelReady(ctx: Context): Boolean =
             File(modelDir(ctx), "conf").isDirectory
 
-        fun isRunning(ctx: Context): Boolean {
-            val nm = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-            @Suppress("DEPRECATION")
-            return nm.getRunningServices(Int.MAX_VALUE).any {
-                it.service.className == WakeWordService::class.java.name
-            }
-        }
+        @Volatile
+        var running: Boolean = false
+            private set
+
+        fun isRunning(ctx: Context): Boolean = running
     }
 }

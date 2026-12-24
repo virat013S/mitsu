@@ -44,6 +44,27 @@ class CoreOrbView @JvmOverloads constructor(
 
     private var tick = 0
 
+    fun startAnim() {
+        if (animator == null && isAttachedToWindow) {
+            animator = ValueAnimator.ofFloat(0f, 360f).apply {
+                duration = 9000
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.RESTART
+                interpolator = LinearInterpolator()
+                addUpdateListener {
+                    angle = it.animatedValue as Float
+                    if (++tick % 6 == 0) invalidate()
+                }
+                start()
+            }
+        }
+    }
+
+    fun stopAnim() {
+        animator?.cancel()
+        animator = null
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if (animator == null) {
@@ -56,7 +77,7 @@ class CoreOrbView @JvmOverloads constructor(
                     angle = it.animatedValue as Float
                     // Throttle redraws (~20fps): the rotation is slow and
                     // this avoids burning a core on continuous invalidation.
-                    if (++tick % 3 == 0) invalidate()
+                    if (++tick % 6 == 0) invalidate()
                 }
                 start()
             }
@@ -76,14 +97,15 @@ class CoreOrbView @JvmOverloads constructor(
         val r = minOf(width, height) * 0.46f
         if (r <= 0f) return
 
-        // Outer glow
+        // Outer glow (kept inside the view bounds so it stays a halo,
+        // not a filled square)
         paint.style = Paint.Style.FILL
         paint.shader = RadialGradient(
-            cx, cy, r * 1.25f,
-            intArrayOf(Color.argb(70, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)), Color.TRANSPARENT),
+            cx, cy, r * 1.05f,
+            intArrayOf(Color.argb(44, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)), Color.TRANSPARENT),
             null, Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, r * 1.25f, paint)
+        canvas.drawCircle(cx, cy, r * 1.05f, paint)
         paint.shader = null
 
         // Dark core disc

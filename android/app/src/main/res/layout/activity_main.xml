@@ -67,16 +67,23 @@
         android:background="@color/mitsu_line" />
 
     <FrameLayout
-        android:id="@+id/paneFrame"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <include layout="@layout/pane_home" />
-        <include layout="@layout/pane_chat" />
-        <include layout="@layout/pane_models" />
-        <include layout="@layout/pane_activity" />
-        <include layout="@layout/pane_settings" />
+        <FrameLayout
+            android:id="@+id/paneFrame"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+
+            <include layout="@layout/pane_home" />
+            <include layout="@layout/pane_chat" />
+            <include layout="@layout/pane_models" />
+            <include layout="@layout/pane_activity" />
+            <include layout="@layout/pane_settings" />
+        </FrameLayout>
+
+        <include layout="@layout/pane_web" />
     </FrameLayout>
 
     <View

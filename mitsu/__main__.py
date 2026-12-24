@@ -50,6 +50,9 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--windowed", action="store_true",
                     help="normal desktop window instead of overlay")
     sub.add_parser("doctor", help="self-diagnosis: paths, voice, mic, providers")
+    u = sub.add_parser("usb-link", help="forward a connected phone's localhost to this PC's Mitsu server (adb reverse)")
+    u.add_argument("--port", type=int, default=None, help="PC Mitsu server port (default: --port)")
+    u.add_argument("--serial", default=None, help="adb device serial (default: the only connected device)")
     t = sub.add_parser("tui", help="full-screen terminal UI (talks to a running `mitsu serve`)")
     t.add_argument("--url", default=None,
                    help="server URL (default: $MITSU_URL or http://127.0.0.1:8765)")
@@ -123,6 +126,44 @@ def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     os.environ.setdefault("MITSU_PORT", str(args.port))
     os.environ.setdefault("MITSU_HOST", args.host)
+
+    if args.cmd == "usb-link":
+        import shutil as _sh
+        import subprocess as _sp
+        adb = _sh.which("adb")
+        if not adb:
+            print("adb not found on PATH. Install Android platform-tools "
+                  "(e.g. `sudo pacman -S android-tools` on Arch, or the "
+                  "Android SDK platform-tools), connect the phone by USB "
+                  "with USB debugging on, then retry.")
+            raise SystemExit(2)
+        port = args.port or args.port or 8765
+        serial = getattr(args, "serial", None)
+        def _adb(*a):
+            cmd = [adb] + (["-s", serial] if serial else []) + list(a)
+            return _sp.run(cmd, capture_output=True, text=True, timeout=30)
+        devices = _adb("devices")
+        connected = [ln.split()[0] for ln in (devices.stdout or "").splitlines()
+                     if ln.strip().endswith("\tdevice")]
+        if serial and serial not in connected:
+            print(f"Device {serial} is not connected. Connected: {connected or 'none'}")
+            raise SystemExit(2)
+        if not connected:
+            print("No Android device connected. Plug the phone in by USB, "
+                  "enable USB debugging, and accept the prompt on the phone.")
+            raise SystemExit(2)
+        if not serial and len(connected) > 1:
+            print(f"Multiple devices connected ({connected}); pass --serial <id>.")
+            raise SystemExit(2)
+        r = _adb("reverse", f"tcp:{port}", f"tcp:{port}")
+        if r.returncode != 0:
+            print(f"adb reverse failed: {(r.stderr or r.stdout or '').strip()}")
+            raise SystemExit(2)
+        print(f"USB link ready: phone http://127.0.0.1:{port} -> this PC (adb reverse).")
+        print("Start the server if it is not running:  mitsu serve")
+        print("Then on the phone open Mitsu -> Home -> 'Desktop Mitsu via USB' "
+              "(or any browser on the phone at that address).")
+        return
 
     if args.cmd == "tui":
         from mitsu.tui.app import run_tui

@@ -29,6 +29,26 @@ class WaveView @JvmOverloads constructor(
 
     private var tick = 0
 
+    fun startAnim() {
+        if (animator == null && isAttachedToWindow) {
+            animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 1400
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                addUpdateListener {
+                    phase = (it.animatedValue as Float) * 6.28318f
+                    if (++tick % 6 == 0) invalidate()
+                }
+                start()
+            }
+        }
+    }
+
+    fun stopAnim() {
+        animator?.cancel()
+        animator = null
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if (animator == null) {
@@ -38,7 +58,7 @@ class WaveView @JvmOverloads constructor(
                 repeatMode = ValueAnimator.REVERSE
                 addUpdateListener {
                     phase = (it.animatedValue as Float) * 6.28318f
-                    if (++tick % 3 == 0) invalidate()
+                    if (++tick % 6 == 0) invalidate()
                 }
                 start()
             }
