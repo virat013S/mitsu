@@ -175,8 +175,11 @@ def test_activity_api_list_and_clear():
 # context meter
 # ---------------------------------------------------------------------------
 
-def test_context_usage_estimates_and_windows():
+def test_context_usage_estimates_and_windows(monkeypatch):
     from mitsu.brain import context as C
+    # Deterministic windows: no live provider lookups in tests.
+    monkeypatch.setattr(C, "_fetch_openrouter_contexts", lambda: {})
+    monkeypatch.setattr(C, "_ollama_native_context", lambda model: None)
     from mitsu.brain.memory.store import MemoryStore
     from mitsu.core.profile import UserProfile
 
@@ -196,7 +199,15 @@ def test_context_usage_estimates_and_windows():
     assert C.window_for("ollama", "qwen2.5:7b") == (4096, "ollama num_ctx")
     assert C.window_for("gemini", "gemini-2.5-pro")[0] == 1_000_000
     assert C.window_for("openrouter", "anthropic/claude-sonnet-4")[0] == 200_000
-    assert C.window_for("openrouter", "deepseek/deepseek-chat")[0] == 64_000
+    assert C.window_for("openrouter", "deepseek/deepseek-chat")[0] == 128_000
+    # Nemotron family (was wrongly shown as the 32K default).
+    assert C.window_for(
+        "openrouter",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")[0] == 256_000
+    assert C.window_for(
+        "openrouter", "nvidia/nemotron-3.5-super-vl:free")[0] == 1_048_576
+    assert C.window_for(
+        "openrouter", "nvidia/llama-3.1-nemotron-70b-instruct")[0] == 128_000
     assert C.estimate_tokens("") == 0
     assert C.estimate_tokens("abcd") == 1
 
@@ -573,3 +584,22 @@ def test_reply_stream_compact_command():
     events = asyncio.run(collect())
     assert len(events) == 1 and events[0]["type"] == "message"
     assert "Compacted" in events[0]["text"]
+
+
+def test_context_window_prefers_provider_reported(monkeypatch):
+    from mitsu.brain import context as C
+    monkeypatch.setattr(C, "_fetch_openrouter_contexts", lambda: {
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": 256000})
+    limit, source = C.window_for(
+        "openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
+    assert limit == 256_000
+    assert "OpenRouter" in source
+
+
+def test_context_window_ollama_native(monkeypatch):
+    from mitsu.brain import context as C
+    monkeypatch.setattr(C, "_ollama_native_context", lambda model: 131072)
+    assert C.window_for("ollama", "llama3.1:8b") == (
+        131072, "model native context (Ollama)")
+    monkeypatch.setattr(C, "_ollama_native_context", lambda model: None)
+    assert C.window_for("ollama", "llama3.1:8b") == (8192, "ollama num_ctx")

@@ -7,7 +7,9 @@ and memory limits the chat path uses. The UI shows it as a usage meter.
 """
 from __future__ import annotations
 
+import json
 import time
+import urllib.request
 
 from . import fabrication
 from .chat import _ACTION_ECHO, _history, _memory_block
@@ -20,17 +22,80 @@ _STRONG_HINTS = (
     "gemma3:4", "gemma3:12", "phi4", "deepseek",
 )
 
-# Conservative window sizes for hosted models. These are display estimates,
-# never used to truncate or route anything.
+# Window sizes for hosted models. These are display estimates, never used
+# to truncate or route anything. Provider-reported sizes win when we can
+# get them (OpenRouter's public model list, Ollama's /api/show); this
+# table is the offline fallback, ordered most-specific first.
 _KNOWN_WINDOWS: tuple[tuple[tuple[str, ...], int], ...] = (
     (("gemini",), 1_000_000),
     (("claude",), 200_000),
     (("gpt-5", "gpt-4.1", "o3", "o4"), 128_000),
+    (("nemotron-3.5-super", "nemotron-3-super-vl"), 1_048_576),
+    (("nemotron-3",), 256_000),
+    (("nemotron",), 128_000),
+    (("gemma-4", "gemma4", "qwen3.5"), 256_000),
+    (("llama3.3", "llama3.1", "llama-3.1", "llama-3.3", "qwen3", "qwen-3"), 128_000),
     (("gpt-4",), 128_000),
-    (("deepseek",), 64_000),
+    (("deepseek",), 128_000),
     (("llama-3", "llama3", "mistral", "mixtral", "gemma", "qwen", "phi"), 32_000),
 )
 _DEFAULT_CLOUD_WINDOW = 32_000
+
+_OR_CONTEXTS: dict[str, int] = {}
+_OR_FETCHED = False
+_OLLAMA_CONTEXTS: dict[str, int] = {}
+
+
+def _fetch_openrouter_contexts() -> dict[str, int]:
+    """Public OpenRouter model list -> {model-id-lower: context_length}.
+
+    Fetched once per process (no key needed); empty on any failure so the
+    table fallback applies. Keyed lowercase for case-insensitive lookup.
+    """
+    global _OR_FETCHED
+    if _OR_FETCHED:
+        return _OR_CONTEXTS
+    _OR_FETCHED = True
+    try:
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/models",
+            headers={"User-Agent": "mitsu-desktop"})
+        with urllib.request.urlopen(req, timeout=3) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        for m in data.get("data", []):
+            mid = str(m.get("id") or "")
+            ctx = m.get("context_length")
+            if mid and isinstance(ctx, int) and ctx > 0:
+                _OR_CONTEXTS[mid.lower()] = ctx
+    except Exception:
+        pass
+    return _OR_CONTEXTS
+
+
+def _ollama_native_context(model: str) -> int | None:
+    """The local model's native context length via Ollama /api/show."""
+    if not model or model == "auto":
+        return None
+    if model in _OLLAMA_CONTEXTS:
+        return _OLLAMA_CONTEXTS[model]
+    found = None
+    try:
+        from ..providers.registry import _ollama_base
+        body = json.dumps({"name": model}).encode()
+        req = urllib.request.Request(
+            _ollama_base() + "/api/show", data=body,
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=2) as r:
+            info = (json.loads(r.read().decode("utf-8")) or {}).get("model_info") or {}
+        for k, v in info.items():
+            if k.endswith("context_length") and isinstance(v, int) and v > 0:
+                found = v
+                break
+    except Exception:
+        pass
+    if found:
+        _OLLAMA_CONTEXTS[model] = found
+    return found
 
 
 def estimate_tokens(text: str) -> int:
@@ -47,8 +112,15 @@ def window_for(provider: str, model: str) -> tuple[int, str]:
         if p in ("", "auto"):
             # Auto routing may land on a hosted model; be conservative.
             return _DEFAULT_CLOUD_WINDOW, "conservative default"
+        native = _ollama_native_context(model)
+        if native:
+            return native, "model native context (Ollama)"
         strong = any(hint in m for hint in _STRONG_HINTS)
         return (8192 if strong else 4096), "ollama num_ctx"
+    if p == "openrouter":
+        reported = _fetch_openrouter_contexts().get(m)
+        if reported:
+            return reported, "provider-reported (OpenRouter)"
     for needles, size in _KNOWN_WINDOWS:
         if any(n in m for n in needles):
             return size, "model family"
