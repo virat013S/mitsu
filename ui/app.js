@@ -2547,6 +2547,7 @@ function browserNote(msg, warn) {
 function paintBrowserDock() {
   const dock = $('browserdock'); if (!dock) return;
   dock.classList.toggle('hidden', !browserOpen);
+  document.body.classList.toggle('browser-full', browserOpen);
   const btn = $('browser-toggle');
   if (btn) {
     btn.classList.toggle('on', browserOpen);

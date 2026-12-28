@@ -271,6 +271,10 @@ body.paper .dd-list div.on:hover,body.paper .dd-list div.on:focus-visible{color:
   flex:none;display:flex;flex-direction:column;height:clamp(320px,52vh,560px);
   min-height:260px;border-top:1px solid var(--line);background:#0d1016;color:#e7e7ea;
 }
+/* Full-size browser window pane: when the browser is open it takes over
+   the main chat area (Claude-style), instead of sitting as a bottom strip. */
+body.browser-full #log,body.browser-full #form,body.browser-full #termdock{display:none}
+body.browser-full .browserdock{flex:1;height:auto;min-height:0;border-top:none}
 .browserhead{display:flex;align-items:center;gap:10px;padding:7px 12px;flex:none;min-width:0;background:#101216;border-bottom:1px solid #262a31;flex-wrap:wrap}
 .browsertitle{display:flex;align-items:center;gap:8px;flex:none;white-space:nowrap;font:10px/1 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:#9a9aa3}
 .browsernav{display:flex;align-items:center;gap:6px;flex:1;min-width:0}

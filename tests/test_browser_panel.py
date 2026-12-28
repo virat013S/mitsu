@@ -157,6 +157,10 @@ def test_browser_dock_ui_present():
         assert endpoint in js, endpoint
     assert "Alt+B" in html and "toggleBrowserDock" in js
     assert "browser.changed" in js
+    # Full main-area window pane, not just a bottom strip.
+    assert "browser-full" in js
+    css = (root / "ui" / "styles.css").read_text()
+    assert "body.browser-full .browserdock" in css
 
 
 def test_personality_knows_shared_browser_and_self_skills():
