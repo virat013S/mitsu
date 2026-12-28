@@ -604,6 +604,12 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
                                 "text": "Click needs numeric x/y coordinates.",
                                 "route": "agent: click failed",
                                 "activity": "Click failed"}
+                    try:
+                        from ..desktop.cursor_overlay import pulse as _pulse
+                        _pulse(cx, cy)
+                        await asyncio.sleep(0.35)
+                    except Exception:
+                        pass
                     result = await desk.act(
                         "click", "", granted_token=token, x=cx, y=cy,
                         button=str(args.get("button") or "left"))

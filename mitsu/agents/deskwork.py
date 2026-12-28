@@ -1107,6 +1107,18 @@ def _mouse_pos():
 async def _advance(state: dict, profile) -> dict:
     while state.get("steps", 0) < MAX_STEPS:
         if state.get("subject") == "pilot":
+            try:
+                from ..core.paths import data_dir as _dd_stop
+                _stop_file = _dd_stop() / "pilot_stop"
+                if _stop_file.exists():
+                    _stop_file.unlink()
+                    return {"ok": True,
+                            "text": "Pilot stopped from the Mitsu UI — "
+                                    "you have control again.",
+                            "route": "agent: pilot stopped",
+                            "activity": "Pilot stopped (UI)."}
+            except Exception:
+                pass
             pos = _mouse_pos()
             prev = state.get("pilot_mouse")
             if pos is not None and prev is not None and (

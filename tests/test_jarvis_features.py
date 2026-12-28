@@ -801,3 +801,169 @@ def test_discord_only_obeys_allowlisted_user(monkeypatch):
     guild = {"author": {"id": "111", "bot": False}, "channel_id": "c9",
              "guild_id": "g1", "content": "in guild"}
     assert asyncio.run(dc.process_message(dict(guild), handle)) is not None
+
+
+def test_openai_compat_streaming(monkeypatch):
+    from fastapi.testclient import TestClient
+    from mitsu.server import api
+    import mitsu.providers.registry as registry
+
+    class FakeProv:
+        async def chat(self, messages, model, **kw):
+            return SimpleNamespace(text="hello from model")
+
+    monkeypatch.setattr(registry, "get_provider", lambda name: FakeProv())
+    monkeypatch.setattr(registry, "resolve_auto",
+                        lambda p=None, m=None, goal="": ("fakeprov", "fake-model"))
+    client = TestClient(api.app)
+    r = client.post("/v1/chat/completions", json={
+        "model": "fake-model", "stream": True,
+        "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200
+    assert "chat.completion.chunk" in r.text
+    assert "[DONE]" in r.text
+
+
+def test_pilot_stop_flag_halts_loop(monkeypatch, tmp_path):
+    import mitsu.core.paths as paths
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    (tmp_path / "pilot_stop").write_text("stop")
+
+    async def ask_model(state, profile):
+        return {"tool": "finish", "args": {"summary": "should not happen"}}
+
+    monkeypatch.setattr(deskwork, "_ask_model", ask_model)
+    state = deskwork.start_state("open kate", "pilot", "ollama", "m", "/tmp")
+    result = asyncio.run(deskwork._advance(state, UserProfile()))
+    assert "stopped from the Mitsu UI" in result.get("text", "")
+    assert not (tmp_path / "pilot_stop").exists()
+
+
+def test_calendar_import_copies_ics(monkeypatch, tmp_path):
+    import mitsu.connectors.google as g
+    monkeypatch.setattr(g, "data_dir", lambda: tmp_path)
+    src = tmp_path / "in.ics"
+    src.write_text("BEGIN:VCALENDAR\nBEGIN:VEVENT\n"
+                   "DTSTART:20300101T090000\nSUMMARY:Test\n"
+                   "END:VEVENT\nEND:VCALENDAR\n")
+    res = g.import_ics(str(src))
+    assert res["ok"] is True
+    assert (tmp_path / "calendar.ics").exists()
+    bad = tmp_path / "bad.txt"
+    bad.write_text("nope")
+    assert g.import_ics(str(bad))["ok"] is False
+
+
+def test_google_connect_flow_loopback(monkeypatch, tmp_path):
+    import threading
+    import urllib.parse
+    import urllib.request
+    import webbrowser as _wb
+    import mitsu.connectors.google as g
+    monkeypatch.setattr(g, "data_dir", lambda: tmp_path)
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "secret")
+
+    def fake_open(url):
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        redirect = qs["redirect_uri"][0]
+
+        def hit():
+            try:
+                urllib.request.urlopen(redirect + "?code=testcode123",
+                                       timeout=5).read()
+            except Exception:
+                pass
+
+        threading.Thread(target=hit, daemon=True).start()
+
+    monkeypatch.setattr(_wb, "open", fake_open)
+
+    def fake_http(method, url, headers=None, form=None, timeout=20):
+        assert form and form.get("code") == "testcode123"
+        return {"access_token": "tok1", "refresh_token": "ref1",
+                "expires_in": 3600}
+
+    monkeypatch.setattr(g, "_http_json", fake_http)
+    res = g.connect_flow()
+    assert res["ok"] is True
+    assert g.status()["connected"] is True
+
+
+def test_discord_gateway_session(monkeypatch):
+    import json as _json
+    import sys as _sys
+    import types as _types
+    import mitsu.channels.discord as dc
+    monkeypatch.setenv("DISCORD_USER_ID", "111")
+    sent = []
+
+    def fake_api(method, path, payload=None):
+        sent.append((method, path, payload))
+        if path == "/gateway/bot":
+            return {"url": "wss://fake.gateway"}
+        return {}
+
+    monkeypatch.setattr(dc, "_api", fake_api)
+
+    class FakeWS:
+        def __init__(self):
+            self.sent = []
+            self._frames = [
+                {"op": 10, "d": {"heartbeat_interval": 40000}},
+                {"op": 0, "t": "READY", "d": {"session_id": "sess1"}},
+                {"op": 0, "t": "MESSAGE_CREATE", "d": {
+                    "author": {"id": "111", "bot": False},
+                    "channel_id": "c1", "content": "status please"}},
+            ]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self._frames:
+                return _json.dumps(self._frames.pop(0))
+            raise ConnectionError("closed")
+
+        async def send(self, data):
+            self.sent.append(data)
+
+    fake_ws = FakeWS()
+    fake_module = _types.SimpleNamespace(
+        connect=lambda url: fake_ws)
+    monkeypatch.setitem(_sys.modules, "websockets", fake_module)
+
+    async def handle(text):
+        return f"echo:{text}"
+
+    async def run_with_timeout():
+        try:
+            await asyncio.wait_for(dc.gateway_loop(handle), timeout=3)
+        except (asyncio.TimeoutError, TimeoutError):
+            pass
+
+    asyncio.run(run_with_timeout())
+    sends = [p for (_m, path, p) in sent if path.endswith("/messages")]
+    assert sends and sends[0]["content"] == "echo:status please"
+    assert any('"op": 2' in s or '"op":2' in s for s in fake_ws.sent)
+
+
+def test_cursor_overlay_fails_gracefully(monkeypatch):
+    import sys as _sys
+    import types as _types
+    from mitsu.desktop.cursor_overlay import show_marker
+
+    class Boom:
+        def __init__(self):
+            raise RuntimeError("no display")
+
+    fake_tk = _types.ModuleType("tkinter")
+    fake_tk.Tk = Boom
+    monkeypatch.setitem(_sys.modules, "tkinter", fake_tk)
+    assert show_marker(10, 10) is False

@@ -77,6 +77,9 @@ jobs:
 
   android:
     name: android-apk
+    # APK builds are paused by request; re-enable with repo variable
+    # BUILD_ANDROID=true (Settings -> Secrets and variables -> Actions).
+    if: vars.BUILD_ANDROID == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -107,7 +110,7 @@ jobs:
 
   release:
     needs: [build, android]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ always() && needs.build.result == 'success' && (needs.android.result == 'success' || needs.android.result == 'skipped') && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

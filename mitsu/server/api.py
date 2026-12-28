@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -2314,6 +2314,18 @@ def _compat_authorized(request: Request) -> bool:
     return request.headers.get("authorization", "") == f"Bearer {key}"
 
 
+@app.post("/api/pilot/stop")
+async def pilot_stop():
+    """Ask a running pilot-mode loop to stop at its next step."""
+    from ..core.paths import data_dir as _dd
+    try:
+        _dd().mkdir(parents=True, exist_ok=True)
+        (_dd() / "pilot_stop").write_text("stop")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    return {"ok": True}
+
+
 @app.get("/v1/models")
 async def compat_models(request: Request):
     if not _compat_authorized(request):
@@ -2357,6 +2369,22 @@ async def compat_chat(body: dict, request: Request):
     prompt_tokens = sum(_est(m.content) for m in msgs)
     res = await _get_provider(prov_name).chat(msgs, model)
     text = res.text or ""
+    if body.get("stream"):
+        async def _stream():
+            cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+            def _chunk(delta, finish=None):
+                return "data: " + json.dumps({
+                    "id": cid, "object": "chat.completion.chunk",
+                    "created": created, "model": model,
+                    "choices": [{"index": 0, "delta": delta,
+                                 "finish_reason": finish}]}) + "\n\n"
+            yield _chunk({"role": "assistant", "content": ""})
+            for word in text.split(" "):
+                if word:
+                    yield _chunk({"content": word + " "})
+            yield _chunk({}, "stop")
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(_stream(), media_type="text/event-stream")
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex[:12]}", "object": "chat.completion",
         "created": created, "model": model,

@@ -59,6 +59,9 @@ def build_parser() -> argparse.ArgumentParser:
     _sb.add_argument("code", nargs="+")
     _cn = sub.add_parser("connect", help="connect external accounts (google)")
     _cn.add_argument("action", choices=["google", "status", "disconnect"])
+    _cal = sub.add_parser("calendar", help="manage the local calendar.ics used in briefings")
+    _cal.add_argument("action", choices=["import"])
+    _cal.add_argument("source", nargs="?", default="")
     _ev = sub.add_parser("eval", help="run offline routing evals")
     _bn = sub.add_parser("bench", help="routing evals with latency/token/cost estimates")
     _init = sub.add_parser("init", help="apply a starter preset to the profile")
@@ -289,6 +292,16 @@ def main(argv: list[str] | None = None) -> None:
             print(res["stderr"], end="" if res["stderr"].endswith("\n") else "\n")
         if res.get("error") and not res.get("ok"):
             print(f"[{res.get('engine')}] {res['error']}")
+        return
+
+    if args.cmd == "calendar":
+        from mitsu.connectors.google import import_ics
+        if not args.source:
+            print("usage: mitsu calendar import <file.ics>")
+            return
+        res = import_ics(args.source)
+        print(f"imported to {res['path']}" if res.get("ok")
+              else f"import failed: {res.get('error')}")
         return
 
     if args.cmd == "connect":
