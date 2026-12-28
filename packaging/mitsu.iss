@@ -50,4 +50,12 @@ Name: "{autoprograms}\Mitsu"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\Mitsu"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\WebView2Setup.exe"; Description: "Install Microsoft Edge WebView2 (required by Mitsu)"; Flags: waituntilterminated; Check: IsWebView2Missing; StatusMsg: "Installing Microsoft Edge WebView2..."
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch Mitsu"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function IsWebView2Missing: Boolean;
+var pv: String;
+begin
+  Result := not RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-48E5-8EEF-9A15FA4A04C0}', 'pv', pv) or (pv = '');
+end;

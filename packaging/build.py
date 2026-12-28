@@ -348,6 +348,83 @@ def pack_windows_installer(name: str) -> Path | None:
     return out if out.exists() else None
 
 
+def _bundle_ffmpeg() -> None:
+    """Ship ffmpeg/ffprobe inside the portable app so end users never
+    install system packages for audio/video. Best-effort: failures warn
+    and the build falls back to a system ffmpeg."""
+    import urllib.request
+    dest = DIST / "mitsu" / "ffmpeg"
+    exe = ".exe" if sys.platform == "win32" else ""
+    if (dest / f"ffmpeg{exe}").exists() and (dest / f"ffprobe{exe}").exists():
+        return
+    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        if sys.platform == "win32":
+            url = ("https://www.gyan.dev/ffmpeg/builds/"
+                   "ffmpeg-release-essentials.zip")
+            archive = DIST / ".ffmpeg.zip"
+            print(f"downloading ffmpeg from {url}", flush=True)
+            urllib.request.urlretrieve(url, archive)  # noqa: S310 - fixed URL
+            with zipfile.ZipFile(archive) as z:
+                for member in z.namelist():
+                    if member.endswith("/bin/ffmpeg.exe") or \
+                            member.endswith("/bin/ffprobe.exe"):
+                        data = z.read(member)
+                        (dest / Path(member).name).write_bytes(data)
+            attribution = ("FFmpeg essentials build from gyan.dev "
+                           "(GPLv3 components; source: https://ffmpeg.org/)")
+        elif sys.platform.startswith("linux"):
+            arch = {"x64": "amd64", "arm64": "arm64"}.get(machine(), "amd64")
+            url = ("https://johnvansickle.com/ffmpeg/releases/"
+                   f"ffmpeg-release-{arch}-static.tar.xz")
+            archive = DIST / ".ffmpeg.tar.xz"
+            print(f"downloading ffmpeg from {url}", flush=True)
+            urllib.request.urlretrieve(url, archive)  # noqa: S310 - fixed URL
+            with tarfile.open(archive, "r:xz") as t:
+                for member in t.getmembers():
+                    if member.name.endswith("/ffmpeg") or \
+                            member.name.endswith("/ffprobe"):
+                        src = t.extractfile(member)
+                        if src is not None:
+                            (dest / Path(member.name).name).write_bytes(src.read())
+            attribution = ("FFmpeg static build from johnvansickle.com "
+                           "(GPLv3 components; source: https://ffmpeg.org/)")
+        else:
+            return
+        for name in ("ffmpeg", "ffprobe"):
+            f = dest / f"{name}{exe}"
+            if f.exists():
+                f.chmod(0o755)
+                strip = shutil.which("strip")
+                if strip and sys.platform.startswith("linux"):
+                    try:
+                        subprocess.run([strip, str(f)], timeout=60,
+                                       capture_output=True)
+                    except Exception:
+                        pass
+        (dest / "ATTRIBUTION.txt").write_text(attribution + "\n")
+        print(f"bundled ffmpeg into {dest}", flush=True)
+    except Exception as exc:
+        print(f"WARNING: ffmpeg bundling failed ({exc}); "
+              "the build will rely on a system ffmpeg", flush=True)
+
+
+def _bundle_webview2() -> None:
+    """Windows: ship Microsoft's WebView2 bootstrapper so the Inno
+    installer can install the runtime when it's missing."""
+    import urllib.request
+    dest = DIST / "mitsu" / "WebView2Setup.exe"
+    if dest.exists():
+        return
+    try:
+        url = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+        print(f"downloading WebView2 bootstrapper from {url}", flush=True)
+        urllib.request.urlretrieve(url, dest)  # noqa: S310 - fixed URL
+    except Exception as exc:
+        print(f"WARNING: WebView2 bootstrapper download failed ({exc}); "
+              "installer will skip that step", flush=True)
+
+
 def pack() -> list[Path]:
     name = archive_name()
     DIST.mkdir(parents=True, exist_ok=True)
@@ -361,6 +438,8 @@ def pack() -> list[Path]:
         outs.append(out)
         return outs
     if sys.platform == "win32":
+        _bundle_ffmpeg()
+        _bundle_webview2()
         src = DIST / "mitsu"
         out = DIST / f"{name}.zip"
         if out.exists():
@@ -373,6 +452,7 @@ def pack() -> list[Path]:
         if inst is not None:
             outs.append(inst)
         return outs
+    _bundle_ffmpeg()
     src = DIST / "mitsu"
     out = DIST / f"{name}.tar.gz"
     if out.exists():

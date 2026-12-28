@@ -53,3 +53,25 @@ def test_tray_fails_soft_without_namespace(monkeypatch):
     from mitsu.tray.app import run_tray
     # Must return quietly instead of propagating the namespace crash.
     assert run_tray(lambda: None, lambda: None) is None
+
+
+def test_bundled_binary_resolution(monkeypatch, tmp_path):
+    import sys as _sys
+    from mitsu.core import binaries
+    bundle = tmp_path / "ffmpeg"
+    bundle.mkdir()
+    exe = bundle / "ffmpeg"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    monkeypatch.setattr(_sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert binaries.find_binary("ffmpeg") == str(exe)
+
+
+def test_packaging_bundles_ffmpeg_and_webview2():
+    build = (ROOT / "packaging" / "build.py").read_text()
+    assert "_bundle_ffmpeg" in build
+    assert "johnvansickle" in build
+    assert "_bundle_webview2" in build
+    iss = (ROOT / "packaging" / "mitsu.iss").read_text()
+    assert "IsWebView2Missing" in iss
+    assert "WebView2Setup.exe" in iss

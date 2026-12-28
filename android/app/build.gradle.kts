@@ -10,8 +10,8 @@ android {
         applicationId = "com.mitsu.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.0.80"
+        versionCode = 10
+        versionName = "1.0.81"
     }
 
     buildTypes {

@@ -197,10 +197,13 @@ def video_frames(path: str | Path, count: int = 4) -> list[str]:
     import json
     import subprocess
     import tempfile
+    from ..core.binaries import find_binary as _find_binary
+    _ffprobe = _find_binary("ffprobe") or "ffprobe"
+    _ffmpeg = _find_binary("ffmpeg") or "ffmpeg"
     src = str(path)
     try:
         probe = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+            [_ffprobe, "-v", "error", "-show_entries", "format=duration",
              "-of", "json", src], capture_output=True, timeout=20, check=True)
         duration = float(json.loads(probe.stdout or b"{}")["format"]["duration"])
     except Exception:
@@ -212,7 +215,7 @@ def video_frames(path: str | Path, count: int = 4) -> list[str]:
             at = duration * (i + 0.5) / count
             out = Path(tmp) / f"f{i}.jpg"
             cp = subprocess.run(
-                ["ffmpeg", "-v", "error", "-ss", f"{at:.2f}", "-i", src,
+                [_ffmpeg, "-v", "error", "-ss", f"{at:.2f}", "-i", src,
                  "-frames:v", "1", "-q:v", "3", str(out)],
                 capture_output=True, timeout=30)
             if cp.returncode == 0 and out.exists() and out.stat().st_size:

@@ -125,7 +125,8 @@ def decode(path: str, target_sr: int = 16000) -> np.ndarray:
             return a
         except wave.Error:
             pass
-    ff = shutil.which("ffmpeg")
+    from ..core.binaries import find_binary as _find_binary
+    ff = _find_binary("ffmpeg")
     if not ff:
         raise RuntimeError("unsupported audio format and no ffmpeg to convert it")
     cp = subprocess.run([ff, "-v", "error", "-i", p, "-ac", "1", "-ar", str(target_sr),
@@ -487,11 +488,11 @@ def _record_cmd(rec: str, raw_out=True, seconds: int | None = None,
     elif rec.endswith("arecord"):
         cmd = [rec, "-r", "16000", "-c", "1", "-f", "S16_LE", "-t", "raw", "-"]
     elif rec.endswith("ffmpeg"):  # macOS avfoundation / coreaudio
-        cmd = ["ffmpeg", "-loglevel", "quiet", "-f", "avfoundation",
+        cmd = [rec, "-loglevel", "quiet", "-f", "avfoundation",
                "-i", ":0", "-ac", "1", "-ar", "16000",
                "-f", "s16le", "-c:a", "pcm_s16le", "pipe:1"]
         if seconds:
-            cmd = ["ffmpeg", "-loglevel", "quiet", "-t", str(seconds),
+            cmd = [rec, "-loglevel", "quiet", "-t", str(seconds),
                    "-f", "avfoundation", "-i", ":0", "-ac", "1", "-ar", "16000",
                    "-f", "s16le", "-c:a", "pcm_s16le", "pipe:1"]
     else:  # sox `rec` (duration optional — CLI wrappers read a fixed byte
