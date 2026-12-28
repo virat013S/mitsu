@@ -22,8 +22,28 @@ VISUAL_PATTERNS = [
 ]
 _VISUAL_RE = re.compile("|".join(f"(?:{p})" for p in VISUAL_PATTERNS), re.I)
 
-VISION_MODELS = ["lfm3", "moondream", "llava", "qwen2-vl", "qwen2.5vl",
-                 "qwen3-vl", "gemma3", "minicpm-v"]
+VISION_MODEL_KEYWORDS = [
+    "llava", "moondream", "qwen2-vl", "qwen2.5-vl", "qwen2.5vl",
+    "qwen3-vl", "qwen3-vl", "gemma3", "minicpm-v", "lfm3",
+    "gpt-4o", "gpt-4-vision", "gpt-4-turbo",
+    "claude-3", "claude-3.5", "claude-sonnet",
+    "gemini", "pixtral", "internvl", "cogvlm",
+]
+
+
+def model_supports_vision(provider: str | None, model: str | None) -> bool:
+    """Best-effort check: does this model/provider support image input?"""
+    if not model:
+        return False
+    model_lower = model.lower()
+    # Local Ollama models need an explicit vision keyword in the name.
+    if provider == "ollama":
+        return any(kw in model_lower for kw in VISION_MODEL_KEYWORDS)
+    # Cloud providers: some models are vision-capable by name.
+    if any(kw in model_lower for kw in VISION_MODEL_KEYWORDS):
+        return True
+    # OpenAI-compatible endpoints: assume chat models may not see images.
+    return False
 
 
 def is_visual_question(text: str) -> bool:
@@ -112,6 +132,15 @@ async def describe_images(images: list[str], question: str, provider: str,
     from ..providers.registry import get_provider, resolve_auto
     provider, model = resolve_auto(provider, model, question)
     prov_name, use_model, note = pick_vision_model(provider, model)
+    # Fast fail: don't round-trip to a text-only model just to hear
+    # "I cannot process images." Give a clear, actionable error instead.
+    if not model_supports_vision(prov_name, use_model):
+        raise RuntimeError(
+            f"{use_model} can't read images — it's a text-only model. "
+            f"Pick a vision-capable model in Settings (for Ollama: "
+            f"llava, moondream, qwen2-vl, gemma3; or any cloud vision "
+            f"model like gemini-2.5, gpt-4o, claude-3.5-sonnet), "
+            f"then attach your image again.")
     from ..providers.base import ChatMessage
     msgs = [ChatMessage(role="system", content=system or SCREEN_SYSTEM),
             ChatMessage(role="user", content=question)]

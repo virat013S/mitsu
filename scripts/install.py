@@ -76,9 +76,12 @@ def install_system_tools() -> None:
         ask_sudo()
         base = ([pm, "-S", "--needed", "--noconfirm"] if name == "pacman"
                 else [pm, "install", "-y"])
-        pkgs = {"pacman": ["python", "python-pip", "ffmpeg", "curl", "git", "pipewire-audio"],
-                "apt": ["python3-pip", "ffmpeg", "curl", "git", "libglib2.0-0"],
-                "dnf": ["python3-pip", "ffmpeg", "curl", "git"]}[name]
+        pkgs = {"pacman": ["python", "python-pip", "ffmpeg", "portaudio",
+                           "curl", "git", "pipewire-audio"],
+                "apt": ["python3-pip", "python3-venv", "ffmpeg",
+                        "libportaudio2", "libglib2.0-0", "curl", "git",
+                        "gir1.2-ayatana-appindicator3-0.1"],
+                "dnf": ["python3-pip", "ffmpeg", "portaudio", "curl", "git"]}[name]
         run(base + pkgs)
         if name == "pacman":
             run(base + ["ydotool"])  # optional desktop-click helper
@@ -86,8 +89,38 @@ def install_system_tools() -> None:
         print("  (Windows: python/msys/scoop handle these; WebView2 ships with the exe)")
 
 
+def _ensure_pip() -> bool:
+    """Make `python -m pip` work even when ensurepip is missing
+    (fresh Ubuntu venvs hit "No module named 'ensurepip'")."""
+    chk = subprocess.run([sys.executable, "-m", "pip", "--version"],
+                         capture_output=True, text=True)
+    if chk.returncode == 0:
+        return True
+    r = subprocess.run([sys.executable, "-m", "ensurepip", "--upgrade"],
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        return True
+    try:
+        import tempfile
+        import urllib.request
+        fd, path = tempfile.mkstemp(suffix="-get-pip.py")
+        with os.fdopen(fd, "wb") as fh:
+            with urllib.request.urlopen(
+                    "https://bootstrap.pypa.io/get-pip.py", timeout=60) as resp:
+                fh.write(resp.read())
+        r = subprocess.run([sys.executable, path, "--user"],
+                           capture_output=True, text=True, timeout=300)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 def install_python_deps() -> None:
     say("2/6 python deps (everything)")
+    if not _ensure_pip():
+        print("  ! pip is unavailable even after bootstrap attempts; "
+              "install python3-pip (apt) / python-pip (pacman) and rerun")
+        return
     pip = [sys.executable, "-m", "pip", "install", "-e"]
     ok = run(pip + [f"{ROOT}[voice,native,tray,dev,browser]"])
     if not ok:

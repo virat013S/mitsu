@@ -20,5 +20,11 @@ def run_tray(on_open, on_quit, on_stop=None) -> None:
     if on_stop is not None:
         items.append(pystray.MenuItem("Stop everything", lambda: on_stop()))
     items.append(pystray.MenuItem("Quit Mitsu", lambda icon: (on_quit(), icon.stop())))
-    icon = pystray.Icon("mitsu", img, "Mitsu", pystray.Menu(*items))
-    icon.run()
+    try:
+        icon = pystray.Icon("mitsu", img, "Mitsu", pystray.Menu(*items))
+        icon.run()
+    except Exception as exc:
+        # e.g. Ubuntu without gir1.2-ayatana-appindicator3-0.1: the
+        # namespace error must never look like a Mitsu crash.
+        print(f"tray unavailable ({exc}) — running without tray; "
+              "install gir1.2-ayatana-appindicator3-0.1 for the tray icon")
