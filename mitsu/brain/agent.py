@@ -2172,6 +2172,9 @@ def _capabilities(text: str) -> AgentReply | None:
         "• open a real browser on your own default search engine, type your search, and show the results\n"
         "• play, pause, skip, and check music in your own player\n"
         "• read your unread Gmail in the browser you sign in to once\n"
+        "• give you a morning briefing (mail, scheduled routines, headlines, system)\n"
+        "• deep-research a topic across sources with citations\n"
+        "• pilot mode: drive apps and the keyboard step by step, approval per step\n"
         "• draft emails for you (e.g. leave/holiday notes to your boss) and open them in Gmail compose — never sent without you pressing Send\n"
         "• type text, press keys, and use the clipboard on your desktop\n"
         "• move, copy, rename, trash files and create folders\n"
@@ -2814,6 +2817,180 @@ def _list_dir(path: Path, emit: Emit, activity: list[str]) -> AgentReply:
     return AgentReply(f"{_display_path(path)}:\n{body}{extra}",
                       "agent: directory listing",
                       memory_text=f"Listed {_display_path(path)}.")
+
+
+
+_RESEARCH_RE = re.compile(
+    r"^(?:research|deep\s+dive(?:\s+into)?|investigate|look\s+into|"
+    r"dig\s+into|study)\s+(?:into\s+)?(.+)$", re.I)
+_BRIEFING_RE = re.compile(
+    r"\b(?:morning\s+briefing|daily\s+briefing|brief\s+me|"
+    r"what'?s\s+on\s+my\s+(?:plate|day|schedule)|start\s+my\s+day|"
+    r"give\s+me\s+(?:my\s+)?briefing)\b", re.I)
+
+
+async def _research_action(text: str, profile: UserProfile, mem: MemoryStore,
+                           provider_name: str | None, model: str | None,
+                           emit: Emit, activity: list[str]) -> AgentReply | None:
+    """Deep research: gather multiple sources, compare,
+    and answer with citations — backed by mitsu/research/engine.py."""
+    match = _RESEARCH_RE.match(_strip_polite(text).strip().rstrip("?!. "))
+    if not match:
+        return None
+    question = match.group(1).strip()
+    if not question:
+        return None
+    await _say(emit, activity, f"Researching {question!r} across sources…")
+    from ..research.engine import research as _engine_research
+
+    async def _step(line: str):
+        await _say(emit, activity, line)
+
+    try:
+        report = await asyncio.wait_for(
+            _engine_research(question, profile=profile, mem=mem,
+                             provider=provider_name or "auto",
+                             model=model or "auto", on_step=_step),
+            timeout=240)
+    except Exception as exc:
+        return AgentReply(
+            f"Research on {question!r} failed: {exc}. "
+            "Try a plain web search instead.",
+            "agent: research failed",
+            activity=["Research failed."])
+    sources = report.sources or []
+    if not sources:
+        return AgentReply(
+            f"I couldn't find sources on {question!r} — the web may be "
+            "unreachable or the topic is too niche. Try a plain search.",
+            "agent: research (no sources)",
+            activity=["Research found no sources."])
+    body = (report.summary or "").strip()
+    lines = [f"**Research: {question}**\n"]
+    if body:
+        lines.append(body[:3500])
+        lines.append("")
+    lines.append("Sources:")
+    for i, src in enumerate(sources[:8], 1):
+        title = str(src.get("title") or "Untitled")
+        url = str(src.get("url") or "")
+        lines.append(f"{i}. {title} — {url}")
+    status = ""
+    if report.findings:
+        status = str(report.findings[0].get("status") or "")
+    if status == "uncertain":
+        lines.append("\n(Thin sourcing: fewer than two independent domains "
+                     "back this — treat details cautiously.)")
+    return AgentReply(
+        "\n".join(lines), "agent: research",
+        activity=[f"Researched {question!r} ({len(sources)} sources)."],
+        memory_text=f"Deep research: {question} ({len(sources)} sources)")
+
+
+async def _briefing_action(text: str, profile: UserProfile, mem: MemoryStore,
+                           emit: Emit, activity: list[str]) -> AgentReply | None:
+    """Daily briefing: unread mail,
+    scheduled routines, headlines, and a quick system line — one spoken-
+    friendly summary. Every section is best-effort and says so when a
+    source is unavailable."""
+    if not _BRIEFING_RE.search(text):
+        return None
+    await _say(emit, activity, "Putting your briefing together…")
+    import datetime as _dt
+    now = _dt.datetime.now()
+    hour = now.hour
+    greet = ("Good morning" if 5 <= hour <= 11 else
+             "Good afternoon" if 12 <= hour <= 17 else "Good evening")
+    name = (getattr(profile, "display_name", "") or "").strip()
+    head = f"{greet}" + (f", {name}" if name else "") + " — here's your briefing:"
+    sections: list[str] = [f"{head} ({now:%A %d %B, %H:%M})"]
+
+    # Unread email (signed-in Mitsu browser, read-only).
+    try:
+        from ..browser.control import run as browser_run
+        result = await asyncio.wait_for(
+            browser_run("email_unread", limit=5), timeout=45)
+    except Exception:
+        result = {}
+    if result.get("blocked") == "profile_busy":
+        sections.append("\n📧 Email: your browser is open elsewhere, so I "
+                        "skipped Gmail this time.")
+    elif result.get("needs_login"):
+        sections.append("\n📧 Email: Gmail isn't signed in in Mitsu's "
+                        "browser yet — sign in once there and I'll include "
+                        "it next briefing.")
+    elif result.get("ok"):
+        emails = result.get("emails") or []
+        total = int(result.get("total") or len(emails))
+        if not emails:
+            sections.append("\n📧 Email: inbox clear, nothing unread.")
+        else:
+            lines = [f"\n📧 Email: {total} unread — most recent:"]
+            for item in emails[:5]:
+                sender = (item.get("sender") or item.get("email")
+                          or "Unknown").strip()
+                subject = (item.get("subject") or "(no subject)").strip()
+                lines.append(f"• {sender} — {subject}")
+            sections.append("\n".join(lines))
+    else:
+        sections.append("\n📧 Email: couldn't check Gmail just now "
+                        f"({result.get('error') or 'unknown error'}).")
+
+    # Scheduled routines.
+    try:
+        from ..server import api as _api
+        rules = list(getattr(_api._sched, "rules", {}).values())
+        names = []
+        for r in rules:
+            if isinstance(r, dict):
+                names.append(str(r.get("name") or "routine"))
+            else:
+                names.append(str(getattr(r, "name", "") or "routine"))
+    except Exception:
+        names = []
+    if names:
+        sections.append("\n🗓 Scheduled: " + ", ".join(names[:8])
+                        + (f" (+{len(names) - 8} more)" if len(names) > 8 else ""))
+    else:
+        sections.append("\n🗓 Scheduled: no routines set up.")
+
+    # Headlines.
+    try:
+        from ..research.engine import web_search as _ws
+        sources = await asyncio.wait_for(
+            _ws("top news headlines today", limit=5), timeout=25)
+    except Exception:
+        sources = []
+    if sources:
+        lines = ["\n📰 Headlines:"]
+        for s in sources[:5]:
+            lines.append(f"• {s.title}")
+        sections.append("\n".join(lines))
+    else:
+        sections.append("\n📰 Headlines: couldn't fetch news right now.")
+
+    # System snapshot.
+    try:
+        from ..agents import sysinfo as _sys
+        mi = _sys.memory_info() or {}
+        total = int(mi.get("total") or 0)
+        avail = int(mi.get("available") or 0)
+        if total > 0:
+            if avail > 0:
+                sections.append(
+                    f"\n💻 System: {avail / 1e9:.1f} GB of {total / 1e9:.1f} "
+                    "GB RAM free.")
+            else:
+                sections.append(
+                    f"\n💻 System: {total / 1e9:.1f} GB RAM total.")
+    except Exception:
+        pass
+
+    body = "\n".join(sections)
+    return AgentReply(
+        body, "agent: briefing",
+        activity=["Prepared your briefing."],
+        memory_text=f"Daily briefing given ({now:%H:%M}).")
 
 
 async def _web_search_action(text: str, emit: Emit,
@@ -4472,6 +4649,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
     if reply:
         return finalize(reply)
 
+    reply = await _briefing_action(text, profile, mem, emit, activity)
+    if reply:
+        return finalize(reply)
+
     reply = await _email_draft_action(text, profile, provider_name, model,
                                       emit, activity)
     if reply:
@@ -4515,6 +4696,11 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
         return finalize(reply)
 
     reply = _write_action(text, profile, mem)
+    if reply:
+        return finalize(reply)
+
+    reply = await _research_action(text, profile, mem, provider_name, model,
+                                   emit, activity)
     if reply:
         return finalize(reply)
 

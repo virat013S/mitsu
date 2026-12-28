@@ -44,6 +44,16 @@ Mitsu window open launches the app window against the running server.
 "Write an email to my boss for holiday" drafts the email with the model
 and opens it prefilled in Gmail's compose window — never sent for you.
 
+**More agentic loops: pilot driving, briefings, deep research.**
+Deskwork loops now carry a loop guard (repeated or ping-ponging tool
+calls are warned about, then stopped). Ask for a morning/daily briefing
+and Mitsu combines unread Gmail, your scheduled routines, today's
+headlines and a system snapshot into one spoken-friendly summary.
+"Research X" runs the multi-source research engine from chat with
+cited sources. "Pilot mode: …" lets the deskwork loop drive the real
+GUI — typing text, pressing keys and pasting into apps — one
+approval-gated step at a time, continuing from each verified result.
+
 ## What it does
 
 - Listens continuously after startup. There is no wake word by default. The mic

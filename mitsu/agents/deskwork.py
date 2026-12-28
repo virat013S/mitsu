@@ -72,6 +72,7 @@ SUBJECT_RULES: list[tuple[str, re.Pattern]] = [
 ]
 
 PLANS: dict[str, list[str]] = {
+    "pilot": [],
     "bluetooth": [
         "rfkill list bluetooth 2>/dev/null || rfkill list",
         "systemctl status bluetooth --no-pager -l 2>&1 | head -40",
@@ -297,6 +298,12 @@ def plan_request(text: str, mem=None) -> dict | None:
     if not raw:
         return None
     probe = _LEAD_POLITE.sub("", raw).strip() or raw
+    pilot = re.match(
+        r"(?:pilot(?:\s+mode)?|drive\s+(?:my\s+)?(?:computer|pc|desktop)|"
+        r"control\s+(?:my\s+)?(?:computer|pc|desktop))\s*[:\-]?\s+(.+)$",
+        probe, re.I)
+    if pilot:
+        return {"subject": "pilot", "goal": pilot.group(1)[:600], "context": ""}
     problem = local_problem(probe)
     diy = diy_request(probe)
     if not problem and not diy:
@@ -378,11 +385,17 @@ DESK_SYSTEM = (
     '{"tool":"search_files","args":{"pattern":"...","path":"..."}}\n'
     '{"tool":"write_file","args":{"path":"...","content":"..."}}\n'
     '{"tool":"edit_file","args":{"path":"...","old":"...","new":"..."}}\n'
+    '{"tool":"desktop_type","args":{"text":"...","app":"..."}}\n'
+    '{"tool":"desktop_key","args":{"key":"ctrl+t"}}\n'
+    '{"tool":"desktop_paste","args":{"app":"..."}}\n'
     '{"tool":"ask_user","args":{"question":"...","options":["..."],"why":"..."}}\n'
     '{"tool":"finish","args":{"summary":"..."}}\n'
     "Rules: use run_command for diagnostics and fixes. Every run_command, "
     "write_file and edit_file waits for the user's one-click approval, so "
-    "propose the exact command or edit. Tool results arrive as observations; "
+    "propose the exact command or edit. desktop_type/desktop_key/"
+    "desktop_paste drive the real GUI (pilot mode: type text, press keys or "
+    "paste into the focused window or a named app) and likewise wait for "
+    "approval one step at a time. Tool results arrive as observations; "
     "base the next step only on those observations. Prefer one small step at "
     "a time. Use ask_user only when a required choice or missing detail "
     "genuinely blocks the next safe step (for example which device to pair); "
@@ -817,6 +830,37 @@ def _write_request(state: dict, tool: str, args: dict,
     }, ""
 
 
+def _queue_desktop(state: dict, tool: str, args: dict, profile) -> dict:
+    """Queue one approved GUI step (pilot mode) and pause the loop."""
+    from ..brain import agent as agent_layer
+    action = {"desktop_type": "type", "desktop_key": "key",
+              "desktop_paste": "paste"}[tool]
+    qargs: dict = {"action": action, "loop": copy.deepcopy(state)}
+    if action == "type":
+        text = str(_arg(args, "text", "value", default="") or "")
+        qargs["text"] = text
+        summary = f"type {text[:60]!r}"
+    elif action == "key":
+        combo = str(_arg(args, "key", "combo", default="") or "")
+        qargs["key"] = combo
+        summary = f"press {combo}"
+    else:
+        summary = "paste the clipboard"
+    app = str(_arg(args, "app", "application", default="") or "").strip()
+    if app:
+        qargs["app"] = app
+        summary += f" into {app}"
+    approval = agent_layer.queue_action(
+        "desktop", qargs, summary, policy.SENSITIVE)
+    return {"ok": True,
+            "text": (f"Pilot step:\n\n{summary}\n\n"
+                     "Approve it and I'll do it, then look at the result and "
+                     "decide the next step."),
+            "route": "agent: pilot approval",
+            "activity": "Waiting for your approval…",
+            "approval": approval}
+
+
 def _queue_edit(state: dict, req: dict, profile) -> dict:
     from ..brain import agent as agent_layer
     approval = agent_layer.queue_action(
@@ -1046,6 +1090,31 @@ async def _advance(state: dict, profile) -> dict:
             return {"ok": True, "text": text, "route": "agent: desk question",
                     "activity": "Waiting for your answer…", "question": qpub}
 
+        from . import loopguard as _guard
+        verdict, reason = _guard.check(state, tool, args)
+        if verdict == "block":
+            state["steps"] = state.get("steps", 0) + 1
+            _add_observation(
+                state, tool,
+                f"error: loop guard stopped this step ({reason}). "
+                "Choose a different step or finish.")
+            continue
+        if verdict == "warn":
+            _add_observation(state, tool, f"warning: {reason}")
+
+        if tool in ("desktop_type", "desktop_key", "desktop_paste"):
+            if tool == "desktop_type" and not str(
+                    _arg(args, "text", "value", default="") or ""):
+                state["steps"] = state.get("steps", 0) + 1
+                _add_observation(state, tool, "error: missing text")
+                continue
+            if tool == "desktop_key" and not str(
+                    _arg(args, "key", "combo", default="") or ""):
+                state["steps"] = state.get("steps", 0) + 1
+                _add_observation(state, tool, "error: missing key combo")
+                continue
+            return _queue_desktop(state, tool, args, profile)
+
         if tool in READ_TOOLS:
             state["steps"] = state.get("steps", 0) + 1
             if state.get("reads", 0) >= MAX_READS:
@@ -1085,7 +1154,8 @@ async def _advance(state: dict, profile) -> dict:
         _add_observation(state, f"tool {tool or '?'}",
                          f"error: unknown tool {tool!r}; use run_command, "
                          "read_file, list_files, search_files, write_file, "
-                         "edit_file, or finish")
+                         "edit_file, desktop_type, desktop_key, "
+                         "desktop_paste, or finish")
     return _final_result(state)
 
 
