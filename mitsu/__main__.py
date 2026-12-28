@@ -45,6 +45,16 @@ def build_parser() -> argparse.ArgumentParser:
     _as = sub.add_parser("autostart", help="install login autostart (.desktop / shortcut)")
     _as.add_argument("--remove", action="store_true",
                      help="remove login autostart (Mitsu stops starting at login)")
+    _sk = sub.add_parser("skills", help="manage skills: list | install <folder|git-url>")
+    _sk.add_argument("action", choices=["list", "install"])
+    _sk.add_argument("source", nargs="?", default="")
+    _op = sub.add_parser("operative",
+                         help="persistent scheduled read-only agents: add|list|enable|disable|remove|run")
+    _op.add_argument("action", choices=["add", "list", "enable", "disable", "remove", "run"])
+    _op.add_argument("name", nargs="?", default="")
+    _op.add_argument("goal", nargs="*", default=[])
+    _op.add_argument("--every", type=int, default=3600,
+                     help="tick interval in seconds (add only)")
     su = sub.add_parser("su", help="super user: setup <pass> | unlock <pass> | disable | status")
     su.add_argument("action", choices=["setup", "unlock", "disable", "status"])
     su.add_argument("passphrase", nargs="?", default="")
@@ -231,6 +241,68 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "pet":
         from mitsu.pet.window import open_pet
         open_pet(args.host, args.port, windowed=getattr(args, "windowed", False))
+        return
+
+    if args.cmd == "skills":
+        from mitsu.skills.loader import discover, install_from
+        if args.action == "list":
+            items = discover()
+            for it in items:
+                print(f"{it['name']:<28} {it['source']:<10} "
+                      f"{'on' if it['enabled'] else 'off'}  {it['summary'][:70]}")
+            print(f"{len(items)} skills")
+        else:
+            if not args.source:
+                print("usage: mitsu skills install <folder|git-url>")
+                return
+            res = install_from(args.source)
+            if res.get("ok"):
+                print(f"installed skill {res['name']!r} at {res['path']}")
+            else:
+                print(f"install failed: {res.get('error')}")
+        return
+
+    if args.cmd == "operative":
+        import asyncio as _aio
+        from mitsu.agents import operative as _opmod
+        from mitsu.core.profile import UserProfile as _UP
+        if args.action == "list":
+            ops = _opmod.list_operatives()
+            if not ops:
+                print("no operatives yet — add one: "
+                      "mitsu operative add <name> <goal...> [--every SECONDS]")
+            for op in ops:
+                st = op.get("state") or {}
+                print(f"{op.get('name'):<24} every {op.get('every_sec')}s "
+                      f"{'on' if op.get('enabled') else 'off'} "
+                      f"runs={st.get('runs', 0)}  {op.get('goal', '')}")
+        elif args.action == "add":
+            goal = " ".join(args.goal).strip()
+            if not args.name or not goal:
+                print("usage: mitsu operative add <name> <goal...> [--every SECONDS]")
+                return
+            op = _opmod.add(args.name, goal, every_sec=args.every)
+            print(f"operative {op['name']!r} created "
+                  f"(every {args.every}s, read-only)")
+        elif args.action in ("enable", "disable", "remove"):
+            if not args.name:
+                print(f"usage: mitsu operative {args.action} <name>")
+                return
+            if args.action == "remove":
+                print("removed" if _opmod.remove(args.name)
+                      else f"no operative named {args.name!r}")
+            else:
+                op = _opmod.set_enabled(args.name, args.action == "enable")
+                print(f"{args.name}: {'enabled' if op else 'not found'}")
+        elif args.action == "run":
+            op = _opmod.get(args.name or "")
+            if not op:
+                print(f"no operative named {args.name!r}")
+                return
+            res = _aio.run(_opmod.run_tick(op, _UP.load()))
+            print(res.get("summary") or res)
+            for note in res.get("notes") or []:
+                print(f"note: {note}")
         return
 
     if args.cmd == "autostart":

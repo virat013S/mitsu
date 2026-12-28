@@ -358,6 +358,59 @@ def search(query: str, limit: int = 40) -> list[dict]:
     return out[:limit]
 
 
+def install_from(source: str) -> dict:
+    """Install a skill from a local folder or a git URL into the user
+    skills root (~/.config/mitsu/skills/<name>). Refuses overwrites."""
+    import shutil as _shutil
+    import subprocess as _subprocess
+    import tempfile as _tempfile
+    from pathlib import Path as _Path
+
+    raw = (source or "").strip()
+    if not raw:
+        return {"ok": False, "error": "no skill source given"}
+    tmpdir = None
+    src = _Path(raw).expanduser()
+    try:
+        if raw.startswith(("http://", "https://")) or raw.endswith(".git"):
+            tmpdir = _tempfile.mkdtemp(prefix="mitsu-skill-")
+            proc = _subprocess.run(
+                ["git", "clone", "--depth", "1", "-q", raw, tmpdir + "/repo"],
+                capture_output=True, text=True, timeout=120)
+            if proc.returncode != 0:
+                return {"ok": False,
+                        "error": f"git clone failed: {(proc.stderr or '')[-300:]}"}
+            src = _Path(tmpdir) / "repo"
+        if not src.is_dir():
+            return {"ok": False, "error": f"not a folder: {raw}"}
+        candidate = _skill_file(src)
+        if candidate is None:
+            for found in sorted(src.rglob("SKILL.md"))[:5] + sorted(src.rglob("skill.md"))[:5]:
+                if len(found.parts) - len(src.parts) <= 3:
+                    candidate = found
+                    break
+        if candidate is None:
+            return {"ok": False,
+                    "error": "no SKILL.md/skill.md found in that source"}
+        folder = candidate.parent
+        name, _desc, _body = _parse(
+            candidate.read_text(encoding="utf-8", errors="replace"), folder.name)
+        if not _NAME_RE.match(name):
+            return {"ok": False, "error": f"invalid skill name: {name!r}"}
+        dest = _USER / name
+        if dest.exists():
+            return {"ok": False, "error": f"skill {name!r} is already installed"}
+        _USER.mkdir(parents=True, exist_ok=True)
+        _shutil.copytree(folder, dest, ignore=_shutil.ignore_patterns("__pycache__"))
+        return {"ok": True, "name": name, "path": str(dest)}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        if tmpdir:
+            import shutil as _sh
+            _sh.rmtree(tmpdir, ignore_errors=True)
+
+
 def set_enabled(name: str, enabled: bool) -> None:
     if not _find(name):
         return

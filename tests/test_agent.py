@@ -595,7 +595,10 @@ def test_volume_failure_names_the_real_cause(monkeypatch, tmp_path):
 
 
 def test_unknown_action_gets_an_honest_capability_reply(tmp_path):
-    reply = asyncio.run(agent.handle("install steam", _profile(tmp_path),
+    # "hibernate" has no built-in action and no work-loop tool path, so it
+    # must still get the honest unsupported reply. (Installs etc. are now
+    # genuinely attempted by the autonomous work loop.)
+    reply = asyncio.run(agent.handle("hibernate the laptop", _profile(tmp_path),
                                      MemoryStore()))
     assert reply is not None
     assert reply.route == "agent: unsupported action"

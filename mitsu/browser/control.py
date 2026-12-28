@@ -676,6 +676,37 @@ class BrowserSession:
         await page.wait_for_timeout(450)
         return await self.panel()
 
+    async def outline(self) -> dict:
+        """Structured page outline (headings/links/controls) so an agent
+        can ground its next click/type without guessing from raw text."""
+        page = await self._ensure()
+        data = await page.evaluate("""() => {
+            const clean = (v) => (v || '').replace(/\\s+/g, ' ').trim();
+            const heads = [...document.querySelectorAll('h1,h2,h3')]
+                .slice(0, 8).map(h => clean(h.innerText)).filter(Boolean);
+            const links = [...document.querySelectorAll('a[href]')]
+                .slice(0, 40)
+                .map(a => ({text: clean(a.innerText || a.getAttribute('aria-label')).slice(0, 80),
+                            href: a.href || ''}))
+                .filter(x => x.text);
+            const controls = [...document.querySelectorAll(
+                    'button, input, select, textarea, [role="button"]')]
+                .slice(0, 40)
+                .map(el => ({tag: el.tagName.toLowerCase(),
+                             label: clean(el.innerText || el.getAttribute('aria-label')
+                                          || el.getAttribute('placeholder')
+                                          || el.value || '').slice(0, 80),
+                             type: el.getAttribute('type') || ''}))
+                .filter(x => x.label);
+            return {headings: heads, links, controls};
+        }""")
+        data = data or {}
+        return {"ok": True, "url": page.url,
+                "title": await page.title(),
+                "headings": data.get("headings") or [],
+                "links": data.get("links") or [],
+                "controls": data.get("controls") or []}
+
     async def panel_scroll(self, delta_x: float = 0.0,
                            delta_y: float = 0.0) -> dict:
         page = await self._ensure()
@@ -924,7 +955,7 @@ async def run(action: str, prefer: str = "", **kwargs) -> dict:
         result = await _run_once(session, action, prefer, **kwargs)
         retryable = action in {"open", "goto", "search", "type_search",
                                "screenshot", "text", "email_unread",
-                               "gmail_compose", "panel_open",
+                               "gmail_compose", "outline", "panel_open",
                                "panel_navigate", "panel_back",
                                "panel_forward", "panel_reload"}
         for attempt in range(2):
@@ -1041,7 +1072,7 @@ async def _run_once(session: "BrowserSession", action: str, prefer: str,
                     result["note"] = target["note"]
                 return _focus_result(
                     result, result.get("browser") or target["name"])
-        if action in {"click", "screenshot", "text"}:
+        if action in {"click", "screenshot", "text", "outline"}:
             if not target["drivable"] and not session.has_page():
                 return {
                     "ok": False,
@@ -1085,6 +1116,8 @@ async def _run_once(session: "BrowserSession", action: str, prefer: str,
             result = await session.screenshot()
         elif action == "text":
             result = await session.text()
+        elif action == "outline":
+            result = await session.outline()
         else:
             return {"ok": False, "error": f"unknown browser action {action!r}"}
         if target.get("note"):

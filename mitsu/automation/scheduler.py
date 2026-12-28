@@ -85,6 +85,10 @@ class Scheduler:
                 continue
             if r.kind == "interval" and now - r.last_run >= r.every_sec:
                 out.append(r)
+            elif r.kind == "once" and not r.last_run:
+                run_at = float((r.payload or {}).get("run_at") or 0)
+                if run_at and now >= run_at:
+                    out.append(r)
             elif r.kind == "daily" and r.at:
                 import datetime as _d
                 hh, mm = (r.at.split(":") + ["0"])[:2]

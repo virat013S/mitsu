@@ -3054,6 +3054,22 @@ async def _start_background():
             pass
     _a.create_task(_warm_ollama())
 
+    async def _operative_loop():
+        # Persistent scheduled operatives (read-only background agents):
+        # tick whatever is due, notify with a one-line summary.
+        while True:
+            try:
+                from ..agents import operative as _op
+                from .. import background as _bgmod
+                if getattr(_bgmod, "_enabled", True):
+                    await _op.run_due(
+                        _profile,
+                        notify=lambda t, b: _notif.notify(t, b))
+            except Exception:
+                pass
+            await _a.sleep(60)
+    _a.create_task(_operative_loop())
+
     # Autostarted headless server: resume wake-word listening if the user
     # left it on, so "hey mitsu" opens the app even before any UI loads.
     try:

@@ -132,3 +132,281 @@ def test_briefing_ignores_unrelated_chat():
     reply = asyncio.run(agent._briefing_action(
         "hello how are you", UserProfile(), None, None, []))
     assert reply is None
+
+
+# ------------------------------------------------------- autonomous work loop
+
+def test_workloop_detects_goals_not_questions():
+    assert agent._looks_like_task("download the invoice from gmail and save it")
+    assert agent._looks_like_task("set up a reminder for 9am standup")
+    assert agent._looks_like_task("organize my screenshots into folders")
+    assert not agent._looks_like_task("what is the capital of France?")
+    assert not agent._looks_like_task("explain how transformers work")
+    assert not agent._looks_like_task("hello there")
+    # Question-lead with a real task verb still counts as a goal.
+    assert agent._looks_like_task("how do I set up two-factor on github")
+
+
+def test_workloop_starts_deskwork_with_work_subject(monkeypatch):
+    from mitsu.agents import deskwork
+
+    seen = {}
+
+    async def fake_begin(req, profile, provider_name=None, model=None):
+        seen.update(req)
+        return {"ok": True, "text": "queued", "route": "agent: desk approval"}
+
+    monkeypatch.setattr(deskwork, "begin", fake_begin)
+    out = asyncio.run(agent._workloop_action(
+        "download the invoice from gmail and save it to Documents",
+        UserProfile(), None, None, None, None, []))
+    assert out is not None and out["ok"] is True
+    assert seen["subject"] == "work"
+    assert "invoice" in seen["goal"]
+    # Plain chat is not hijacked.
+    assert asyncio.run(agent._workloop_action(
+        "what is the capital of France?", UserProfile(), None,
+        None, None, None, [])) is None
+
+
+def test_workloop_executes_web_and_browser_tools(monkeypatch):
+    from mitsu.agents import deskwork
+    from mitsu.research import engine as research_engine
+    from mitsu.browser import control as browser_control
+
+    async def fake_search(query, limit=5):
+        return [SimpleNamespace(title="Result One",
+                                url="https://example.com/one", snippet="s")]
+
+    opened = []
+
+    async def fake_browser_run(action, **kwargs):
+        opened.append((action, kwargs))
+        return {"ok": True, "url": "https://example.com/one",
+                "title": "Result One"}
+
+    monkeypatch.setattr(research_engine, "web_search", fake_search)
+    monkeypatch.setattr(browser_control, "run", fake_browser_run)
+
+    decisions = [
+        {"tool": "web_search", "args": {"query": "example one"}},
+        {"tool": "open_url", "args": {"url": "https://example.com/one"}},
+        {"tool": "finish", "args": {"summary": "Opened the top result."}},
+    ]
+
+    async def ask_model(state, profile):
+        return decisions.pop(0) if decisions else {"tool": "finish", "args": {}}
+
+    monkeypatch.setattr(deskwork, "_ask_model", ask_model)
+    state = deskwork.start_state("look up example one and open it",
+                                 "work", "ollama", "m", "/tmp")
+    result = asyncio.run(deskwork._advance(state, UserProfile()))
+    assert "Opened the top result." in result.get("text", "")
+    assert opened and opened[0][0] == "goto"
+    obs = " ".join(str(o.get("text", "")) for o in state.get("observations", []))
+    assert "example.com/one" in obs
+
+
+# ------------------------------------------------------------ redaction/trace
+
+def test_redact_strips_secrets():
+    from mitsu.core.redact import redact
+    out = redact("token=abc123secret Bearer xyz987654 password: hunter2 "
+                 "normal text AKIAIOSFODNN7EXAMPLE")
+    assert "abc123secret" not in out
+    assert "xyz987654" not in out
+    assert "hunter2" not in out
+    assert "AKIAIOSFODNN7EXAMPLE" not in out
+    assert "normal text" in out and "[REDACTED]" in out
+
+
+def test_deskwork_observations_are_redacted():
+    state = deskwork.start_state("check", "system", "", "", "/tmp")
+    deskwork._add_observation(state, "run_command", "api_key=supersecretvalue")
+    assert "supersecretvalue" not in state["observations"][-1]["text"]
+
+
+def test_final_result_records_trace(monkeypatch, tmp_path):
+    import json as _json
+    import mitsu.core.paths as paths
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    state = deskwork.start_state("check wifi", "wifi", "", "", str(tmp_path))
+    deskwork._add_observation(state, "run_command nmcli", "connected")
+    deskwork._final_result(state, "Wi-Fi looks connected.")
+    trace = tmp_path / "traces" / "deskwork.jsonl"
+    assert trace.exists()
+    line = _json.loads(trace.read_text().strip().splitlines()[-1])
+    assert line["subject"] == "wifi"
+    assert "Wi-Fi looks connected" in line["summary"]
+
+
+# ------------------------------------------------------------------ reminders
+
+def test_remind_in_minutes_sets_once_rule(monkeypatch):
+    from mitsu.server import api
+    calls = {}
+
+    class FakeSched:
+        def add(self, **kw):
+            calls.update(kw)
+            return SimpleNamespace(id="x")
+
+    monkeypatch.setattr(api, "_sched", FakeSched())
+    import time
+    before = time.time()
+    reply = agent._remind_action("remind me in 30 minutes to stretch")
+    assert reply is not None and "Reminder set" in reply.text
+    assert calls["kind"] == "once"
+    assert before + 1700 < calls["payload"]["run_at"] < before + 1900
+    assert "stretch" in calls["payload"]["body"]
+
+
+def test_scheduler_once_rules_fire_once(monkeypatch, tmp_path):
+    import time
+    import mitsu.core.paths as paths
+    from mitsu.automation.scheduler import Scheduler
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    sched = Scheduler()
+    rule = sched.add("stretch", "once", "notify",
+                     {"body": "stretch", "run_at": time.time() - 1})
+    assert rule in sched.due()
+    sched.mark_ran(rule)
+    assert rule not in sched.due()
+
+
+# ----------------------------------------------------------------- operatives
+
+def test_operative_crud_and_tick(monkeypatch, tmp_path):
+    import mitsu.agents.operative as opmod
+    import mitsu.core.paths as paths
+    from mitsu.research import engine as research_engine
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+
+    op = opmod.add("gh-watch", "check example releases", every_sec=3600)
+    assert opmod.get("gh-watch") is not None
+    assert opmod.due(now=op["created"] + 7200)
+
+    async def fake_search(query, limit=5):
+        return [SimpleNamespace(title="v2 released",
+                                url="https://example.com/v2", snippet="s")]
+
+    monkeypatch.setattr(research_engine, "web_search", fake_search)
+    decisions = [
+        {"tool": "web_search", "args": {"query": "example latest release"}},
+        {"tool": "update_state", "args": {"notes": "v2 released upstream"}},
+        {"tool": "finish", "args": {"summary": "v2 is out."}},
+    ]
+
+    async def ask_model(state, profile):
+        return decisions.pop(0) if decisions else {"tool": "finish", "args": {}}
+
+    monkeypatch.setattr(deskwork, "_ask_model", ask_model)
+    res = asyncio.run(opmod.run_tick(op, UserProfile()))
+    assert res["ok"] is True and "v2 is out" in res["summary"]
+    stored = opmod.get("gh-watch")
+    assert stored["state"]["runs"] == 1
+    assert any("v2 released" in n for n in stored["state"]["notes"])
+    assert opmod.remove("gh-watch") is True
+
+
+def test_operative_refuses_writes_on_tick(monkeypatch, tmp_path):
+    import mitsu.agents.operative as opmod
+    import mitsu.core.paths as paths
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    op = opmod.add("watcher", "watch the thing", every_sec=60)
+    decisions = [
+        {"tool": "run_command", "args": {"command": "rm -rf /tmp/x"}},
+        {"tool": "finish", "args": {"summary": "Refused the command."}},
+    ]
+
+    async def ask_model(state, profile):
+        return decisions.pop(0)
+
+    monkeypatch.setattr(deskwork, "_ask_model", ask_model)
+    res = asyncio.run(opmod.run_tick(op, UserProfile()))
+    assert res["ok"] is True
+
+
+# --------------------------------------------------------------- skill install
+
+def test_skill_install_from_local_folder(monkeypatch, tmp_path):
+    from mitsu.skills import loader
+    src = tmp_path / "my-skill"
+    src.mkdir()
+    (src / "SKILL.md").write_text(
+        "---\nname: my-skill\ndescription: Does a thing\n---\nBe helpful.\n")
+    monkeypatch.setattr(loader, "_USER", tmp_path / "skills-root")
+    res = loader.install_from(str(src))
+    assert res["ok"] is True and res["name"] == "my-skill"
+    assert (tmp_path / "skills-root" / "my-skill" / "SKILL.md").exists()
+    again = loader.install_from(str(src))
+    assert again["ok"] is False  # refuse overwrite
+
+
+def test_skill_install_chat_queues_approval():
+    reply = agent._skills_action("install skill from /tmp/some-skill")
+    assert reply is not None and reply.approval is not None
+    assert reply.approval["action"] == "skill_install"
+
+
+# ------------------------------------------------------------- calendar brief
+
+def test_briefing_includes_calendar_ics(monkeypatch, tmp_path):
+    import datetime as _dt
+    import mitsu.core.paths as paths
+    from mitsu.agents import sysinfo
+    from mitsu.browser import control
+    from mitsu.research import engine
+    from mitsu.server import api
+
+    tomorrow = (_dt.datetime.now() + _dt.timedelta(days=1)).strftime("%Y%m%dT090000")
+    (tmp_path / "calendar.ics").write_text(
+        "BEGIN:VCALENDAR\nBEGIN:VEVENT\n"
+        f"DTSTART:{tomorrow}\nSUMMARY:Dentist appointment\n"
+        "END:VEVENT\nEND:VCALENDAR\n")
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+
+    async def fake_run(action, **kwargs):
+        return {"ok": True, "total": 0, "emails": []}
+
+    async def fake_search(query, limit=5):
+        return []
+
+    monkeypatch.setattr(control, "run", fake_run)
+    monkeypatch.setattr(engine, "web_search", fake_search)
+    monkeypatch.setattr(sysinfo, "memory_info", lambda: {"ok": False})
+    monkeypatch.setattr(api, "_sched", SimpleNamespace(rules={}))
+
+    reply = asyncio.run(agent._briefing_action(
+        "morning briefing", UserProfile(), None, None, []))
+    assert reply is not None
+    assert "Dentist appointment" in reply.text
+
+
+# ------------------------------------------------------------- browser outline
+
+def test_workloop_browser_outline_tool(monkeypatch):
+    from mitsu.browser import control as browser_control
+
+    async def fake_run(action, **kwargs):
+        assert action == "outline"
+        return {"ok": True, "title": "Example", "url": "https://example.com/",
+                "headings": ["Welcome"],
+                "links": [{"text": "Docs", "href": "https://example.com/docs"}],
+                "controls": [{"tag": "button", "label": "Sign in"}]}
+
+    monkeypatch.setattr(browser_control, "run", fake_run)
+    decisions = [
+        {"tool": "browser_outline", "args": {}},
+        {"tool": "finish", "args": {"summary": "Saw the page outline."}},
+    ]
+
+    async def ask_model(state, profile):
+        return decisions.pop(0) if decisions else {"tool": "finish", "args": {}}
+
+    monkeypatch.setattr(deskwork, "_ask_model", ask_model)
+    state = deskwork.start_state("outline the page", "work", "ollama", "m", "/tmp")
+    result = asyncio.run(deskwork._advance(state, UserProfile()))
+    assert "Saw the page outline." in result.get("text", "")
+    obs = " ".join(str(o.get("text", "")) for o in state.get("observations", []))
+    assert "Welcome" in obs and "Sign in" in obs

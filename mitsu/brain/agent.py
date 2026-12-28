@@ -305,6 +305,20 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
                 return await _desk_continue(kind, args, base, profile)
             return base
 
+        if kind == "skill_install":
+            from ..skills.loader import install_from
+            res = install_from(str(args.get("source") or ""))
+            if res.get("ok"):
+                return {"ok": True,
+                        "text": f"Installed skill {res['name']!r} at "
+                                f"{res['path']}. I can use it from now on.",
+                        "route": "agent: skill installed",
+                        "activity": "Skill installed."}
+            return {"ok": False,
+                    "text": f"Skill install failed: {res.get('error') or 'unknown error'}",
+                    "route": "agent: skill install failed",
+                    "activity": "Skill install failed"}
+
         if kind == "edit_file":
             path = safe_path(args["path"], profile)
             old = str(args.get("old", ""))
@@ -1597,6 +1611,184 @@ def _file_op_action(text: str, profile: UserProfile) -> AgentReply | None:
     return None
 
 
+_TASK_VERB = re.compile(
+    r"\b(?:open|create|make|build|fix|repair|download|install|convert|"
+    r"edit|write|rewrite|search|find|check|set\s+up|setup|configure|"
+    r"organis\w+|organiz\w+|clean|update|upgrade|run|start|launch|play|"
+    r"send|draft|book|compare|summari[sz]e|translate|extract|generate|"
+    r"delete|move|copy|rename|schedule|remind|buy|fill|submit|sign\s+in|"
+    r"log\s+in|go\s+to|visit|prepare|arrange|sort\s+out|handle)\b", re.I)
+_QUESTION_LEAD = re.compile(
+    r"^(?:what|how|why|when|where|who|which|explain|describe|tell\s+me\s+about)\b", re.I)
+
+
+def _looks_like_task(text: str) -> bool:
+    """A goal the autonomous work loop should take on, vs plain chat."""
+    cleaned = _strip_polite(text).strip()
+    if not cleaned:
+        return False
+    low = cleaned.lower()
+    if _QUESTION_LEAD.match(low) and not re.search(
+            r"\b(set\s+up|download|install|create|build|book|buy|fill|submit)\b", low):
+        return False
+    if _TASK_VERB.search(cleaned):
+        return True
+    return bool(re.search(r"\b(?:and\s+then|after\s+that|first\s*,?\s+.+\s+then)\b", low))
+
+
+_REMIND_IN = re.compile(
+    r"^remind\s+me\s+in\s+(\d+)\s*(minutes?|mins?|hours?|hrs?)\s+(?:to\s+)?(.+)$", re.I)
+_REMIND_AT = re.compile(
+    r"^remind\s+me\s+(?:(tomorrow)\s+)?at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s+(?:to\s+)?(.+)$", re.I)
+_REMIND_TO_AT = re.compile(
+    r"^remind\s+me\s+to\s+(.+?)\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$", re.I)
+
+
+def _remind_action(text: str) -> AgentReply | None:
+    """One-shot reminders via the scheduler's once rules."""
+    import datetime as _dt
+    cleaned = _strip_polite(text).strip().rstrip("?!. ")
+    body = ""
+    ts = None
+    m = _REMIND_IN.match(cleaned)
+    if m:
+        n = int(m.group(1))
+        unit = m.group(2).lower()
+        delta = _dt.timedelta(hours=n) if unit.startswith("h") else _dt.timedelta(minutes=n)
+        ts = (_dt.datetime.now() + delta).timestamp()
+        body = m.group(3).strip()
+    else:
+        m2 = _REMIND_AT.match(cleaned) or _REMIND_TO_AT.match(cleaned)
+        if not m2:
+            return None
+        groups = m2.groups()
+        if len(groups) == 5:
+            tomorrow, hh, mm, ampm, body = groups
+        else:
+            body, hh, mm, ampm = groups
+            tomorrow = None
+        hour = int(hh) % 12
+        if (ampm or "").lower() == "pm":
+            hour += 12
+        elif (ampm or "").lower() == "am" and int(hh) == 12:
+            hour = 0
+        when = _dt.datetime.now().replace(
+            hour=hour, minute=int(mm or 0), second=0, microsecond=0)
+        if tomorrow or when <= _dt.datetime.now():
+            when += _dt.timedelta(days=1)
+        ts = when.timestamp()
+        body = (body or "").strip()
+    if not body or ts is None:
+        return None
+    try:
+        from ..server import api as _api
+        _api._sched.add(name=body[:60], kind="once", action="notify",
+                        payload={"body": body, "run_at": ts})
+    except Exception as exc:
+        return AgentReply(f"I couldn't set that reminder: {exc}",
+                          "agent: reminder failed")
+    when_s = _dt.datetime.fromtimestamp(ts).strftime("%a %d %b at %H:%M")
+    return AgentReply(f"Reminder set for {when_s}: {body}",
+                      "agent: reminder", activity=["Reminder set."],
+                      memory_text=f"Reminder set for {when_s}: {body}")
+
+
+_OP_CREATE = re.compile(
+    r"^(?:create|add|set\s+up|new)\s+(?:an?\s+)?operative\b[^:\n]*[:\-]?\s*(.+)$", re.I)
+_OP_RUN = re.compile(r"^run\s+(?:operative\s+)?([a-z0-9][a-z0-9\-]*)(?:\s+now)?$", re.I)
+_OP_LIST = re.compile(r"^(?:list|show)\s+operatives$", re.I)
+
+
+async def _operative_action(text: str, profile: UserProfile,
+                            provider_name: str | None, model: str | None,
+                            emit: Emit, activity: list[str]) -> AgentReply | None:
+    """Persistent scheduled read-only agents ("operatives"): create one
+    with a goal, list them, or run one's tick now."""
+    cleaned = _strip_polite(text).strip().rstrip("?!. ")
+    from ..agents import operative as _op
+    if _OP_LIST.match(cleaned):
+        ops = _op.list_operatives()
+        if not ops:
+            return AgentReply(
+                "No operatives yet. Say “create operative: check X every "
+                "hour” and I'll set one up.",
+                "agent: operatives empty")
+        lines = ["Operatives (read-only background agents):"]
+        for op in ops:
+            every = int(op.get("every_sec") or 3600)
+            lines.append(f"• {op.get('name')} — every {every // 60} min: "
+                         f"{op.get('goal', '')} "
+                         f"({(op.get('state') or {}).get('runs', 0)} runs"
+                         f"{'' if op.get('enabled') else ', paused'})")
+        return AgentReply("\n".join(lines), "agent: operatives")
+    m = _OP_CREATE.match(cleaned)
+    if m:
+        goal = m.group(1).strip()
+        every = 3600
+        im = re.search(r"\bevery\s+(\d+)\s*(minutes?|mins?|hours?|hrs?)\b", goal, re.I)
+        if im:
+            n = int(im.group(1))
+            every = n * 3600 if im.group(2).lower().startswith("h") else n * 60
+            goal = (goal[:im.start()] + goal[im.end():]).strip(" ,.-")
+        ev = re.search(r"\bevery\s+(minute|hour|day)\b", goal, re.I)
+        if ev:
+            every = {"minute": 60, "hour": 3600, "day": 86400}[ev.group(1).lower()]
+            goal = (goal[:ev.start()] + goal[ev.end():]).strip(" ,.-")
+        if not goal:
+            return AgentReply("Tell me what the operative should watch, "
+                              "e.g. “create operative: check my Gmail and "
+                              "note anything urgent every hour”.",
+                              "agent: operative usage")
+        op = _op.add(_op.slugify(goal), goal, every_sec=every)
+        mins = every // 60
+        return AgentReply(
+            f"Operative {op['name']!r} created — it will check “{goal}” "
+            f"every {mins} minute{'s' if mins != 1 else ''} on its own and "
+            "keep notes between runs. It's read-only: it never changes "
+            "files or sends anything. Say “run operative "
+            f"{op['name']} now” to try a tick.",
+            "agent: operative created",
+            activity=[f"Operative {op['name']} created."],
+            memory_text=f"Created operative {op['name']}: {goal}")
+    m = _OP_RUN.match(cleaned)
+    if m:
+        name = m.group(1).lower()
+        op = _op.get(name)
+        if not op:
+            names = ", ".join(o.get("name", "") for o in _op.list_operatives())
+            return AgentReply(
+                f"I don't have an operative called {name!r}."
+                + (f" Existing: {names}." if names else " None created yet."),
+                "agent: operative missing")
+        await _say(emit, activity, f"Running operative {name}…")
+        res = await _op.run_tick(op, profile, provider_name or "", model or "")
+        body = res.get("summary") or "Tick finished."
+        notes = res.get("notes") or []
+        if notes:
+            body += "\n\nNew notes:\n" + "\n".join(f"• {n}" for n in notes)
+        return AgentReply(body, "agent: operative run",
+                          activity=[f"Operative {name} tick done."],
+                          memory_text=f"Operative {name}: {body[:200]}")
+    return None
+
+
+async def _workloop_action(text: str, profile: UserProfile, mem: MemoryStore,
+                           provider_name: str | None, model: str | None,
+                           emit: Emit, activity: list[str]) -> AgentReply | None:
+    """Autonomous goal loop: the user states the goal in their own words;
+    Mitsu chooses the steps, tools and skills itself (deskwork loop with
+    approval gates), instead of needing step-by-step instructions."""
+    if not _looks_like_task(text):
+        return None
+    from ..agents import deskwork
+    goal = _strip_polite(text).strip()[:600]
+    await _say(emit, activity,
+               "On it — I'll work through that step by step and show you each step.")
+    return await deskwork.begin(
+        {"subject": "work", "goal": goal, "context": ""},
+        profile, provider_name, model)
+
+
 def _unsupported_action(text: str) -> AgentReply | None:
     """Never let the chat model claim an action the action layer did not run."""
     cleaned = _strip_polite(text).strip()
@@ -1932,6 +2124,18 @@ def _recall(text: str, mem: MemoryStore) -> AgentReply | None:
 
 
 def _skills_action(text: str) -> AgentReply | None:
+    cleaned = text.strip().rstrip("?!. ")
+    inst = re.match(r"^(?:please\s+)?install\s+(?:the\s+)?skills?\s+(?:from\s+)?(.+)$",
+                    cleaned, re.I)
+    if inst:
+        source = inst.group(1).strip()
+        approval = queue_action(
+            "skill_install", {"source": source},
+            f"install skill from {source}", policy.CONFIRM)
+        return AgentReply(
+            f"Installing a skill from {source!r} needs your approval.",
+            "agent: skill install approval",
+            activity=["Waiting for your approval…"], approval=approval)
     match = _SKILLS.match(text.strip().rstrip("?!. "))
     if not match:
         return None
@@ -2177,6 +2381,7 @@ def _capabilities(text: str) -> AgentReply | None:
         "• give you a morning briefing (mail, scheduled routines, headlines, system)\n"
         "• deep-research a topic across sources with citations\n"
         "• pilot mode: drive apps and the keyboard step by step, approval per step\n"
+        "• figure out multi-step goals by itself — just state the goal in your own words; Mitsu picks the tools, skills and order (risky steps still ask you first)\n"
         "• draft emails for you (e.g. leave/holiday notes to your boss) and open them in Gmail compose — never sent without you pressing Send\n"
         "• type text, press keys, and use the clipboard on your desktop\n"
         "• move, copy, rename, trash files and create folders\n"
@@ -2889,6 +3094,29 @@ async def _research_action(text: str, profile: UserProfile, mem: MemoryStore,
         memory_text=f"Deep research: {question} ({len(sources)} sources)")
 
 
+def _ics_upcoming(text: str, now, days: int = 7) -> list:
+    """Upcoming VEVENTs from a local calendar.ics (best-effort parse)."""
+    import datetime as _dt
+    out = []
+    for block in (text or "").split("BEGIN:VEVENT")[1:]:
+        sm = re.search(r"(?m)^SUMMARY:(.+)$", block)
+        dm = re.search(r"(?m)^DTSTART[^:\n]*:(\d{8}(?:T\d{6})?)", block)
+        if not dm:
+            continue
+        raw = dm.group(1)
+        try:
+            if "T" in raw:
+                start = _dt.datetime.strptime(raw.rstrip("Z"), "%Y%m%dT%H%M%S")
+            else:
+                start = _dt.datetime.strptime(raw, "%Y%m%d")
+        except ValueError:
+            continue
+        if now <= start <= now + _dt.timedelta(days=days):
+            out.append((start, (sm.group(1).strip() if sm else "(event)")))
+    out.sort(key=lambda item: item[0])
+    return out[:6]
+
+
 async def _briefing_action(text: str, profile: UserProfile, mem: MemoryStore,
                            emit: Emit, activity: list[str]) -> AgentReply | None:
     """Daily briefing: unread mail,
@@ -2955,6 +3183,24 @@ async def _briefing_action(text: str, profile: UserProfile, mem: MemoryStore,
                         + (f" (+{len(names) - 8} more)" if len(names) > 8 else ""))
     else:
         sections.append("\n🗓 Scheduled: no routines set up.")
+
+    # Calendar (local calendar.ics in the data dir, if the user keeps one).
+    try:
+        from ..core.paths import data_dir as _data_dir
+        ics_path = _data_dir() / "calendar.ics"
+        if ics_path.exists():
+            events = _ics_upcoming(
+                ics_path.read_text(encoding="utf-8", errors="replace"), now)
+            if events:
+                lines = ["📅 Calendar (next 7 days):"]
+                for start, title in events:
+                    lines.append(f"• {start:%a %d %b %H:%M} — {title}")
+                sections.append("\n".join(lines))
+            else:
+                sections.append("\n📅 Calendar: nothing in the next "
+                                "7 days (calendar.ics).")
+    except Exception:
+        pass
 
     # Headlines.
     try:
@@ -4712,6 +4958,20 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
 
     reply = await _open_action(text, profile, mem, emit, activity,
                                provider_name, model)
+    if reply:
+        return finalize(reply)
+
+    reply = _remind_action(text)
+    if reply:
+        return finalize(reply)
+
+    reply = await _operative_action(text, profile, provider_name, model,
+                                     emit, activity)
+    if reply:
+        return finalize(reply)
+
+    reply = await _workloop_action(text, profile, mem, provider_name, model,
+                                   emit, activity)
     if reply:
         return finalize(reply)
 

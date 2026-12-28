@@ -53,6 +53,17 @@ headlines and a system snapshot into one spoken-friendly summary.
 cited sources. "Pilot mode: …" lets the deskwork loop drive the real
 GUI — typing text, pressing keys and pasting into apps — one
 approval-gated step at a time, continuing from each verified result.
+Unmatched goals in your own words go to the same autonomous work loop —
+Mitsu picks the tools, skills and order itself (risky steps still ask
+first, and a loop guard stops repeated or ping-ponging steps; tool
+outputs are secret-redacted and every finished loop leaves a local
+trace). Persistent read-only **operatives** can watch a goal on a
+schedule, keep their own notes between ticks, and report back
+(`mitsu operative add|list|run|remove`, or ask in chat). One-shot
+chat reminders ("remind me in 30 minutes to stretch"), skill installs
+from a folder or git URL (`mitsu skills install …`, approval-gated in
+chat), browser page outlines for grounded clicking, and calendar
+events from a local `calendar.ics` in briefings round out the set.
 
 ## What it does
 

@@ -72,6 +72,7 @@ SUBJECT_RULES: list[tuple[str, re.Pattern]] = [
 ]
 
 PLANS: dict[str, list[str]] = {
+    "work": [],
     "pilot": [],
     "bluetooth": [
         "rfkill list bluetooth 2>/dev/null || rfkill list",
@@ -388,6 +389,10 @@ DESK_SYSTEM = (
     '{"tool":"desktop_type","args":{"text":"...","app":"..."}}\n'
     '{"tool":"desktop_key","args":{"key":"ctrl+t"}}\n'
     '{"tool":"desktop_paste","args":{"app":"..."}}\n'
+    '{"tool":"web_search","args":{"query":"..."}}\n'
+    '{"tool":"open_url","args":{"url":"..."}}\n'
+    '{"tool":"browser_text","args":{}}\n'
+    '{"tool":"browser_outline","args":{}}\n'
     '{"tool":"ask_user","args":{"question":"...","options":["..."],"why":"..."}}\n'
     '{"tool":"finish","args":{"summary":"..."}}\n'
     "Rules: use run_command for diagnostics and fixes. Every run_command, "
@@ -509,7 +514,8 @@ def parse_desk_actions(text: str) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 def _add_observation(state: dict, label: str, text: str) -> None:
-    body = (text or "").strip()
+    from ..core.redact import redact as _redact
+    body = _redact(text or "").strip()
     if len(body) > MAX_OBS_CHARS:
         body = body[:MAX_OBS_CHARS] + "\n… (clipped)"
     obs = state.setdefault("observations", [])
@@ -673,8 +679,16 @@ def _exec_read_tool(state: dict, tool: str, args: dict,
 # ---------------------------------------------------------------------------
 
 def _build_messages(state: dict) -> list[ChatMessage]:
+    system = DESK_SYSTEM
+    if state.get("subject") in ("work", "pilot"):
+        system += (
+            " This is a general task given as a goal, not only "
+            "troubleshooting: decide the steps, tools, skills and order "
+            "yourself from the request and each observation. Do not ask "
+            "the user which tool or command to run; only use ask_user "
+            "when a required choice genuinely blocks safe progress.")
     messages = [
-        ChatMessage(role="system", content=DESK_SYSTEM),
+        ChatMessage(role="system", content=system),
         ChatMessage(role="user",
                     content=(f"User's request: {state['goal']}\n"
                              f"Topic: {state['subject']}\n"
@@ -1033,7 +1047,27 @@ def _final_result(state: dict, summary: str = "") -> dict:
     result = {"ok": True, "text": text, "route": "agent: desk work",
               "activity": "Finished the checks."}
     _remember(state, result)
+    _record_trace(state, text)
     return result
+
+
+def _record_trace(state: dict, text: str) -> None:
+    """Append one JSONL trace line per finished loop (local, best-effort)."""
+    try:
+        import json as _json
+        from ..core.paths import data_dir as _data_dir
+        folder = _data_dir() / "traces"
+        folder.mkdir(parents=True, exist_ok=True)
+        tools = [str(o.get("label") or "").split(" ")[0]
+                 for o in (state.get("observations") or [])]
+        line = {"ts": time.time(), "subject": state.get("subject"),
+                "goal": str(state.get("goal") or "")[:200],
+                "steps": state.get("steps", 0), "tools": tools,
+                "summary": str(text or "")[:300]}
+        with (folder / "deskwork.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(_json.dumps(line) + "\n")
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -1115,6 +1149,73 @@ async def _advance(state: dict, profile) -> dict:
                 continue
             return _queue_desktop(state, tool, args, profile)
 
+        if tool == "web_search":
+            state["steps"] = state.get("steps", 0) + 1
+            query = str(_arg(args, "query", "q", "search", default="") or "").strip()
+            if not query:
+                _add_observation(state, tool, "error: missing query")
+                continue
+            try:
+                from ..research.engine import web_search as _ws
+                sources = await _ws(query, limit=5)
+            except Exception as exc:
+                sources = []
+                _add_observation(state, tool, f"error: {exc}")
+                continue
+            if not sources:
+                _add_observation(state, tool, f"no web results for {query!r}")
+            else:
+                lines = [f"{i}. {src.title} — {src.url}"
+                         for i, src in enumerate(sources, 1)]
+                _add_observation(state, f"web_search {query!r}", "\n".join(lines))
+            continue
+
+        if tool == "browser_outline":
+            state["steps"] = state.get("steps", 0) + 1
+            try:
+                from ..browser.control import run as _browser_run
+                result = await _browser_run("outline")
+            except Exception as exc:
+                _add_observation(state, tool, f"error: {exc}")
+                continue
+            if not result.get("ok"):
+                _add_observation(state, tool,
+                                 f"error: {result.get('error') or 'outline failed'}")
+                continue
+            lines = [f"page: {result.get('title', '')} — {result.get('url', '')}"]
+            for h in (result.get("headings") or [])[:6]:
+                lines.append(f"heading: {h}")
+            for c in (result.get("controls") or [])[:15]:
+                lines.append(f"control: {c.get('tag', '')} {c.get('label', '')}".strip())
+            for link in (result.get("links") or [])[:15]:
+                lines.append(f"link: {link.get('text', '')} -> {link.get('href', '')}")
+            _add_observation(state, "browser_outline", "\n".join(lines))
+            continue
+
+        if tool in ("open_url", "browser_text"):
+            state["steps"] = state.get("steps", 0) + 1
+            try:
+                from ..browser.control import run as _browser_run
+                if tool == "open_url":
+                    url = str(_arg(args, "url", "href", default="") or "").strip()
+                    if not url:
+                        _add_observation(state, tool, "error: missing url")
+                        continue
+                    result = await _browser_run("goto", url=url)
+                    _add_observation(
+                        state, f"open_url {url[:80]}",
+                        f"opened {result.get('url', url)}"
+                        f" — {result.get('title', '')}"
+                        + (f" error: {result.get('error')}" if not result.get("ok") else ""))
+                else:
+                    result = await _browser_run("text")
+                    _add_observation(
+                        state, "browser_text",
+                        str(result.get("text") or result.get("error") or "")[:3000])
+            except Exception as exc:
+                _add_observation(state, tool, f"error: {exc}")
+            continue
+
         if tool in READ_TOOLS:
             state["steps"] = state.get("steps", 0) + 1
             if state.get("reads", 0) >= MAX_READS:
@@ -1155,7 +1256,8 @@ async def _advance(state: dict, profile) -> dict:
                          f"error: unknown tool {tool!r}; use run_command, "
                          "read_file, list_files, search_files, write_file, "
                          "edit_file, desktop_type, desktop_key, "
-                         "desktop_paste, or finish")
+                         "desktop_paste, web_search, open_url, "
+                         "browser_text, browser_outline, or finish")
     return _final_result(state)
 
 

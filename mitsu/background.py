@@ -24,6 +24,11 @@ async def loop(scheduler, notify, chat_fn, interval: int = 30,
                 for rule in scheduler.due():
                     scheduler.mark_ran(rule)
                     await _fire(rule, notify, chat_fn)
+                    if getattr(rule, "kind", "") == "once":
+                        try:
+                            scheduler.remove(rule.id)
+                        except Exception:
+                            pass
                 if context:
                     tm, idle_min = context()
                     for rule in scheduler.due_events(tm, idle_min):
