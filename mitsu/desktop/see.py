@@ -31,6 +31,9 @@ VISION_MODEL_KEYWORDS = [
 ]
 
 
+VISION_MODELS = VISION_MODEL_KEYWORDS
+
+
 def model_supports_vision(provider: str | None, model: str | None) -> bool:
     """Best-effort check: does this model/provider support image input?"""
     if not model:
@@ -132,15 +135,6 @@ async def describe_images(images: list[str], question: str, provider: str,
     from ..providers.registry import get_provider, resolve_auto
     provider, model = resolve_auto(provider, model, question)
     prov_name, use_model, note = pick_vision_model(provider, model)
-    # Fast fail: don't round-trip to a text-only model just to hear
-    # "I cannot process images." Give a clear, actionable error instead.
-    if not model_supports_vision(prov_name, use_model):
-        raise RuntimeError(
-            f"{use_model} can't read images — it's a text-only model. "
-            f"Pick a vision-capable model in Settings (for Ollama: "
-            f"llava, moondream, qwen2-vl, gemma3; or any cloud vision "
-            f"model like gemini-2.5, gpt-4o, claude-3.5-sonnet), "
-            f"then attach your image again.")
     from ..providers.base import ChatMessage
     msgs = [ChatMessage(role="system", content=system or SCREEN_SYSTEM),
             ChatMessage(role="user", content=question)]
@@ -157,7 +151,9 @@ async def describe_images(images: list[str], question: str, provider: str,
             f"Settings.")
     except Exception as e:
         msg = str(e)
-        if "does not support" in msg or "400" in msg or "invalid" in msg.lower():
+        low = msg.lower()
+        if ("does not support" in msg or "400" in msg or "invalid" in low
+                or "image" in low or "vision" in low or "multimodal" in low):
             raise RuntimeError(
                 f"{use_model} can't read images. Pick a vision-capable model in "
                 f"Settings (or pull one with `ollama pull <model>`), or use a "
