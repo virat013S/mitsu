@@ -393,6 +393,8 @@ DESK_SYSTEM = (
     '{"tool":"open_url","args":{"url":"..."}}\n'
     '{"tool":"browser_text","args":{}}\n'
     '{"tool":"browser_outline","args":{}}\n'
+    '{"tool":"browser_click","args":{"text":"Sign in"}}\n'
+    '{"tool":"browser_type","args":{"text":"...","submit":true}}\n'
     '{"tool":"ask_user","args":{"question":"...","options":["..."],"why":"..."}}\n'
     '{"tool":"finish","args":{"summary":"..."}}\n'
     "Rules: use run_command for diagnostics and fixes. Every run_command, "
@@ -1192,6 +1194,37 @@ async def _advance(state: dict, profile) -> dict:
             _add_observation(state, "browser_outline", "\n".join(lines))
             continue
 
+        if tool in ("browser_click", "browser_type"):
+            state["steps"] = state.get("steps", 0) + 1
+            try:
+                from ..browser.control import run as _browser_run
+                if tool == "browser_click":
+                    target = str(_arg(args, "text", "target", "label",
+                                      default="") or "").strip()
+                    if not target:
+                        _add_observation(state, tool, "error: missing text/target")
+                        continue
+                    result = await _browser_run("click", target=target)
+                    _add_observation(
+                        state, f"browser_click {target!r}",
+                        f"clicked on {result.get('url', '')}"
+                        + (f" error: {result.get('error')}" if not result.get("ok") else ""))
+                else:
+                    text = str(_arg(args, "text", "value", default="") or "")
+                    if not text:
+                        _add_observation(state, tool, "error: missing text")
+                        continue
+                    result = await _browser_run(
+                        "panel_type", text=text,
+                        enter=bool(_arg(args, "submit", "enter", default=False)))
+                    _add_observation(
+                        state, "browser_type",
+                        f"typed into the page at {result.get('url', '')}"
+                        + (f" error: {result.get('error')}" if not result.get("ok") else ""))
+            except Exception as exc:
+                _add_observation(state, tool, f"error: {exc}")
+            continue
+
         if tool in ("open_url", "browser_text"):
             state["steps"] = state.get("steps", 0) + 1
             try:
@@ -1257,7 +1290,8 @@ async def _advance(state: dict, profile) -> dict:
                          "read_file, list_files, search_files, write_file, "
                          "edit_file, desktop_type, desktop_key, "
                          "desktop_paste, web_search, open_url, "
-                         "browser_text, browser_outline, or finish")
+                         "browser_text, browser_outline, browser_click, "
+                         "browser_type, or finish")
     return _final_result(state)
 
 

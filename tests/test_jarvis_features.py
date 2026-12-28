@@ -410,3 +410,31 @@ def test_workloop_browser_outline_tool(monkeypatch):
     assert "Saw the page outline." in result.get("text", "")
     obs = " ".join(str(o.get("text", "")) for o in state.get("observations", []))
     assert "Welcome" in obs and "Sign in" in obs
+
+
+def test_workloop_browser_click_and_type_tools(monkeypatch):
+    from mitsu.browser import control as browser_control
+
+    calls = []
+
+    async def fake_run(action, **kwargs):
+        calls.append((action, kwargs))
+        return {"ok": True, "url": "https://example.com/", "title": "Example"}
+
+    monkeypatch.setattr(browser_control, "run", fake_run)
+    decisions = [
+        {"tool": "browser_click", "args": {"text": "Sign in"}},
+        {"tool": "browser_type", "args": {"text": "hello", "submit": True}},
+        {"tool": "finish", "args": {"summary": "Clicked and typed."}},
+    ]
+
+    async def ask_model(state, profile):
+        return decisions.pop(0) if decisions else {"tool": "finish", "args": {}}
+
+    monkeypatch.setattr(deskwork, "_ask_model", ask_model)
+    state = deskwork.start_state("sign in and search hello", "work",
+                                 "ollama", "m", "/tmp")
+    result = asyncio.run(deskwork._advance(state, UserProfile()))
+    assert "Clicked and typed." in result.get("text", "")
+    assert calls[0][0] == "click" and calls[0][1].get("target") == "Sign in"
+    assert calls[1][0] == "panel_type" and calls[1][1].get("enter") is True
