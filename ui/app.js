@@ -2752,6 +2752,20 @@ function wireBrowserDock() {
       if (d && d.open) { showBrowserDock(false); }
     } catch (e) {}
   }, 4000);
+  // Telemetry card (traces + skill usage + evals), refreshed periodically.
+  const loadTelemetry = async () => {
+    const el = $('telemetry-out'); if (!el) return;
+    try {
+      const d = await (await fetch('/api/telemetry')).json();
+      const dw = (d.traces || {}).deskwork || {};
+      const ev = d.evals || {};
+      const recs = (d.recommendations || []).slice(0, 2).join(' ');
+      el.textContent = `runs ${dw.runs || 0} · evals ${ev.passed ?? '—'}/${ev.total ?? '—'} passed`
+        + (recs ? `\n${recs}` : '');
+    } catch (e) { /* server may be starting */ }
+  };
+  loadTelemetry();
+  setInterval(loadTelemetry, 30000);
 }
 
 /* ---------- personal terminal sessions (PTY-backed, approval-gated for the agent) ---------- */

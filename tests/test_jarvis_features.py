@@ -626,3 +626,178 @@ def test_click_by_sight_queues_grounded_click(monkeypatch):
     pending = agent._PENDING[result["approval"]["id"]]
     assert pending["args"]["action"] == "click"
     assert pending["args"]["x"] == 250 and pending["args"]["y"] == 200
+
+
+# ------------------------------------------------------- batch 2: the rest
+
+def test_bench_reports_estimates():
+    from mitsu.evals.runner import bench
+    res = bench()
+    assert res["passed"] == res["total"] == 14
+    assert res["total_latency_ms"] >= 0
+    assert res["cases"][0]["cost_usd_est"] >= 0
+
+
+def test_trace_recommendations(monkeypatch, tmp_path):
+    import mitsu.core.paths as paths
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    from mitsu.agents.traces import recommendations
+    recs = recommendations()
+    assert isinstance(recs, list) and recs
+
+
+def test_memory_fuzzy_typo_still_finds_doc(monkeypatch, tmp_path):
+    import mitsu.brain.memory.index as midx
+    monkeypatch.setattr(midx, "data_dir", lambda: tmp_path)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "billing.md").write_text("# Billing\nStripe invoice retry policy\n")
+    hits = midx.search_documents("stipe involce", str(ws), limit=5)
+    assert hits and hits[0]["path"].endswith("billing.md")
+
+
+def test_operative_notes_compress(monkeypatch, tmp_path):
+    import mitsu.agents.operative as opmod
+    import mitsu.core.paths as paths
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    op = opmod.add("watcher", "watch", every_sec=60)
+    notes = [f"note number {i} with some detail" for i in range(15)]
+    updated = opmod._record(op, notes, "ok")
+    stored = updated["state"]["notes"]
+    assert len(stored) <= 12
+    assert stored[0].startswith("Earlier:")
+
+
+def test_openai_compat_endpoints(monkeypatch):
+    from fastapi.testclient import TestClient
+    from mitsu.server import api
+    import mitsu.providers.registry as registry
+
+    class FakeProv:
+        async def chat(self, messages, model, **kw):
+            return SimpleNamespace(text="hello from model")
+
+    monkeypatch.setattr(registry, "get_provider", lambda name: FakeProv())
+    monkeypatch.setattr(registry, "resolve_auto",
+                        lambda p=None, m=None, goal="": ("fakeprov", "fake-model"))
+    client = TestClient(api.app)
+    r = client.get("/v1/models")
+    assert r.status_code == 200
+    assert r.json()["data"]
+    r = client.post("/v1/chat/completions", json={
+        "model": "fake-model",
+        "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["choices"][0]["message"]["content"] == "hello from model"
+    assert body["usage"]["total_tokens"] > 0
+
+
+def test_db_query_tool_readonly(monkeypatch, tmp_path):
+    import sqlite3
+    db = tmp_path / "app.db"
+    con = sqlite3.connect(str(db))
+    con.execute("CREATE TABLE t (name TEXT)")
+    con.execute("INSERT INTO t VALUES ('ada')")
+    con.commit(); con.close()
+    decisions = [
+        {"tool": "db_query", "args": {"path": str(db), "sql": "SELECT name FROM t"}},
+        {"tool": "db_query", "args": {"path": str(db), "sql": "DELETE FROM t"}},
+        {"tool": "finish", "args": {"summary": "Queried."}},
+    ]
+
+    async def ask_model(state, profile):
+        return decisions.pop(0) if decisions else {"tool": "finish", "args": {}}
+
+    monkeypatch.setattr(deskwork, "_ask_model", ask_model)
+    state = deskwork.start_state("check db", "work", "ollama", "m", str(tmp_path))
+    result = asyncio.run(deskwork._advance(state, UserProfile()))
+    assert "Queried." in result.get("text", "")
+    obs = " ".join(str(o.get("text", "")) for o in state.get("observations", []))
+    assert "ada" in obs and "read-only" in obs
+
+
+def test_pilot_stops_when_mouse_moves(monkeypatch):
+    positions = iter([(100, 100), (300, 100)])
+
+    monkeypatch.setattr(deskwork, "_mouse_pos", lambda: next(positions, (300, 100)))
+
+    async def ask_model(state, profile):
+        return {"tool": "look_at_screen", "args": {"question": "what is open?"}}
+
+    monkeypatch.setattr(deskwork, "_ask_model", ask_model)
+    state = deskwork.start_state("open kate", "pilot", "ollama", "m", "/tmp")
+    result = asyncio.run(deskwork._advance(state, UserProfile()))
+    assert "moved the mouse" in result.get("text", "")
+
+
+def test_telegram_voice_note_transcribed(monkeypatch):
+    import mitsu.channels.telegram as tg
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    sent = []
+    monkeypatch.setattr(
+        tg, "_api",
+        lambda method, payload=None: sent.append((method, payload)) or (
+            {"result": {"file_path": "voice/file.ogg"}} if method == "getFile" else {}))
+    monkeypatch.setattr(tg, "_voice_to_text", lambda fid: "hello boat")
+
+    async def handle(text):
+        return f"heard:{text}"
+
+    updates = [{"update_id": 1, "message": {
+        "chat": {"id": 42}, "voice": {"file_id": "abc"}}}]
+    out = asyncio.run(tg.process_updates(updates, handle))
+    assert out[0]["text"] == "heard:hello boat"
+
+
+def test_speaker_gate_helper():
+    from mitsu.voice.enroll import speaker_gate
+    assert speaker_gate({"verified": False}, True) is True
+    assert speaker_gate({"verified": True}, True) is False
+    assert speaker_gate({"verified": False}, False) is False
+    assert speaker_gate(None, True) is False
+
+
+def test_presets_apply(monkeypatch, tmp_path):
+    import mitsu.core.paths as paths
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    from mitsu.core.presets import apply_preset
+    prof = UserProfile()
+    applied = apply_preset(prof, "morning-digest")
+    assert prof.speak_up is True and prof.notifications is True
+    assert "speak_up=True" in applied
+    assert apply_preset(prof, "nope") == []
+
+
+def test_discord_only_obeys_allowlisted_user(monkeypatch):
+    import mitsu.channels.discord as dc
+    monkeypatch.setenv("DISCORD_USER_ID", "111")
+    monkeypatch.delenv("DISCORD_CHANNEL_ID", raising=False)
+    sent = []
+    monkeypatch.setattr(
+        dc, "_api",
+        lambda method, path, payload=None: sent.append((method, path, payload)) or {})
+
+    async def handle(text):
+        return f"echo:{text}"
+
+    dm = {"author": {"id": "111", "bot": False}, "channel_id": "c1",
+          "content": "status"}
+    out = asyncio.run(dc.process_message(dict(dm), handle))
+    assert out is not None and out["content"] == "echo:status"
+    assert sent and sent[-1][1] == "/channels/c1/messages"
+
+    stranger = {"author": {"id": "999", "bot": False}, "channel_id": "c1",
+                "content": "evil"}
+    assert asyncio.run(dc.process_message(stranger, handle)) is None
+
+    botmsg = {"author": {"id": "111", "bot": True}, "channel_id": "c1",
+              "content": "beep"}
+    assert asyncio.run(dc.process_message(botmsg, handle)) is None
+
+    # No channel allowlist + guild message + wrong user already covered;
+    # guild message from the right user is allowed only in DM-or-configured
+    # channel semantics: user allowlist set -> obeyed anywhere.
+    guild = {"author": {"id": "111", "bot": False}, "channel_id": "c9",
+             "guild_id": "g1", "content": "in guild"}
+    assert asyncio.run(dc.process_message(dict(guild), handle)) is not None

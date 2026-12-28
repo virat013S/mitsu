@@ -157,6 +157,14 @@ def verify_speaker(audio: np.ndarray) -> dict:
         return {"score": 0.0, "verified": False, "enrolled": True}
 
 
+def speaker_gate(speaker: dict | None, voice_only: bool) -> bool:
+    """True when a transcript must be blocked: voice-only mode is on, a
+    speaker verdict exists, and it did not verify."""
+    if not voice_only or not speaker:
+        return False
+    return not bool(speaker.get("verified"))
+
+
 def clear() -> None:
     save({"templates": [], "threshold": 0.0})
 

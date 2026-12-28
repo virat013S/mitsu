@@ -37,6 +37,7 @@ class UserProfile:
     # Voice panel mirrors of the rail toggles
     voice_replies: bool = True
     use_server_voice: bool = False
+    voice_only: bool = False  # only obey server-mic commands from the enrolled voice
 
     @classmethod
     def load(cls) -> "UserProfile":

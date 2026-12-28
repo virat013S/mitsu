@@ -60,6 +60,10 @@ def build_parser() -> argparse.ArgumentParser:
     _cn = sub.add_parser("connect", help="connect external accounts (google)")
     _cn.add_argument("action", choices=["google", "status", "disconnect"])
     _ev = sub.add_parser("eval", help="run offline routing evals")
+    _bn = sub.add_parser("bench", help="routing evals with latency/token/cost estimates")
+    _init = sub.add_parser("init", help="apply a starter preset to the profile")
+    _init.add_argument("--preset", default="", help="preset name (see --help choices)")
+    _init.add_argument("--list", action="store_true", help="list presets")
     _vp = sub.add_parser("voiceprint", help="verify the enrolled speaker voice")
     _vp.add_argument("action", choices=["verify"])
     su = sub.add_parser("su", help="super user: setup <pass> | unlock <pass> | disable | status")
@@ -248,6 +252,32 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "pet":
         from mitsu.pet.window import open_pet
         open_pet(args.host, args.port, windowed=getattr(args, "windowed", False))
+        return
+
+    if args.cmd == "init":
+        from mitsu.core.presets import PRESETS, apply_preset
+        from mitsu.core.profile import UserProfile as _UP2
+        if args.list or not args.preset:
+            for key, val in PRESETS.items():
+                print(f"{key:<18} {val['label']}")
+            return
+        if args.preset not in PRESETS:
+            print(f"unknown preset {args.preset!r}; choices: {', '.join(PRESETS)}")
+            return
+        prof = _UP2.load()
+        applied = apply_preset(prof, args.preset)
+        prof.save()
+        print(f"preset {args.preset!r} applied: " + ", ".join(applied))
+        return
+
+    if args.cmd == "bench":
+        from mitsu.evals.runner import bench as _bench
+        res = _bench()
+        print(f"bench: {res['passed']}/{res['total']} passed · "
+              f"latency {res['total_latency_ms']} ms · "
+              f"tokens~{res['total_tokens_est']} · "
+              f"cost~${res['total_cost_usd_est']:.6f}")
+        print(f"note: {res['note']}")
         return
 
     if args.cmd == "sandbox":

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import difflib
 import re
 import time
 from pathlib import Path
@@ -139,6 +140,15 @@ def search_documents(query: str, workspace: str = "", mem=None,
                 if tf:
                     idf = math.log(1 + n / max(1, df.get(term, 1)))
                     score += (1 + math.log(tf)) * idf
+                else:
+                    # Hybrid fuzzy leg: near-miss tokens (typos and
+                    # ASR-style misspellings) earn partial credit.
+                    for tok, tcount in freqs.items():
+                        if abs(len(tok) - len(term)) <= 2 and difflib.SequenceMatcher(
+                                None, term, tok).ratio() >= 0.82:
+                            idf = math.log(1 + n / max(1, df.get(tok, 1)))
+                            score += 0.5 * (1 + math.log(tcount)) * idf
+                            break
             if score > 0:
                 scored.append((score, doc))
         scored.sort(key=lambda pair: -pair[0])

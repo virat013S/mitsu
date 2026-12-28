@@ -43,6 +43,31 @@ def _api(method: str, payload: dict | None = None) -> dict:
     return _http_json(method, payload)
 
 
+def _voice_to_text(file_id: str) -> str:
+    """Download a Telegram voice note and transcribe it locally."""
+    import tempfile
+    import urllib.request as _ur
+    info = _api("getFile", {"file_id": file_id})
+    file_path = ((info.get("result") or {}).get("file_path") or "")
+    if not file_path:
+        return ""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    url = f"https://api.telegram.org/file/bot{token}/{file_path}"
+    with _ur.urlopen(url, timeout=30) as r:
+        blob = r.read()
+    fd, path = tempfile.mkstemp(suffix=".ogg")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(blob)
+        from ..voice.server_stt import transcribe_file
+        return str(transcribe_file(path).get("text") or "").strip()
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 async def process_updates(updates: list, handle_text) -> list[dict]:
     """Run one batch: obey only the configured chat, reply via the API.
 
@@ -55,6 +80,13 @@ async def process_updates(updates: list, handle_text) -> list[dict]:
         chat = msg.get("chat") or {}
         chat_id = str(chat.get("id") or "")
         text = str(msg.get("text") or "").strip()
+        voice = msg.get("voice") or {}
+        if not text and voice.get("file_id"):
+            try:
+                text = await asyncio.to_thread(
+                    _voice_to_text, str(voice["file_id"]))
+            except Exception:
+                text = ""
         if not chat_id or not text:
             continue
         if allowed and chat_id != allowed:

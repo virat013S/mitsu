@@ -117,7 +117,13 @@ def _record(op: dict, notes: list[str], summary: str) -> dict:
         clean = " ".join(str(note).split()).strip()[:300]
         if clean and clean not in merged:
             merged.append(clean)
-    state["notes"] = merged[-20:]
+    if len(merged) > 12:
+        older = merged[:-11]
+        digest = "Earlier: " + "; ".join(o[:60] for o in older[-4:])[:280]
+        merged = [digest] + merged[-11:]
+    else:
+        merged = merged[-20:]
+    state["notes"] = merged
     state["last_run"] = time.time()
     state["last_summary"] = (summary or "")[:300]
     state["runs"] = int(state.get("runs") or 0) + 1

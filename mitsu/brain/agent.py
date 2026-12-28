@@ -3317,6 +3317,30 @@ async def _briefing_action(text: str, profile: UserProfile, mem: MemoryStore,
     except Exception:
         pass
 
+    # Battery (laptop): first upower battery device, when present.
+    try:
+        import subprocess as _sp
+        listing = _sp.run(["upower", "-e"], capture_output=True,
+                          text=True, timeout=3).stdout
+        batt = [ln.strip() for ln in listing.splitlines()
+                if "/battery_" in ln]
+        if batt:
+            info = _sp.run(["upower", "-i", batt[0]], capture_output=True,
+                           text=True, timeout=3).stdout
+            pct = ""
+            bstate = ""
+            for ln in info.splitlines():
+                ls = ln.strip()
+                if ls.startswith("percentage:"):
+                    pct = ls.split(":", 1)[1].strip()
+                elif ls.startswith("state:"):
+                    bstate = ls.split(":", 1)[1].strip()
+            if pct:
+                sections.append(f"🔋 Battery: {pct}"
+                                + (f" ({bstate})" if bstate else "") + ".")
+    except Exception:
+        pass
+
     # Music now playing.
     try:
         from ..desktop.system import now_playing as _now_playing

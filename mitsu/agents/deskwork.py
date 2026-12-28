@@ -400,6 +400,8 @@ DESK_SYSTEM = (
     '{"tool":"click_by_sight","args":{"what":"the blue Sign in button"}}\n'
     '{"tool":"run_sandbox","args":{"code":"print(41+1)"}}\n'
     '{"tool":"memory_search","args":{"query":"..."}}\n'
+    '{"tool":"db_query","args":{"path":"app.db","sql":"SELECT ..."}}\n'
+    '{"tool":"calendar_upcoming","args":{"days":7}}\n'
     '{"tool":"ask_user","args":{"question":"...","options":["..."],"why":"..."}}\n'
     '{"tool":"finish","args":{"summary":"..."}}\n'
     "Rules: use run_command for diagnostics and fixes. Every run_command, "
@@ -1087,8 +1089,35 @@ def _record_trace(state: dict, text: str) -> None:
 # loop driver
 # ---------------------------------------------------------------------------
 
+def _mouse_pos():
+    try:
+        import subprocess as _sp
+        out = _sp.run(["xdotool", "getmouselocation"], capture_output=True,
+                      text=True, timeout=3).stdout
+        vals = {}
+        for part in out.split():
+            if ":" in part:
+                k, v = part.split(":", 1)
+                vals[k.strip()] = int(v)
+        return (vals["x"], vals["y"])
+    except Exception:
+        return None
+
+
 async def _advance(state: dict, profile) -> dict:
     while state.get("steps", 0) < MAX_STEPS:
+        if state.get("subject") == "pilot":
+            pos = _mouse_pos()
+            prev = state.get("pilot_mouse")
+            if pos is not None and prev is not None and (
+                    abs(pos[0] - prev[0]) > 40 or abs(pos[1] - prev[1]) > 40):
+                return {"ok": True,
+                        "text": "Pilot stopped because you moved the mouse "
+                                "— you have control again.",
+                        "route": "agent: pilot stopped",
+                        "activity": "Pilot stopped (mouse moved)."}
+            if pos is not None:
+                state["pilot_mouse"] = pos
         decision: dict | None = None
         if not state.get("model_down"):
             decision = await _ask_model(state, profile)
@@ -1217,6 +1246,66 @@ async def _advance(state: dict, profile) -> dict:
                 state, f"run_sandbox ({res.get('engine', '')})",
                 (res.get("stdout") or "") + (res.get("stderr") or "")
                 + (f"\nerror: {res.get('error')}" if res.get("error") else ""))
+            continue
+
+        if tool == "db_query":
+            state["steps"] = state.get("steps", 0) + 1
+            db_path = str(_arg(args, "path", "db", "database", default="") or "").strip()
+            sql = str(_arg(args, "sql", "query", default="") or "").strip()
+            if not db_path or not sql:
+                _add_observation(state, tool, "error: missing path/sql")
+                continue
+            if not re.match(r"^\s*(select|with|pragma)\b", sql, re.I):
+                _add_observation(state, tool,
+                                 "error: db_query is read-only (SELECT/WITH/PRAGMA only)")
+                continue
+            try:
+                import sqlite3 as _sq
+                con = _sq.connect(f"file:{db_path}?mode=ro", uri=True)
+                try:
+                    cur = con.execute(sql)
+                    rows = cur.fetchmany(20)
+                    cols = [d[0] for d in (cur.description or [])]
+                finally:
+                    con.close()
+                body = (" | ".join(cols) + "\n" if cols else "") + "\n".join(
+                    " | ".join(str(r[i]) for i in range(len(cols))) for r in rows)
+                _add_observation(state, f"db_query {db_path}", body or "(no rows)")
+            except Exception as exc:
+                _add_observation(state, tool, f"error: {exc}")
+            continue
+
+        if tool == "calendar_upcoming":
+            state["steps"] = state.get("steps", 0) + 1
+            try:
+                days_n = int(_arg(args, "days", default=7) or 7)
+            except (TypeError, ValueError):
+                days_n = 7
+            lines: list[str] = []
+            try:
+                from ..connectors import google as _gcal
+                if _gcal.status().get("connected"):
+                    cal = _gcal.calendar_upcoming(days=days_n)
+                    if cal.get("ok"):
+                        lines = [f"{e.get('start', '')} — {e.get('summary', '')}"
+                                 for e in cal.get("events") or []]
+            except Exception:
+                lines = []
+            if not lines:
+                try:
+                    import datetime as _dt
+                    from ..core.paths import data_dir as _dd
+                    from ..brain.agent import _ics_upcoming
+                    ics = _dd() / "calendar.ics"
+                    if ics.exists():
+                        evs = _ics_upcoming(
+                            ics.read_text(encoding="utf-8", errors="replace"),
+                            _dt.datetime.now(), days=days_n)
+                        lines = [f"{d:%a %d %b %H:%M} — {t}" for d, t in evs]
+                except Exception:
+                    lines = []
+            _add_observation(state, "calendar_upcoming",
+                             "\n".join(lines) or "no upcoming events found")
             continue
 
         if tool == "memory_search":
@@ -1404,7 +1493,8 @@ async def _advance(state: dict, profile) -> dict:
                          "desktop_paste, web_search, open_url, "
                          "browser_text, browser_outline, browser_click, "
                          "browser_type, desktop_click, look_at_screen, "
-                         "click_by_sight, run_sandbox, memory_search, or finish")
+                         "click_by_sight, run_sandbox, memory_search, "
+                         "db_query, calendar_upcoming, or finish")
     return _final_result(state)
 
 

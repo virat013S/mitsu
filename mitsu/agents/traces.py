@@ -62,3 +62,33 @@ def bump_skill_usage(name: str) -> None:
 
 def summary() -> dict:
     return {"deskwork": deskwork_summary(), "skills": skill_usage()}
+
+
+def recommendations() -> list[str]:
+    """Trace-driven tuning hints (the lite learning loop): read the
+    recorded runs + skill usage and suggest concrete adjustments."""
+    out: list[str] = []
+    dw = deskwork_summary()
+    if dw["runs"] == 0:
+        out.append("No deskwork traces yet — run a task or two and check back.")
+    if dw["failed_signals"] and dw["runs"]:
+        pct = round(100 * dw["failed_signals"] / dw["runs"])
+        out.append(f"{dw['failed_signals']}/{dw['runs']} runs ({pct}%) ended "
+                   "with failure signals — consider a larger model for "
+                   "loop work (Settings -> Model).")
+    usage = skill_usage()
+    if usage:
+        top = max(usage.items(), key=lambda kv: int(kv[1]))
+        out.append(f"Most-used skill: {top[0]} ({top[1]} loads).")
+    else:
+        out.append("No skill loads recorded yet.")
+    try:
+        from ..skills.loader import discover
+        unused = [i["name"] for i in discover()
+                  if i.get("enabled") and i["name"] not in usage][:5]
+        if unused:
+            out.append("Enabled but never loaded: " + ", ".join(unused)
+                       + " — consider disabling in Skills if they stay unused.")
+    except Exception:
+        pass
+    return out

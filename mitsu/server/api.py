@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -2304,6 +2305,84 @@ async def browser_scroll(body: dict):
     return await _browser_panel_call("panel_scroll", delta_x=dx, delta_y=dy)
 
 
+# ---- OpenAI-compatible surface (any OpenAI client can talk to Mitsu) ----
+
+def _compat_authorized(request: Request) -> bool:
+    key = os.environ.get("MITSU_API_KEY", "").strip()
+    if not key:
+        return True
+    return request.headers.get("authorization", "") == f"Bearer {key}"
+
+
+@app.get("/v1/models")
+async def compat_models(request: Request):
+    if not _compat_authorized(request):
+        raise HTTPException(status_code=401, detail="invalid API key")
+    from ..brain.context import window_for as _window_for
+    prov = getattr(_profile, "default_provider", "auto") or "auto"
+    model = getattr(_profile, "default_model", "auto") or "auto"
+    limit, _src = _window_for(prov, model)
+    return {"object": "list", "data": [
+        {"id": model, "object": "model", "owned_by": prov,
+         "context_length": limit}]}
+
+
+@app.post("/v1/chat/completions")
+async def compat_chat(body: dict, request: Request):
+    if not _compat_authorized(request):
+        raise HTTPException(status_code=401, detail="invalid API key")
+    import time as _time
+    from ..brain.context import estimate_tokens as _est
+    from ..providers.base import ChatMessage as _CM
+    from ..providers.registry import get_provider as _get_provider
+    from ..providers.registry import resolve_auto as _resolve_auto
+    messages_in = body.get("messages") or []
+    if not messages_in:
+        raise HTTPException(status_code=400, detail="messages are required")
+    msgs = []
+    for m in messages_in:
+        content = m.get("content")
+        if isinstance(content, list):
+            content = "".join(
+                str(part.get("text") or "") for part in content
+                if isinstance(part, dict))
+        msgs.append(_CM(role=str(m.get("role") or "user"),
+                        content=str(content or "")))
+    prov_name, model = _resolve_auto(
+        getattr(_profile, "default_provider", None),
+        getattr(_profile, "default_model", None), "")
+    if body.get("model") and body["model"] not in ("auto", model):
+        model = str(body["model"])
+    created = int(_time.time())
+    prompt_tokens = sum(_est(m.content) for m in msgs)
+    res = await _get_provider(prov_name).chat(msgs, model)
+    text = res.text or ""
+    return {
+        "id": f"chatcmpl-{uuid.uuid4().hex[:12]}", "object": "chat.completion",
+        "created": created, "model": model,
+        "choices": [{"index": 0, "message": {"role": "assistant",
+                                             "content": text},
+                     "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": prompt_tokens,
+                  "completion_tokens": _est(text),
+                  "total_tokens": prompt_tokens + _est(text)},
+    }
+
+
+@app.get("/api/telemetry")
+async def telemetry():
+    """Local learning-loop dashboard data: traces, skill usage,
+    recommendations, routing evals + bench totals."""
+    from ..agents.traces import recommendations, summary as _trace_summary
+    from ..evals.runner import bench as _bench, run_evals as _evals
+    b = _bench()
+    return {"traces": _trace_summary(),
+            "recommendations": recommendations(),
+            "evals": {k: b[k] for k in ("passed", "total", "total_latency_ms",
+                                        "total_tokens_est",
+                                        "total_cost_usd_est")}}
+
+
 @app.post("/api/browser/fetch")
 async def browser_fetch(body: dict):
     from ..browser.agent import fetch
@@ -2995,6 +3074,16 @@ async def stt_record(l: ListenIn):
     except Exception as e:
         from fastapi import HTTPException
         raise HTTPException(status_code=503, detail=str(e))
+    # Speaker gate: voice-only mode ignores commands that don't verify
+    # against the enrolled voiceprint (server-mic transcripts carry the
+    # speaker score; browser-mic text has no audio to verify).
+    if getattr(_profile, "voice_only", False) and res.get("speaker") is not None \
+            and not res["speaker"].get("verified"):
+        out = {**res, "speaker_blocked": True}
+        if l.send_chat:
+            out["reply"] = ("I heard that, but it didn't sound like your "
+                            "enrolled voice, so I ignored the command.")
+        return out
     if l.send_chat and res["text"]:
         r = await reply(res["text"], _profile, _mem, emotion=res.get("emotion"))
         return {**res, "reply": r.text, "provider": r.provider, "model": r.model}
@@ -3082,6 +3171,18 @@ async def _start_background():
                 return str(getattr(r, "text", "") or "")
 
             _a.create_task(_telegram.poll_loop(_telegram_handle))
+    except Exception:
+        pass
+    try:
+        from ..channels import discord as _discord
+        if _discord.enabled():
+            async def _discord_handle(text: str) -> str:
+                r = await agent_layer.handle(text, _profile, _mem)
+                if isinstance(r, dict):
+                    return str(r.get("text") or "")
+                return str(getattr(r, "text", "") or "")
+
+            _a.create_task(_discord.gateway_loop(_discord_handle))
     except Exception:
         pass
 
