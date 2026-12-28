@@ -2178,6 +2178,132 @@ async def fleet_cancel(run_id: str):
     return {"ok": True, "cancelled": cancelled}
 
 
+async def _browser_panel_call(action: str, **kwargs):
+    """Run one personal-browser panel action; tell connected UIs so the
+    dock can pop open / refresh when Mitsu drives the browser itself."""
+    from ..browser.control import run as browser_run
+    result = await browser_run(action, **kwargs)
+    if result.get("ok") and action not in ("panel_status", "panel_view",
+                                           "panel_focus"):
+        try:
+            await broadcast({"type": "browser.changed", "action": action,
+                             "url": result.get("url", "")})
+        except Exception:
+            pass
+    return result
+
+
+@app.get("/api/browser/status")
+async def browser_status():
+    """Panel state WITHOUT launching a browser (safe to poll)."""
+    return await _browser_panel_call("panel_status")
+
+
+@app.get("/api/browser/panel")
+async def browser_panel():
+    """Live viewport snapshot (JPEG) when the browser is open; never launches."""
+    return await _browser_panel_call("panel_view")
+
+
+@app.post("/api/browser/open")
+async def browser_open(body: dict | None = None):
+    body = body or {}
+    return await _browser_panel_call(
+        "panel_open", url=str(body.get("url") or ""))
+
+
+@app.post("/api/browser/navigate")
+async def browser_navigate(body: dict):
+    url = str((body or {}).get("url") or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="url is required")
+    return await _browser_panel_call("panel_navigate", url=url)
+
+
+@app.post("/api/browser/back")
+async def browser_back():
+    return await _browser_panel_call("panel_back")
+
+
+@app.post("/api/browser/forward")
+async def browser_forward():
+    return await _browser_panel_call("panel_forward")
+
+
+@app.post("/api/browser/reload")
+async def browser_reload():
+    return await _browser_panel_call("panel_reload")
+
+
+@app.post("/api/browser/focus")
+async def browser_focus():
+    return await _browser_panel_call("panel_focus")
+
+
+@app.post("/api/browser/close")
+async def browser_close():
+    from ..browser.control import run as browser_run
+    result = await browser_run("close")
+    try:
+        await broadcast({"type": "browser.changed", "action": "close",
+                         "url": ""})
+    except Exception:
+        pass
+    return result
+
+
+@app.post("/api/browser/click")
+async def browser_click(body: dict):
+    body = body or {}
+    try:
+        x = float(body.get("x"))
+        y = float(body.get("y"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="numeric x and y are required")
+    try:
+        clicks = int(body.get("clicks") or 1)
+    except (TypeError, ValueError):
+        clicks = 1
+    button = str(body.get("button") or "left")
+    if button not in ("left", "middle", "right"):
+        button = "left"
+    return await _browser_panel_call(
+        "panel_click_at", x=x, y=y, button=button,
+        clicks=max(1, min(3, clicks)))
+
+
+@app.post("/api/browser/type")
+async def browser_type(body: dict):
+    body = body or {}
+    if "text" not in body:
+        raise HTTPException(status_code=400, detail="text is required")
+    return await _browser_panel_call(
+        "panel_type", text=str(body.get("text") or ""),
+        enter=bool(body.get("enter")))
+
+
+@app.post("/api/browser/key")
+async def browser_key(body: dict):
+    body = body or {}
+    key = str(body.get("key") or "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="key is required")
+    return await _browser_panel_call("panel_key", key=key)
+
+
+@app.post("/api/browser/scroll")
+async def browser_scroll(body: dict):
+    body = body or {}
+    try:
+        dx = float(body.get("delta_x") or 0)
+        dy = float(body.get("delta_y") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="numeric delta_x/delta_y are required")
+    if dx == 0 and dy == 0:
+        raise HTTPException(status_code=400, detail="a non-zero delta is required")
+    return await _browser_panel_call("panel_scroll", delta_x=dx, delta_y=dy)
+
+
 @app.post("/api/browser/fetch")
 async def browser_fetch(body: dict):
     from ..browser.agent import fetch

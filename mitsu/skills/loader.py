@@ -286,10 +286,9 @@ def matching(text: str, limit: int = 1) -> list[dict]:
     if not words:
         return []
     scored = []
+    text_low = (text or "").lower()
     for item in discover():
         if not item["enabled"]:
-            continue
-        if not item["builtin"] and item["name"] not in _AUTO_SAFE:
             continue
         name_words = {_stem(w) for w in re.split(r"[^a-z0-9]+", item["name"].lower())
                       if len(w) > 2}
@@ -299,6 +298,14 @@ def matching(text: str, limit: int = 1) -> list[dict]:
         overlap = len(desc_words & words)
         # Auto-load only on a real name/alias hit. Description-only matches
         # pulled security skills into ordinary sentences ("open ...", "bug").
+        # Non-built-in skills may still auto-load when the request names
+        # them exactly (full name present, or every name word matched), so
+        # Mitsu can pick skills by itself without the user naming the rule.
+        exact_name = (item["name"].lower() in text_low
+                      or (name_words and name_words <= words))
+        if (not item["builtin"] and item["name"] not in _AUTO_SAFE
+                and not exact_name):
+            continue
         if not name_hits:
             continue
         if name_hits <= _GENERIC_NAME_WORDS and overlap < 2:
@@ -324,7 +331,9 @@ def prompt_block(text: str, max_chars: int = 5000) -> str:
     if not chunks:
         return ""
     header = ("The following skill instructions apply to this request. "
-              "Follow them. If they require a tool Mitsu does not have, say so "
+              "Follow them. Choose matching skills by yourself from the "
+              "catalog whenever a task fits one; do not ask the user to "
+              "pick. If they require a tool Mitsu does not have, say so "
               "plainly instead of pretending the step happened.")
     return header + "\n\n" + "\n\n".join(chunks)[:max_chars]
 

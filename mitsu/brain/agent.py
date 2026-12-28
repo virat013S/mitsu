@@ -2170,6 +2170,8 @@ def _capabilities(text: str) -> AgentReply | None:
         "I'm Mitsu, your desktop agent. I can:\n"
         "• open apps, files, folders, and websites — including “open photo.png with GIMP”\n"
         "• open a real browser on your own default search engine, type your search, and show the results\n"
+        "• work in your own Browser dock (Alt+B): the same live browser window you can click, scroll and type in — take over any time while Mitsu changes pages there\n"
+        "• pick and load the right skill by itself from its skill catalog when a task matches one — say “list skills” to see them\n"
         "• play, pause, skip, and check music in your own player\n"
         "• read your unread Gmail in the browser you sign in to once\n"
         "• give you a morning briefing (mail, scheduled routines, headlines, system)\n"

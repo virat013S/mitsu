@@ -300,6 +300,39 @@ def _normalise_url(value: str) -> str:
     return value
 
 
+def _normalise_key(key: str) -> str:
+    """Map friendly key names to Playwright key names."""
+    value = (key or "").strip()
+    named = {
+        "enter": "Enter", "return": "Enter", "tab": "Tab",
+        "escape": "Escape", "esc": "Escape", "backspace": "Backspace",
+        "delete": "Delete", "del": "Delete", "space": " ",
+        "arrowup": "ArrowUp", "arrowdown": "ArrowDown",
+        "arrowleft": "ArrowLeft", "arrowright": "ArrowRight",
+        "up": "ArrowUp", "down": "ArrowDown",
+        "left": "ArrowLeft", "right": "ArrowRight",
+        "pageup": "PageUp", "pagedown": "PageDown",
+        "home": "Home", "end": "End",
+    }
+    parts = [p.strip() for p in value.replace("+", "\u0001").split("\u0001")]
+    out = []
+    for part in parts:
+        low = part.lower()
+        if low in ("ctrl", "control"):
+            out.append("Control")
+        elif low == "alt":
+            out.append("Alt")
+        elif low == "shift":
+            out.append("Shift")
+        elif low in ("cmd", "meta", "win", "super"):
+            out.append("Meta")
+        elif low in named:
+            out.append(named[low])
+        else:
+            out.append(part)
+    return "+".join(out) if out else value
+
+
 def gmail_compose_url(to: str = "", subject: str = "", body: str = "") -> str:
     """Gmail deep link that opens a prefilled compose window (draft only)."""
     from .email import GMAIL_INBOX
@@ -534,6 +567,121 @@ class BrowserSession:
         body = await page.inner_text("body")
         return {"ok": True, "url": page.url, "title": await page.title(),
                 "text": body[:12_000]}
+
+    # -- personal-browser panel (the visible viewport inside Mitsu) ------
+    # The panel and Mitsu drive the SAME Playwright page: whatever the
+    # user clicks/types in the dock happens in the browser Mitsu is
+    # working in, and Mitsu's own actions show up on the next refresh.
+
+    async def panel(self, include_image: bool = True) -> dict:
+        if not self.has_page():
+            return {"ok": True, "open": False, "url": "", "title": "",
+                    "browser": self._label or "Chromium",
+                    "headless": self._headless, "persistent": self._persistent}
+        page = self._page
+        result: dict = {"ok": True, "open": True, "url": page.url,
+                        "browser": self._label,
+                        "headless": self._label.startswith("headless"),
+                        "persistent": self._persistent}
+        try:
+            result["title"] = await page.title()
+        except Exception:
+            result["title"] = ""
+        viewport = {"width": 0, "height": 0}
+        try:
+            dims = await page.evaluate(
+                "() => ({width: window.innerWidth || 0, "
+                "height: window.innerHeight || 0})")
+            if isinstance(dims, dict):
+                viewport = {"width": int(dims.get("width") or 0),
+                            "height": int(dims.get("height") or 0)}
+        except Exception:
+            pass
+        if not viewport["width"]:
+            try:
+                size = page.viewport_size or {}
+                viewport = {"width": int(size.get("width") or 0),
+                            "height": int(size.get("height") or 0)}
+            except Exception:
+                pass
+        result["viewport"] = viewport
+        if include_image:
+            try:
+                shot = await page.screenshot(type="jpeg", quality=55)
+                result["image"] = ("data:image/jpeg;base64,"
+                                   + base64.b64encode(shot).decode())
+            except Exception as exc:
+                result["image_error"] = f"{type(exc).__name__}: {exc}"
+        return result
+
+    async def panel_status(self) -> dict:
+        """Open/closed + where, WITHOUT launching a browser."""
+        return await self.panel(include_image=False)
+
+    async def panel_navigate(self, url: str = "") -> dict:
+        page = await self._ensure()
+        target = _normalise_url(url) if (url or "").strip() else home_url(self._engine())
+        await page.goto(target, wait_until="domcontentloaded", timeout=30_000)
+        await page.wait_for_timeout(800)
+        return await self.panel()
+
+    async def panel_back(self) -> dict:
+        page = await self._ensure()
+        try:
+            await page.go_back(wait_until="domcontentloaded", timeout=15_000)
+        except Exception:
+            pass
+        await page.wait_for_timeout(500)
+        return await self.panel()
+
+    async def panel_forward(self) -> dict:
+        page = await self._ensure()
+        try:
+            await page.go_forward(wait_until="domcontentloaded", timeout=15_000)
+        except Exception:
+            pass
+        await page.wait_for_timeout(500)
+        return await self.panel()
+
+    async def panel_reload(self) -> dict:
+        page = await self._ensure()
+        try:
+            await page.reload(wait_until="domcontentloaded", timeout=30_000)
+        except Exception:
+            pass
+        await page.wait_for_timeout(600)
+        return await self.panel()
+
+    async def panel_click_at(self, x: float, y: float, button: str = "left",
+                             clicks: int = 1) -> dict:
+        page = await self._ensure()
+        await page.mouse.click(max(0.0, float(x)), max(0.0, float(y)),
+                               button=button or "left",
+                               click_count=max(1, min(3, int(clicks or 1))))
+        await page.wait_for_timeout(700)
+        return await self.panel()
+
+    async def panel_type(self, text: str, enter: bool = False) -> dict:
+        page = await self._ensure()
+        if text:
+            await page.keyboard.type(text)
+        if enter:
+            await page.keyboard.press("Enter")
+        await page.wait_for_timeout(450)
+        return await self.panel()
+
+    async def panel_key(self, key: str) -> dict:
+        page = await self._ensure()
+        await page.keyboard.press(_normalise_key(key))
+        await page.wait_for_timeout(450)
+        return await self.panel()
+
+    async def panel_scroll(self, delta_x: float = 0.0,
+                           delta_y: float = 0.0) -> dict:
+        page = await self._ensure()
+        await page.mouse.wheel(float(delta_x or 0), float(delta_y or 0))
+        await page.wait_for_timeout(350)
+        return await self.panel()
 
     async def gmail_compose(self, to: str = "", subject: str = "",
                             body: str = "") -> dict:
@@ -776,7 +924,9 @@ async def run(action: str, prefer: str = "", **kwargs) -> dict:
         result = await _run_once(session, action, prefer, **kwargs)
         retryable = action in {"open", "goto", "search", "type_search",
                                "screenshot", "text", "email_unread",
-                               "gmail_compose"}
+                               "gmail_compose", "panel_open",
+                               "panel_navigate", "panel_back",
+                               "panel_forward", "panel_reload"}
         for attempt in range(2):
             error = str(result.get("error") or "")
             crashed = ("has been closed" in error
@@ -825,6 +975,56 @@ async def _run_once(session: "BrowserSession", action: str, prefer: str,
         if target.get("source") == "missing":
             return {"ok": False,
                     "error": f"{target['name']} is not installed."}
+        if action == "panel_status":
+            return await session.panel_status()
+        if action == "panel_view":
+            return await session.panel(include_image=True)
+        _panel_actions = {"panel_open", "panel_navigate", "panel_back",
+                          "panel_forward", "panel_reload", "panel_click_at",
+                          "panel_type", "panel_key", "panel_scroll",
+                          "panel_focus"}
+        if action in _panel_actions:
+            if not target["drivable"] and not session.has_page():
+                return {
+                    "ok": False, "open": False,
+                    "error": (f"Mitsu's personal Browser dock needs a "
+                              f"Chromium-family browser; {target['name']} "
+                              "cannot be driven. Make Chromium (Brave, "
+                              "Chrome, Edge, or Chromium) the default, "
+                              "then ask again."),
+                }
+            if action in ("panel_open", "panel_navigate"):
+                result = await session.panel_navigate(
+                    str(kwargs.get("url") or ""))
+            elif action == "panel_back":
+                result = await session.panel_back()
+            elif action == "panel_forward":
+                result = await session.panel_forward()
+            elif action == "panel_reload":
+                result = await session.panel_reload()
+            elif action == "panel_click_at":
+                result = await session.panel_click_at(
+                    float(kwargs.get("x") or 0), float(kwargs.get("y") or 0),
+                    str(kwargs.get("button") or "left"),
+                    int(kwargs.get("clicks") or 1))
+            elif action == "panel_type":
+                result = await session.panel_type(
+                    str(kwargs.get("text") or ""),
+                    bool(kwargs.get("enter")))
+            elif action == "panel_key":
+                result = await session.panel_key(
+                    str(kwargs.get("key") or ""))
+            elif action == "panel_scroll":
+                result = await session.panel_scroll(
+                    float(kwargs.get("delta_x") or 0),
+                    float(kwargs.get("delta_y") or 0))
+            else:  # panel_focus: bring the real window forward
+                result = await session.panel(include_image=False)
+                return _focus_result(
+                    result, result.get("browser") or target["name"])
+            if target.get("note"):
+                result["note"] = target["note"]
+            return result
         if action in {"open", "goto", "search", "type_search"}:
             if not target["drivable"]:
                 # Firefox or Safari: show the page in that real window;

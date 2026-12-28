@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Mitsu</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='5.5' fill='none' stroke='%234c9aff' stroke-width='1.8'/></svg>"/>
-<link rel="stylesheet" href="/ui/styles.css?v=20261222l"/>
+<link rel="stylesheet" href="/ui/styles.css?v=20261228a"/>
 </head>
 <body class="booting">
 <div id="boot">
@@ -35,6 +35,7 @@
       <button id="vtest" class="ghost" title="Play a test sentence">Voice test</button>
       <button id="mtest" class="ghost" title="Check the microphone">Mic test</button>
       <button id="terminal-toggle" class="ghost" aria-pressed="false" title="Toggle the terminal dock: Mitsu activity + personal shell (Alt+T)">Terminal</button>
+      <button id="browser-toggle" class="ghost" aria-pressed="false" title="Toggle Mitsu's personal browser — the live window Mitsu and you share (Alt+B)">Browser</button>
       <button id="activity-toggle" class="ghost" title="Tasks, files and build">Activity</button>
       <button id="settings" class="icon" title="Settings" aria-label="Settings">⚙</button>
       <button id="keysbtn" class="icon" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
@@ -271,6 +272,37 @@
             <button type="button" id="termclear" class="termbtn" title="Clear this terminal's visible output">Clear</button>
           </form>
         </div>
+      </section>
+      <section id="browserdock" class="browserdock hidden" aria-label="Mitsu personal browser">
+        <div class="browserhead">
+          <div class="browsertitle">Mitsu Browser <span id="browserstat" class="termstat">closed</span></div>
+          <div class="browsernav">
+            <button type="button" id="browser-back" class="termbtn" title="Back">←</button>
+            <button type="button" id="browser-forward" class="termbtn" title="Forward">→</button>
+            <button type="button" id="browser-reload" class="termbtn" title="Reload">⟳</button>
+            <form id="browser-form" class="browserurlform" autocomplete="off">
+              <input id="browser-url" placeholder="Search or enter a website…" aria-label="Address or search" spellcheck="false" autocapitalize="off"/>
+              <button type="submit" id="browser-go" class="termbtn termrun">Go</button>
+            </form>
+            <button type="button" id="browser-focus" class="termbtn" title="Bring the real browser window to the front">Window ↗</button>
+            <button type="button" id="browser-close" class="termbtn" title="Close Mitsu's browser">Close</button>
+            <button type="button" id="browser-hide" class="termbtn" title="Hide the browser dock (browser keeps running)">Hide</button>
+          </div>
+        </div>
+        <div class="browsermeta">
+          <span id="browser-title" class="browsertitleline">Not open yet — press Go or ask Mitsu to open a website.</span>
+          <span id="browsernote" class="termnote">Shared live view: click, scroll and type here, or let Mitsu drive — same page.</span>
+        </div>
+        <div id="browserviewportwrap" class="browserviewportwrap" tabindex="0" aria-label="Browser viewport — click to interact">
+          <img id="browserviewport" class="browserviewport hidden" alt="Mitsu browser viewport"/>
+          <div id="browserempty" class="browserempty">Mitsu's personal browser is closed.<br/>Type a website above and press Go — Mitsu and you share this exact page.</div>
+        </div>
+        <form id="browsertypeform" class="browsertypeform" autocomplete="off">
+          <span class="termprompt" aria-hidden="true">›</span>
+          <input id="browser-type" placeholder="Type into the page… (Enter sends Enter)" aria-label="Type into the page" spellcheck="false" autocapitalize="off"/>
+          <input id="browser-key" placeholder="Key: Enter, Tab, Ctrl+C…" aria-label="Key to press" spellcheck="false" autocapitalize="off"/>
+          <button type="button" id="browser-key-btn" class="termbtn">Press key</button>
+        </form>
       </section>
     </main>
 
@@ -628,7 +660,7 @@
   <div class="card big">
     <h3>Keyboard shortcuts</h3>
     <div class="meta">/ focus input · Enter to send · Shift+Enter for a new line · Alt+M mic · Alt+A always listen ·
-Alt+T terminal · Alt+O model library · Alt+R research · Alt+F files · Alt+S settings · Esc stop voice / close · Ctrl+Shift+X stop everything</div>
+Alt+T terminal · Alt+B browser · Alt+O model library · Alt+R research · Alt+F files · Alt+S settings · Esc stop voice / close · Ctrl+Shift+X stop everything</div>
     <h3>Commands</h3>
     <div class="meta">/help /build &lt;goal&gt; /research &lt;q&gt; /fleet &lt;goal&gt; /remember &lt;fact&gt; /forget &lt;word&gt; /memory
   /model [provider] [model] /voice &lt;name&gt; /tasks /pull &lt;ollama-model&gt; /work &lt;task&gt; /shot /what [question] /clear /new /sessions /resume &lt;name&gt; /worktree /undo /project /compact /stop /always</div>
@@ -654,6 +686,6 @@ find hee-hee_hanush in my disk</div>
 
 <div id="pet" class="pet hidden"><span id="pface"></span><span id="pmsg"></span></div>
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-<script src="/ui/app.js?v=20261222l"></script>
+<script src="/ui/app.js?v=20261228a"></script>
 </body>
 </html>

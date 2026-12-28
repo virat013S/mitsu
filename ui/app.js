@@ -8,6 +8,9 @@ let attachments = [], vcStream = null, vcTimer = null, vcBusy = false, vcSpoke =
 let state = 'idle'; // idle | listening | speaking | working | error
 let lastInteract = Date.now();
 let AC = null, analyser = null, audioEl = null, synthOK = false;
+// personal browser dock state (shared live viewport with Mitsu)
+let browserOpen = false, browserBusy = false, browserView = null, browserPollTimer = null;
+let browserClickTimer = null, browserScrollAcc = 0, browserScrollTimer = null;
 // personal terminal dock state
 let termSessions = [], termActive = '', termSeen = new Set(), termOpen = false;
 let termBaselineDone = false, termCreating = false, termOutput = '', termWsPainted = 0;
@@ -1050,6 +1053,10 @@ function connect() {
       }
     }
     if (m.type === 'terminals.changed') refreshTerminals();
+    if (m.type === 'browser.changed') {
+      if (!browserOpen) showBrowserDock(false);
+      refreshBrowserPanel();
+    }
     if (m.type === 'notify') {
       $('alerts').textContent = `${m.title}: ${m.body}\n` + $('alerts').textContent;
       speak(`${m.title}. ${m.body}`);
@@ -1410,6 +1417,7 @@ document.addEventListener('keydown', e => {
   // Alt+T toggles the terminal dock even while typing in an input, so it can
   // close the dock from the terminal's own input line.
   if (e.altKey && (e.key === 't' || e.key === 'T')) { e.preventDefault(); toggleTermDock(); return; }
+  if (e.altKey && (e.key === 'b' || e.key === 'B')) { e.preventDefault(); toggleBrowserDock(); return; }
   if (typing) return;
   if (e.key === '/') { e.preventDefault(); $('in').focus(); }
   else if (e.key === '?') $('keys').classList.toggle('hidden');
@@ -2528,6 +2536,223 @@ async function refreshOllama(q = '') {
 }
 $('ogo').onclick = () => refreshOllama($('oq').value);
 
+
+/* ---------- personal browser dock (shared live viewport) ---------- */
+function browserNote(msg, warn) {
+  const n = $('browsernote');
+  if (!n) return;
+  n.textContent = msg || '';
+  n.classList.toggle('warn', !!warn);
+}
+function paintBrowserDock() {
+  const dock = $('browserdock'); if (!dock) return;
+  dock.classList.toggle('hidden', !browserOpen);
+  const btn = $('browser-toggle');
+  if (btn) {
+    btn.classList.toggle('on', browserOpen);
+    btn.setAttribute('aria-pressed', browserOpen ? 'true' : 'false');
+  }
+  if (browserOpen) startBrowserPoll(); else stopBrowserPoll();
+}
+function applyBrowserPanel(d) {
+  if (!d || typeof d !== 'object') return;
+  browserView = d;
+  const img = $('browserviewport'), empty = $('browserempty'), stat = $('browserstat');
+  const open = !!d.open;
+  stat.textContent = open ? 'open' : 'closed';
+  stat.className = 'termstat ' + (open ? 'running' : 'exited');
+  img.classList.toggle('hidden', !open || !d.image);
+  empty.classList.toggle('hidden', open);
+  if (open && d.image && img.getAttribute('src') !== d.image) img.src = d.image;
+  $('browser-title').textContent = open
+    ? `${d.title || d.url || 'Page'} — ${d.url || ''} · ${d.browser || ''}${d.headless ? ' (hidden window)' : ''}`
+    : 'Not open yet — press Go or ask Mitsu to open a website.';
+  const urlInput = $('browser-url');
+  if (open && d.url && document.activeElement !== urlInput) urlInput.value = d.url;
+  const dis = !open;
+  ['browser-back', 'browser-forward', 'browser-reload', 'browser-focus', 'browser-close']
+    .forEach(id => { const b = $(id); if (b) b.disabled = dis; });
+}
+async function browserCall(path, body) {
+  const r = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body || {})
+  });
+  let d = {};
+  try { d = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(d.detail || d.error || ('browser request failed (' + r.status + ')'));
+  if (d && d.ok === false) throw new Error(d.error || 'browser action failed');
+  return d;
+}
+async function refreshBrowserPanel() {
+  if (browserBusy) return;
+  try {
+    const d = await browserCall('/api/browser/panel');
+    applyBrowserPanel(d);
+    if (d && d.error) browserNote(d.error, true);
+  } catch (e) {
+    browserNote('browser view failed: ' + (e.message || e), true);
+  }
+}
+async function browserAction(path, body, note) {
+  if (browserBusy) return null;
+  browserBusy = true;
+  try {
+    const d = await browserCall(path, body);
+    applyBrowserPanel(d);
+    if (note) browserNote(note);
+    else if (d && d.error) browserNote(d.error, true);
+    return d;
+  } catch (e) {
+    browserNote(e.message || String(e), true);
+    return null;
+  } finally {
+    browserBusy = false;
+  }
+}
+function startBrowserPoll() {
+  if (browserPollTimer) return;
+  browserPollTimer = setInterval(() => {
+    if (!browserOpen || browserBusy) return;
+    refreshBrowserPanel();
+  }, 1800);
+}
+function stopBrowserPoll() {
+  if (browserPollTimer) { clearInterval(browserPollTimer); browserPollTimer = null; }
+}
+function showBrowserDock(focusUrl) {
+  closeDrawers();
+  browserOpen = true;
+  paintBrowserDock();
+  refreshBrowserPanel();
+  if (focusUrl !== false) $('browser-url').focus();
+}
+function hideBrowserDock() {
+  browserOpen = false;
+  paintBrowserDock();
+  const b = $('browser-toggle'); if (b) b.blur();
+}
+function toggleBrowserDock() { if (browserOpen) hideBrowserDock(); else showBrowserDock(true); }
+function browserViewportPoint(ev) {
+  const img = $('browserviewport'), wrap = $('browserviewportwrap');
+  const vw = browserView && browserView.viewport ? browserView.viewport.width : 0;
+  const vh = browserView && browserView.viewport ? browserView.viewport.height : 0;
+  if (!vw || !vh || !img.naturalWidth) return null;
+  const r = img.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  // object-fit: contain letterboxes the image inside the element; the
+  // displayed image rect is centered with the natural aspect ratio.
+  const scale = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+  const dw = img.naturalWidth * scale, dh = img.naturalHeight * scale;
+  const left = r.left + (r.width - dw) / 2, top = r.top + (r.height - dh) / 2;
+  const x = (ev.clientX - left) / dw * vw;
+  const y = (ev.clientY - top) / dh * vh;
+  if (x < 0 || y < 0 || x > vw || y > vh) return null;
+  return { x: Math.round(x), y: Math.round(y) };
+}
+function wireBrowserDock() {
+  const btn = $('browser-toggle');
+  if (!btn) return;
+  btn.onclick = toggleBrowserDock;
+  $('browser-hide').onclick = hideBrowserDock;
+  $('browser-back').onclick = () => browserAction('/api/browser/back', {});
+  $('browser-forward').onclick = () => browserAction('/api/browser/forward', {});
+  $('browser-reload').onclick = () => browserAction('/api/browser/reload', {});
+  $('browser-focus').onclick = () => browserAction('/api/browser/focus', {}, 'Real browser window brought to the front.');
+  $('browser-close').onclick = async () => {
+    const d = await browserAction('/api/browser/close', {}, 'Browser closed.');
+    if (d) applyBrowserPanel({ ok: true, open: false });
+  };
+  $('browser-form').onsubmit = async e => {
+    e.preventDefault();
+    const url = $('browser-url').value.trim();
+    await browserAction('/api/browser/open', { url });
+    $('browserviewportwrap').focus();
+  };
+  $('browsertypeform').onsubmit = async e => {
+    e.preventDefault();
+    const inp = $('browser-type');
+    const text = inp.value;
+    if (!text) return;
+    inp.value = '';
+    await browserAction('/api/browser/type', { text, enter: true });
+    inp.focus();
+  };
+  $('browser-key-btn').onclick = async () => {
+    const key = $('browser-key').value.trim();
+    if (!key) return;
+    await browserAction('/api/browser/key', { key: key.split(',')[0].trim() });
+  };
+  const img = $('browserviewport');
+  img.addEventListener('click', ev => {
+    const p = browserViewportPoint(ev);
+    if (!p) return;
+    $('browserviewportwrap').focus();
+    if (browserClickTimer) { clearTimeout(browserClickTimer); browserClickTimer = null; return; }
+    browserClickTimer = setTimeout(() => {
+      browserClickTimer = null;
+      browserAction('/api/browser/click', { x: p.x, y: p.y, button: ev.button === 2 ? 'right' : 'left', clicks: 1 });
+    }, 230);
+  });
+  img.addEventListener('dblclick', ev => {
+    if (browserClickTimer) { clearTimeout(browserClickTimer); browserClickTimer = null; }
+    const p = browserViewportPoint(ev);
+    if (p) browserAction('/api/browser/click', { x: p.x, y: p.y, clicks: 2 });
+  });
+  img.addEventListener('contextmenu', ev => ev.preventDefault());
+  const wrap = $('browserviewportwrap');
+  wrap.addEventListener('wheel', ev => {
+    ev.preventDefault();
+    const unit = ev.deltaMode === 1 ? 33 : (ev.deltaMode === 2 ? 400 : 1);
+    browserScrollAcc += ev.deltaY * unit;
+    if (browserScrollTimer) return;
+    browserScrollTimer = setTimeout(() => {
+      browserScrollTimer = null;
+      const dy = browserScrollAcc; browserScrollAcc = 0;
+      if (dy) browserAction('/api/browser/scroll', { delta_x: 0, delta_y: Math.round(dy) });
+    }, 180);
+  }, { passive: false });
+  wrap.addEventListener('keydown', ev => {
+    if (!browserOpen || browserBusy) return;
+    if (e_isFormTarget(ev)) return;
+    const named = {
+      Enter: 'Enter', Tab: 'Tab', Escape: 'Escape', Backspace: 'Backspace',
+      Delete: 'Delete', ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown',
+      ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight',
+      PageUp: 'PageUp', PageDown: 'PageDown', Home: 'Home', End: 'End'
+    };
+    if (ev.ctrlKey || ev.metaKey) {
+      if (ev.key && ev.key.length === 1) {
+        ev.preventDefault();
+        browserAction('/api/browser/key', { key: `Ctrl+${ev.key.toLowerCase()}` });
+      }
+      return;
+    }
+    if (ev.altKey) return; // Alt+B / Alt+T are handled globally
+    if (named[ev.key]) {
+      ev.preventDefault();
+      browserAction('/api/browser/key', { key: named[ev.key] });
+    } else if (ev.key && ev.key.length === 1) {
+      ev.preventDefault();
+      browserAction('/api/browser/type', { text: ev.key });
+    }
+  });
+  function e_isFormTarget(ev) {
+    const t = ev.target;
+    return t && /INPUT|TEXTAREA|SELECT/.test(t.tagName || '');
+  }
+  // If Mitsu opened its browser from chat while the dock is closed, pop
+  // the dock open so the user sees the same page Mitsu is working in.
+  setInterval(async () => {
+    if (browserOpen || browserBusy) return;
+    try {
+      const d = await browserCall('/api/browser/status');
+      if (d && d.open) { showBrowserDock(false); }
+    } catch (e) {}
+  }, 4000);
+}
+
 /* ---------- personal terminal sessions (PTY-backed, approval-gated for the agent) ---------- */
 let termRevision = 0, termRefreshSeq = 0;
 
@@ -2918,6 +3143,7 @@ async function refreshTerminals() {
 }
 
 $('terminal-toggle').onclick = toggleTermDock;
+wireBrowserDock();
 $('term-hide').onclick = hideTermDock;
 $('termrail-open').onclick = () => { closeDrawers(); showTermDock(); };
 $('term-new').onclick = () => createTerminal();
