@@ -2622,11 +2622,19 @@ function startBrowserPoll() {
 function stopBrowserPoll() {
   if (browserPollTimer) { clearInterval(browserPollTimer); browserPollTimer = null; }
 }
-function showBrowserDock(focusUrl) {
+async function showBrowserDock(focusUrl) {
   closeDrawers();
   browserOpen = true;
   paintBrowserDock();
-  refreshBrowserPanel();
+  try {
+    const d = await browserCall('/api/browser/panel');
+    applyBrowserPanel(d);
+    if (d && !d.open && !browserBusy) {
+      await browserAction('/api/browser/open', {});
+    }
+  } catch (e) {
+    browserNote('could not open Mitsu\'s browser: ' + (e.message || e), true);
+  }
   if (focusUrl !== false) $('browser-url').focus();
 }
 function hideBrowserDock() {

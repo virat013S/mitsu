@@ -1,10 +1,14 @@
-"""Use the browser profile the person already uses, not a lookalike.
+"""Mitsu's OWN browser profile — its own window, its own logins.
 
-Mitsu drives a Chromium-family browser through Playwright. A fresh profile
-looks like Brave but has none of the user's bookmarks, extensions, or
-sessions, so Gmail arrives signed out and the window does not feel like
-theirs. This module finds the real profile directory for the browser in use
-and detects the Chromium process that already owns it.
+Mitsu drives a Chromium-family browser through Playwright with a
+dedicated profile under the data dir (browser-profile/), like Claude's
+browser: Mitsu opens it when a web task needs it, the user signs in
+inside it once, and Mitsu then works in that same signed-in session.
+It never hijacks the person's everyday browser profile/process.
+
+Set MITSU_BROWSER_REAL_PROFILE=1 to use the real Brave/Chrome profile
+instead (legacy behavior), or MITSU_BROWSER_PROFILE=<path> for an
+explicit directory (tests, unusual setups).
 
 Chromium allows one process per profile. When the browser is already open,
 Mitsu asks before closing it; it never guesses that a running browser is
@@ -42,6 +46,13 @@ def profile_dir(name: str = "", exe: str = "") -> Path:
     override = os.environ.get("MITSU_BROWSER_PROFILE", "").strip()
     if override:
         path = Path(override).expanduser()
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    if os.environ.get("MITSU_BROWSER_REAL_PROFILE", "").strip().lower() not in (
+            "1", "true", "yes", "on"):
+        # Default: Mitsu's own dedicated profile.
+        from ..core.paths import data_dir
+        path = data_dir() / "browser-profile"
         path.mkdir(parents=True, exist_ok=True)
         return path
     key = f"{name} {exe}".lower()
