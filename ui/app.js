@@ -2668,7 +2668,18 @@ function wireBrowserDock() {
   $('browser-back').onclick = () => browserAction('/api/browser/back', {});
   $('browser-forward').onclick = () => browserAction('/api/browser/forward', {});
   $('browser-reload').onclick = () => browserAction('/api/browser/reload', {});
-  $('browser-focus').onclick = () => browserAction('/api/browser/focus', {}, 'Real browser window brought to the front.');
+  $('browser-focus').onclick = async () => {
+    const d = await browserAction('/api/browser/focus', {});
+    if (d && d.headless) browserNote('Mitsu\'s browser lives inside this dock (no separate window). Set MITSU_BROWSER_HEADED=1 to use a visible window instead.');
+    else if (d) browserNote('Real browser window brought to the front.');
+  };
+  const pilotStopBtn = $('pilot-stop');
+  if (pilotStopBtn) pilotStopBtn.onclick = async () => {
+    try {
+      await browserCall('/api/pilot/stop', {});
+      browserNote('Pilot stop requested — it halts at the next step.');
+    } catch (e) { browserNote('pilot stop failed: ' + (e.message || e), true); }
+  };
   $('browser-close').onclick = async () => {
     const d = await browserAction('/api/browser/close', {}, 'Browser closed.');
     if (d) applyBrowserPanel({ ok: true, open: false });

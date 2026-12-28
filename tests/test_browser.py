@@ -84,15 +84,18 @@ def test_default_target_drives_chromium_default(monkeypatch, tmp_path):
     assert target["exe"] == str(exe)
 
 
-def test_default_target_firefox_is_not_drivable(monkeypatch):
+def test_default_target_firefox_falls_back_to_own_chromium(monkeypatch):
     monkeypatch.delenv("MITSU_BROWSER", raising=False)
     monkeypatch.setattr(control, "default_browser", lambda: {
         "name": "Firefox", "exe": "/usr/bin/firefox",
         "id": "firefox.desktop", "chromium": False, "via": "xdg-settings"})
+    monkeypatch.setattr(control, "find_browser", lambda: "/usr/bin/chromium")
     target = control.default_target()
-    assert target["drivable"] is False
-    assert target["name"] == "Firefox"
-    assert target["source"] == "default"
+    # Unnamed web work must stay in Mitsu's OWN browser, not Firefox.
+    assert target["drivable"] is True
+    assert target["exe"] == "/usr/bin/chromium"
+    assert target["name"] == "chromium"
+    assert target["source"] == "fallback"
 
 
 def test_default_target_override_wins(monkeypatch):

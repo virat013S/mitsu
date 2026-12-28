@@ -967,3 +967,105 @@ def test_cursor_overlay_fails_gracefully(monkeypatch):
     fake_tk.Tk = Boom
     monkeypatch.setitem(_sys.modules, "tkinter", fake_tk)
     assert show_marker(10, 10) is False
+
+
+def test_optimizer_disables_only_unused_after_many_runs(monkeypatch, tmp_path):
+    import json as _json
+    import mitsu.agents.traces as traces
+    import mitsu.core.paths as paths
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(traces, "data_dir", lambda: tmp_path)
+    folder = tmp_path / "traces"
+    folder.mkdir(parents=True)
+    (folder / "deskwork.jsonl").write_text("\n".join(
+        _json.dumps({"subject": "wifi", "summary": "ok", "tools": []})
+        for _ in range(25)) + "\n")
+
+    from mitsu.skills import loader
+    monkeypatch.setattr(loader, "discover", lambda: [
+        {"name": "unused-skill", "enabled": True, "builtin": False},
+        {"name": "builtin-used", "enabled": True, "builtin": True},
+    ])
+    disabled = []
+    monkeypatch.setattr(loader, "set_enabled",
+                        lambda n, e: disabled.append((n, e)))
+    rec = traces.apply_optimizations(dry_run=False)
+    assert ("unused-skill", False) in disabled
+    assert rec["actions"]
+    assert (tmp_path / "optimizations.json").exists()
+
+
+def test_workloop_http_get_tool(monkeypatch):
+    import urllib.request as _ureq
+
+    class FakeResp:
+        def read(self, n=-1):
+            return b"<html><body>Hello <b>World</b></body></html>"
+
+        def geturl(self):
+            return "https://example.com/"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(_ureq, "urlopen", lambda req, timeout=None: FakeResp())
+    decisions = [
+        {"tool": "http_get", "args": {"url": "https://example.com"}},
+        {"tool": "finish", "args": {"summary": "Fetched it."}},
+    ]
+
+    async def ask_model(state, profile):
+        return decisions.pop(0) if decisions else {"tool": "finish", "args": {}}
+
+    monkeypatch.setattr(deskwork, "_ask_model", ask_model)
+    state = deskwork.start_state("fetch example", "work", "ollama", "m", "/tmp")
+    result = asyncio.run(deskwork._advance(state, UserProfile()))
+    assert "Fetched it." in result.get("text", "")
+    obs = " ".join(str(o.get("text", "")) for o in state.get("observations", []))
+    assert "Hello World" in obs
+
+
+def test_pilot_stop_endpoint_and_flag(monkeypatch, tmp_path):
+    import mitsu.core.paths as paths
+    from fastapi.testclient import TestClient
+    from mitsu.server import api
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    client = TestClient(api.app)
+    r = client.post("/api/pilot/stop")
+    assert r.status_code == 200
+    assert (tmp_path / "pilot_stop").exists()
+
+
+def test_import_ics_from_url(monkeypatch, tmp_path):
+    import io as _io
+    import mitsu.connectors.google as g
+    monkeypatch.setattr(g, "data_dir", lambda: tmp_path)
+
+    class FakeResp:
+        def read(self):
+            return b"BEGIN:VCALENDAR\nEND:VCALENDAR\n"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(g.urllib.request, "urlopen",
+                        lambda url, timeout=None: FakeResp())
+    res = g.import_ics("https://example.com/cal.ics")
+    assert res["ok"] is True
+    assert (tmp_path / "calendar.ics").exists()
+
+
+def test_window_outline_windows_only_guard():
+    import sys
+    import pytest
+    if sys.platform == "win32":
+        pytest.skip("windows outline path")
+    from mitsu.desktop.control import window_outline
+    res = window_outline()
+    assert res["ok"] is False and "Windows-only" in res["error"]

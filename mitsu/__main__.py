@@ -63,6 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
     _cal.add_argument("action", choices=["import"])
     _cal.add_argument("source", nargs="?", default="")
     _ev = sub.add_parser("eval", help="run offline routing evals")
+    _opt = sub.add_parser("optimize", help="trace-driven tuning: review + apply safe automatic tweaks")
+    _opt.add_argument("--dry-run", action="store_true", help="report only, change nothing")
     _bn = sub.add_parser("bench", help="routing evals with latency/token/cost estimates")
     _init = sub.add_parser("init", help="apply a starter preset to the profile")
     _init.add_argument("--preset", default="", help="preset name (see --help choices)")
@@ -316,6 +318,17 @@ def main(argv: list[str] | None = None) -> None:
             print(f"google connected={st['connected']} "
                   f"client_configured={st['client_configured']}")
             print(f"client file: {st['client_file']}")
+        return
+
+    if args.cmd == "optimize":
+        from mitsu.agents.traces import apply_optimizations
+        rec = apply_optimizations(dry_run=bool(getattr(args, "dry_run", False)))
+        for a in rec.get("actions") or []:
+            print(a)
+        for r in rec.get("recommendations") or []:
+            print(f"tip: {r}")
+        if not rec.get("actions") and not rec.get("recommendations"):
+            print("nothing to optimize yet")
         return
 
     if args.cmd == "eval":

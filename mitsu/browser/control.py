@@ -241,8 +241,11 @@ def default_target(prefer: str = "") -> dict:
         return {"exe": info["exe"], "name": info.get("name") or "your browser",
                 "drivable": True, "source": "default"}
     if info.get("id") and not info.get("chromium"):
-        return {"exe": info.get("exe") or "", "name": info.get("name") or "your browser",
-                "drivable": False, "source": "default"}
+        # Mitsu's OWN browser: a non-Chromium system default (Firefox/
+        # Safari) must not hijack web work into the user's browser.
+        # Fall through to Mitsu's own Chromium below; an explicitly
+        # NAMED browser ("open in Firefox") still returns above.
+        pass
 
     exe = find_browser()
     return {"exe": exe, "name": Path(exe).name if exe else "Chromium",
@@ -357,8 +360,15 @@ class BrowserSession:
         self._prefer = ""
         self._persistent = True
         self._restore_session = False
-        self._headless = os.environ.get("MITSU_BROWSER_HEADLESS", "").lower() in {
+        # Headless by default: Mitsu's browser lives INSIDE the Mitsu
+        # window (the Browser dock viewport) and never pops a separate
+        # window on the desktop. MITSU_BROWSER_HEADED=1 opts back into a
+        # visible Chromium window (e.g. for CAPTCHA solving by hand).
+        _headed = os.environ.get("MITSU_BROWSER_HEADED", "").lower() in {
             "1", "true", "yes", "on"}
+        _headless_env = os.environ.get(
+            "MITSU_BROWSER_HEADLESS", "").lower() in {"1", "true", "yes", "on"}
+        self._headless = _headless_env or not _headed
 
     def _profile_dir(self):
         """The profile the person already uses, with all their logins."""
@@ -581,7 +591,7 @@ class BrowserSession:
         page = self._page
         result: dict = {"ok": True, "open": True, "url": page.url,
                         "browser": self._label,
-                        "headless": self._label.startswith("headless"),
+                        "headless": bool(getattr(self, "_headless", False)) or self._label.startswith("headless"),
                         "persistent": self._persistent}
         try:
             result["title"] = await page.title()
@@ -784,7 +794,7 @@ class BrowserSession:
             "query": query,
             "browser": self._label,
             "engine": (engine or {}).get("name", ""),
-            "headless": self._label.startswith("headless"),
+            "headless": bool(getattr(self, "_headless", False)) or self._label.startswith("headless"),
             "typed": True,
             "results": results,
             "text": body[:12_000],
@@ -799,7 +809,7 @@ class BrowserSession:
             "url": page.url,
             "title": await page.title(),
             "browser": self._label,
-            "headless": self._label.startswith("headless"),
+            "headless": bool(getattr(self, "_headless", False)) or self._label.startswith("headless"),
             "text": body[:12_000],
             "image": "data:image/png;base64," + base64.b64encode(shot).decode(),
         }
@@ -1122,8 +1132,14 @@ async def _run_once(session: "BrowserSession", action: str, prefer: str,
             return {"ok": False, "error": f"unknown browser action {action!r}"}
         if target.get("note"):
             result["note"] = target["note"]
-        return _focus_result(
-            result, result.get("browser") or target["name"])
+        if action in ("open", "panel_focus"):
+            return _focus_result(
+                result, result.get("browser") or target["name"])
+        # Drive actions (search/click/goto/...) happen inside Mitsu's
+        # dock: never steal focus to a separate browser window.
+        result["focused"] = False
+        result["focus_supported"] = True
+        return result
     except ProfileBusy as exc:
         return {
             "ok": False,

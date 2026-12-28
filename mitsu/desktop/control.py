@@ -699,6 +699,45 @@ def paste_text() -> dict:
     return {"ok": False, "error": error or "clipboard read failed"}
 
 
+def window_outline(max_depth: int = 2, limit: int = 60) -> dict:
+    """Foreground-window control outline. Windows: UI Automation when
+    the `uiautomation` package is present. Linux/macOS: not available
+    (browser outline covers web pages there)."""
+    if SYS != "windows":
+        return {"ok": False,
+                "error": "window outline is Windows-only; on this OS use "
+                         "browser_outline for pages or look_at_screen for the desktop"}
+    try:
+        import uiautomation as uia
+    except Exception:
+        return {"ok": False,
+                "error": "uiautomation package not installed (pip install uiautomation)"}
+    try:
+        root = uia.GetForegroundControl()
+        lines: list[str] = []
+
+        def walk(ctrl, depth):
+            if len(lines) >= limit or depth > max_depth:
+                return
+            try:
+                name = (ctrl.Name or "").strip()
+                ctype = ctrl.ControlTypeName or ""
+            except Exception:
+                return
+            if name:
+                lines.append(f"{ctype}: {name[:80]}")
+            try:
+                for child in ctrl.GetChildren() or []:
+                    walk(child, depth + 1)
+            except Exception:
+                return
+
+        walk(root, 0)
+        return {"ok": True, "controls": lines}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
 def _automation_stub(action: str, target: str, **kw) -> dict:
     backend = _backend_for(action)
     if backend in (None, "none"):

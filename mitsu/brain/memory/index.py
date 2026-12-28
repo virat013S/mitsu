@@ -9,6 +9,7 @@ searchable alongside workspace documents.
 from __future__ import annotations
 
 import json
+import math as _math
 import math
 import difflib
 import re
@@ -105,6 +106,28 @@ def build_index(workspace: str) -> dict:
     return index
 
 
+def _hash_vector(freqs: dict, dim: int = 512) -> dict[int, float]:
+    """Signed hashing vector (hashing trick): cheap semantic-ish leg
+    that tolerates morphology/typos better than exact tokens."""
+    import hashlib as _hl
+    vec: dict[int, float] = {}
+    for tok, count in (freqs or {}).items():
+        h = int.from_bytes(_hl.md5(tok.encode()).digest()[:4], "little")
+        idx = h % dim
+        sign = 1.0 if (h >> 31) & 1 else -1.0
+        vec[idx] = vec.get(idx, 0.0) + sign * (1 + _math.log1p(count))
+    return vec
+
+
+def _cosine(a: dict, b: dict) -> float:
+    if not a or not b:
+        return 0.0
+    dot = sum(v * b.get(k, 0.0) for k, v in a.items())
+    na = _math.sqrt(sum(v * v for v in a.values()))
+    nb = _math.sqrt(sum(v * v for v in b.values()))
+    return dot / (na * nb) if na and nb else 0.0
+
+
 def _snippet(path: str, terms: list[str]) -> str:
     try:
         lines = Path(path).read_text(
@@ -150,6 +173,9 @@ def search_documents(query: str, workspace: str = "", mem=None,
                             score += 0.5 * (1 + math.log(tcount)) * idf
                             break
             if score > 0:
+                qvec = _hash_vector({t: 1 for t in terms})
+                dvec = doc.get("_vec") or _hash_vector(freqs)
+                score += 2.0 * max(0.0, _cosine(qvec, dvec))
                 scored.append((score, doc))
         scored.sort(key=lambda pair: -pair[0])
         for score, doc in scored[:limit]:

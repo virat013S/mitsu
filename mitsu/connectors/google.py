@@ -242,11 +242,18 @@ def disconnect() -> bool:
 def import_ics(source_path: str) -> dict:
     """Copy a local .ics export (e.g. from Apple/Google Calendar) into
     the data dir as calendar.ics for briefings."""
-    src = Path(source_path).expanduser()
-    try:
-        text = src.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        return {"ok": False, "error": f"could not read {src}: {exc}"}
+    if str(source_path).startswith(("http://", "https://")):
+        try:
+            with urllib.request.urlopen(source_path, timeout=30) as r:
+                text = r.read().decode("utf-8", "replace")
+        except Exception as exc:
+            return {"ok": False, "error": f"could not download {source_path}: {exc}"}
+    else:
+        src = Path(source_path).expanduser()
+        try:
+            text = src.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return {"ok": False, "error": f"could not read {src}: {exc}"}
     if "BEGIN:VCALENDAR" not in text:
         return {"ok": False, "error": "that file is not an iCalendar file"}
     dest = data_dir() / "calendar.ics"

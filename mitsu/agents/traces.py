@@ -92,3 +92,39 @@ def recommendations() -> list[str]:
     except Exception:
         pass
     return out
+
+
+def apply_optimizations(dry_run: bool = False) -> dict:
+    """Learning-loop lite: act on trace/usage evidence.
+
+    Safe automatic actions only: disable enabled non-built-in skills
+    that have never been loaded after at least 20 recorded runs
+    (reversible in the Skills panel). Everything else is recorded as
+    recommendations in data_dir()/optimizations.json.
+    """
+    recs = recommendations()
+    actions: list[str] = []
+    dw = deskwork_summary()
+    if dw["runs"] >= 20:
+        try:
+            from ..skills.loader import discover, set_enabled
+            usage = skill_usage()
+            for item in discover():
+                name = item.get("name") or ""
+                if (item.get("enabled") and not item.get("builtin")
+                        and name not in usage):
+                    actions.append(f"would disable unused skill {name}"
+                                   if dry_run else f"disabled unused skill {name}")
+                    if not dry_run:
+                        set_enabled(name, False)
+        except Exception:
+            pass
+    record = {"ts": __import__("time").time(), "dry_run": dry_run,
+              "actions": actions, "recommendations": recs}
+    try:
+        path = data_dir() / "optimizations.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, indent=2))
+    except Exception:
+        pass
+    return record

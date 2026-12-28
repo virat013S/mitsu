@@ -185,3 +185,19 @@ def test_skills_self_select_on_exact_name_match(monkeypatch):
     assert [h["name"] for h in hits] == ["stripe-payments"]
     # No exact name match -> external skill stays out of the prompt.
     assert loader.matching("my shop needs a better checkout flow") == []
+
+
+def test_browser_headless_by_default(monkeypatch):
+    monkeypatch.delenv("MITSU_BROWSER_HEADLESS", raising=False)
+    monkeypatch.delenv("MITSU_BROWSER_HEADED", raising=False)
+    assert control.BrowserSession()._headless is True
+    monkeypatch.setenv("MITSU_BROWSER_HEADED", "1")
+    assert control.BrowserSession()._headless is False
+
+
+def test_panel_reports_headless_flag():
+    page = FakePage()
+    session = _session_with_page(page)
+    session._headless = True
+    out = asyncio.run(session.panel_status())
+    assert out["headless"] is True

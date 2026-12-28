@@ -402,6 +402,9 @@ DESK_SYSTEM = (
     '{"tool":"memory_search","args":{"query":"..."}}\n'
     '{"tool":"db_query","args":{"path":"app.db","sql":"SELECT ..."}}\n'
     '{"tool":"calendar_upcoming","args":{"days":7}}\n'
+    '{"tool":"http_get","args":{"url":"https://example.com"}}\n'
+    '{"tool":"pdf_text","args":{"path":"doc.pdf"}}\n'
+    '{"tool":"window_outline","args":{}}\n'
     '{"tool":"ask_user","args":{"question":"...","options":["..."],"why":"..."}}\n'
     '{"tool":"finish","args":{"summary":"..."}}\n'
     "Rules: use run_command for diagnostics and fixes. Every run_command, "
@@ -1323,6 +1326,65 @@ async def _advance(state: dict, profile) -> dict:
                              "\n".join(lines) or "no upcoming events found")
             continue
 
+        if tool == "http_get":
+            state["steps"] = state.get("steps", 0) + 1
+            url = str(_arg(args, "url", "href", default="") or "").strip()
+            if not url:
+                _add_observation(state, tool, "error: missing url")
+                continue
+            try:
+                import urllib.request as _ureq
+                req = _ureq.Request(url, headers={"User-Agent": "Mitsu/1.0"})
+                with _ureq.urlopen(req, timeout=20) as r:
+                    body = r.read(20000).decode("utf-8", "replace")
+                    final = r.geturl()
+                text = re.sub(r"<[^>]+>", " ", body)
+                text = re.sub(r"\s+", " ", text).strip()[:4000]
+                _add_observation(state, f"http_get {url[:80]}",
+                                 f"final: {final}\n{text}")
+            except Exception as exc:
+                _add_observation(state, tool, f"error: {exc}")
+            continue
+
+        if tool == "pdf_text":
+            state["steps"] = state.get("steps", 0) + 1
+            raw_path = str(_arg(args, "path", "file", default="") or "").strip()
+            if not raw_path:
+                _add_observation(state, tool, "error: missing path")
+                continue
+            try:
+                import shutil as _sh
+                import subprocess as _spp
+                path = _safe_path(raw_path, profile)
+                pdftotext = _sh.which("pdftotext")
+                if not pdftotext:
+                    _add_observation(state, tool,
+                                     "error: pdftotext not installed (poppler-utils)")
+                    continue
+                cp = _spp.run([pdftotext, str(path), "-"], capture_output=True,
+                              timeout=30)
+                _add_observation(state, f"pdf_text {path.name}",
+                                 cp.stdout.decode("utf-8", "replace")[:6000]
+                                 or "error: pdf had no extractable text")
+            except Exception as exc:
+                _add_observation(state, tool, f"error: {exc}")
+            continue
+
+        if tool == "window_outline":
+            state["steps"] = state.get("steps", 0) + 1
+            try:
+                from ..desktop.control import window_outline as _wo
+                res = _wo()
+            except Exception as exc:
+                _add_observation(state, tool, f"error: {exc}")
+                continue
+            if not res.get("ok"):
+                _add_observation(state, tool, f"error: {res.get('error')}")
+            else:
+                _add_observation(state, "window_outline",
+                                 "\n".join(res.get("controls") or []) or "(empty)")
+            continue
+
         if tool == "memory_search":
             state["steps"] = state.get("steps", 0) + 1
             query = str(_arg(args, "query", "q", "search", default="") or "").strip()
@@ -1509,7 +1571,8 @@ async def _advance(state: dict, profile) -> dict:
                          "browser_text, browser_outline, browser_click, "
                          "browser_type, desktop_click, look_at_screen, "
                          "click_by_sight, run_sandbox, memory_search, "
-                         "db_query, calendar_upcoming, or finish")
+                         "db_query, calendar_upcoming, http_get, pdf_text, "
+                         "window_outline, or finish")
     return _final_result(state)
 
 

@@ -3347,6 +3347,16 @@ async def _briefing_action(text: str, profile: UserProfile, mem: MemoryStore,
     except Exception:
         pass
 
+    # Uptime (system health snapshot continued).
+    try:
+        import os as _osup
+        _up = float(Path("/proc/uptime").read_text().split()[0])
+        _d, _r = divmod(int(_up), 86400)
+        _h = _r // 3600
+        sections.append(f"⏱ Uptime: {_d}d {_h}h.")
+    except Exception:
+        pass
+
     # Music now playing.
     try:
         from ..desktop.system import now_playing as _now_playing
