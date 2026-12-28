@@ -1,4 +1,4 @@
-"""Starter presets (`mitsu init --preset <name>`), OpenJarvis-style."""
+"""Starter presets (`mitsu init --preset <name>`), starter-profile."""
 from __future__ import annotations
 
 PRESETS: dict[str, dict] = {
