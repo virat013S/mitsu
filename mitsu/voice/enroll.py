@@ -132,6 +132,31 @@ def confidence(audio: np.ndarray) -> float:
     return round(float(max(0.0, min(1.0, 1.0 - best / (thr * 2.2)))), 3)
 
 
+def verify_speaker(audio: np.ndarray) -> dict:
+    """Slide the wake-word template matcher over the first seconds of
+    speech. Returns {score 0..1, verified, enrolled}. This verifies the
+    enrolled speaker said the wake word; it is not diarization."""
+    if not enrolled():
+        return {"score": 0.0, "verified": False, "enrolled": False}
+    try:
+        arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+        win = int(SR * 1.2)
+        step = int(SR * 0.4)
+        head = arr[: int(SR * 4)]
+        best = 0.0
+        start = 0
+        while start < len(head):
+            seg = head[start:start + win]
+            if len(seg) < 1600:
+                break
+            best = max(best, float(confidence(seg)))
+            start += step
+        return {"score": round(best, 3), "verified": best >= 0.55,
+                "enrolled": True}
+    except Exception:
+        return {"score": 0.0, "verified": False, "enrolled": True}
+
+
 def clear() -> None:
     save({"templates": [], "threshold": 0.0})
 

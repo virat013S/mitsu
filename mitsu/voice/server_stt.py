@@ -148,9 +148,16 @@ def transcribe_file(path: str, language: str = "en") -> dict:
     segs, info = _model().transcribe(c["audio"], language=language, beam_size=1)
     text = "".join(s.text for s in segs).strip()
     emo = detect_emotion(path)
+    speaker = None
+    try:
+        from .enroll import enrolled as _enrolled, verify_speaker as _vs
+        if _enrolled():
+            speaker = _vs(c["audio"])
+    except Exception:
+        speaker = None
     return {"text": text, "language": info.language, "snr_before": c["snr_before"],
             "snr_after": c["snr_after"], "speech_sec": c["speech_sec"],
-            "emotion": emo}
+            "emotion": emo, "speaker": speaker}
 
 
 def _pitch_hz(frame: "np.ndarray", sr: int = 16000) -> float:

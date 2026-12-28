@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     _as.add_argument("--remove", action="store_true",
                      help="remove login autostart (Mitsu stops starting at login)")
     _sk = sub.add_parser("skills", help="manage skills: list | install <folder|git-url>")
-    _sk.add_argument("action", choices=["list", "install"])
+    _sk.add_argument("action", choices=["list", "install", "stats"])
     _sk.add_argument("source", nargs="?", default="")
     _op = sub.add_parser("operative",
                          help="persistent scheduled read-only agents: add|list|enable|disable|remove|run")
@@ -55,6 +55,13 @@ def build_parser() -> argparse.ArgumentParser:
     _op.add_argument("goal", nargs="*", default=[])
     _op.add_argument("--every", type=int, default=3600,
                      help="tick interval in seconds (add only)")
+    _sb = sub.add_parser("sandbox", help="run python code in a docker sandbox (no network)")
+    _sb.add_argument("code", nargs="+")
+    _cn = sub.add_parser("connect", help="connect external accounts (google)")
+    _cn.add_argument("action", choices=["google", "status", "disconnect"])
+    _ev = sub.add_parser("eval", help="run offline routing evals")
+    _vp = sub.add_parser("voiceprint", help="verify the enrolled speaker voice")
+    _vp.add_argument("action", choices=["verify"])
     su = sub.add_parser("su", help="super user: setup <pass> | unlock <pass> | disable | status")
     su.add_argument("action", choices=["setup", "unlock", "disable", "status"])
     su.add_argument("passphrase", nargs="?", default="")
@@ -243,9 +250,65 @@ def main(argv: list[str] | None = None) -> None:
         open_pet(args.host, args.port, windowed=getattr(args, "windowed", False))
         return
 
+    if args.cmd == "sandbox":
+        from mitsu.agents.sandbox import run_code
+        res = run_code(" ".join(args.code))
+        if res.get("stdout"):
+            print(res["stdout"], end="" if res["stdout"].endswith("\n") else "\n")
+        if res.get("stderr"):
+            print(res["stderr"], end="" if res["stderr"].endswith("\n") else "\n")
+        if res.get("error") and not res.get("ok"):
+            print(f"[{res.get('engine')}] {res['error']}")
+        return
+
+    if args.cmd == "connect":
+        from mitsu.connectors import google as _google
+        if args.action == "google":
+            res = _google.connect_flow()
+            print("connected" if res.get("ok") else f"failed: {res.get('error')}")
+        elif args.action == "disconnect":
+            print("disconnected" if _google.disconnect() else "no token stored")
+        else:
+            st = _google.status()
+            print(f"google connected={st['connected']} "
+                  f"client_configured={st['client_configured']}")
+            print(f"client file: {st['client_file']}")
+        return
+
+    if args.cmd == "eval":
+        from mitsu.evals.runner import run_evals
+        res = run_evals()
+        print(f"evals: {res['passed']}/{res['total']} passed")
+        for f in res["failures"]:
+            print(f"  FAIL {f['case']}: got={f['got']!r} want={f['want']!r}")
+        return
+
+    if args.cmd == "voiceprint":
+        from mitsu.voice import enroll as _enroll, server_stt as _stt
+        if not _enroll.enrolled():
+            print("not enrolled — enroll the wake-word voiceprint in the app first")
+            return
+        print("listening 3 seconds — say 'mitsu' now…")
+        path = _stt.record(3)
+        audio = _stt.decode(path)
+        res = _enroll.verify_speaker(audio)
+        print(f"speaker score={res['score']} verified={res['verified']}")
+        return
+
     if args.cmd == "skills":
         from mitsu.skills.loader import discover, install_from
-        if args.action == "list":
+        if args.action == "stats":
+            from mitsu.agents.traces import summary as _trace_summary
+            data = _trace_summary()
+            dw = data.get("deskwork") or {}
+            print(f"deskwork runs: {dw.get('runs', 0)} "
+                  f"(failure signals: {dw.get('failed_signals', 0)})")
+            print(f"by subject: {dw.get('by_subject', {})}")
+            print(f"top tools: {dw.get('top_tools', [])}")
+            usage = data.get("skills") or {}
+            print("skill usage:", dict(sorted(
+                usage.items(), key=lambda kv: -int(kv[1]))[:10]))
+        elif args.action == "list":
             items = discover()
             for it in items:
                 print(f"{it['name']:<28} {it['source']:<10} "

@@ -3070,6 +3070,21 @@ async def _start_background():
             await _a.sleep(60)
     _a.create_task(_operative_loop())
 
+    # Telegram channel (only when TELEGRAM_BOT_TOKEN is set; only the
+    # configured TELEGRAM_CHAT_ID is obeyed).
+    try:
+        from ..channels import telegram as _telegram
+        if _telegram.enabled():
+            async def _telegram_handle(text: str) -> str:
+                r = await agent_layer.handle(text, _profile, _mem)
+                if isinstance(r, dict):
+                    return str(r.get("text") or "")
+                return str(getattr(r, "text", "") or "")
+
+            _a.create_task(_telegram.poll_loop(_telegram_handle))
+    except Exception:
+        pass
+
     # Autostarted headless server: resume wake-word listening if the user
     # left it on, so "hey mitsu" opens the app even before any UI loads.
     try:

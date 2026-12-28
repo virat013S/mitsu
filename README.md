@@ -64,6 +64,18 @@ chat reminders ("remind me in 30 minutes to stretch"), skill installs
 from a folder or git URL (`mitsu skills install …`, approval-gated in
 chat), browser page outlines for grounded clicking, and calendar
 events from a local `calendar.ics` in briefings round out the set.
+The loop can also see the screen (`look_at_screen`, vision-grounded
+`click_by_sight`, coordinate clicks), run untrusted code only inside a
+network-less Docker sandbox (`run_sandbox` / `mitsu sandbox`), and
+search a local TF-IDF document-memory index. Briefings prefer a
+connected Google account (Gmail/Calendar via OAuth, `mitsu connect
+google`) and add music now-playing plus disk/load health; a Telegram
+channel (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`) can drive Mitsu by
+message, agent runs leave local traces with skill-usage stats
+(`mitsu skills stats`), routing decisions have an offline eval suite
+(`mitsu eval`), and speaker verification against the enrolled
+voiceprint is available (`mitsu voiceprint verify`, reported by
+server transcription).
 
 ## What it does
 

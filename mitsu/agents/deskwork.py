@@ -395,12 +395,17 @@ DESK_SYSTEM = (
     '{"tool":"browser_outline","args":{}}\n'
     '{"tool":"browser_click","args":{"text":"Sign in"}}\n'
     '{"tool":"browser_type","args":{"text":"...","submit":true}}\n'
+    '{"tool":"desktop_click","args":{"x":100,"y":200,"button":"left"}}\n'
+    '{"tool":"look_at_screen","args":{"question":"..."}}\n'
+    '{"tool":"click_by_sight","args":{"what":"the blue Sign in button"}}\n'
+    '{"tool":"run_sandbox","args":{"code":"print(41+1)"}}\n'
+    '{"tool":"memory_search","args":{"query":"..."}}\n'
     '{"tool":"ask_user","args":{"question":"...","options":["..."],"why":"..."}}\n'
     '{"tool":"finish","args":{"summary":"..."}}\n'
     "Rules: use run_command for diagnostics and fixes. Every run_command, "
     "write_file and edit_file waits for the user's one-click approval, so "
     "propose the exact command or edit. desktop_type/desktop_key/"
-    "desktop_paste drive the real GUI (pilot mode: type text, press keys or "
+    "desktop_paste/desktop_click drive the real GUI (pilot mode: type text, press keys, "
     "paste into the focused window or a named app) and likewise wait for "
     "approval one step at a time. Tool results arrive as observations; "
     "base the next step only on those observations. Prefer one small step at "
@@ -850,12 +855,18 @@ def _queue_desktop(state: dict, tool: str, args: dict, profile) -> dict:
     """Queue one approved GUI step (pilot mode) and pause the loop."""
     from ..brain import agent as agent_layer
     action = {"desktop_type": "type", "desktop_key": "key",
-              "desktop_paste": "paste"}[tool]
+              "desktop_paste": "paste", "desktop_click": "click"}[tool]
     qargs: dict = {"action": action, "loop": copy.deepcopy(state)}
     if action == "type":
         text = str(_arg(args, "text", "value", default="") or "")
         qargs["text"] = text
         summary = f"type {text[:60]!r}"
+    elif action == "click":
+        qargs["x"] = int(_arg(args, "x", default=0) or 0)
+        qargs["y"] = int(_arg(args, "y", default=0) or 0)
+        btn = str(_arg(args, "button", default="left") or "left")
+        qargs["button"] = btn
+        summary = f"click at ({qargs['x']}, {qargs['y']})"
     elif action == "key":
         combo = str(_arg(args, "key", "combo", default="") or "")
         qargs["key"] = combo
@@ -1138,12 +1149,113 @@ async def _advance(state: dict, profile) -> dict:
         if verdict == "warn":
             _add_observation(state, tool, f"warning: {reason}")
 
-        if tool in ("desktop_type", "desktop_key", "desktop_paste"):
+        if tool == "look_at_screen":
+            state["steps"] = state.get("steps", 0) + 1
+            question = str(_arg(args, "question", "prompt", "what", default="")
+                           or "What is on the screen right now? "
+                              "Describe the visible apps, windows and important text.")
+            try:
+                from ..desktop import see as _see
+                res = await _see.describe(
+                    question, str(state.get("provider") or ""),
+                    str(state.get("model") or ""))
+                _add_observation(state, "look_at_screen",
+                                 str(res.get("text") or res)[:2500])
+            except Exception as exc:
+                _add_observation(state, tool, f"error: {exc}")
+            continue
+
+        if tool == "click_by_sight":
+            state["steps"] = state.get("steps", 0) + 1
+            what = str(_arg(args, "what", "target", "text", default="") or "").strip()
+            if not what:
+                _add_observation(state, tool, "error: missing what to click")
+                continue
+            try:
+                import base64 as _b64
+                import io as _io
+                import json as _json
+                from PIL import Image as _Image
+                from ..desktop import see as _see
+                shot = _see.capture_b64()
+                with _Image.open(_io.BytesIO(_b64.b64decode(shot))) as im:
+                    width, height = im.size
+                prompt = (
+                    f"Find this UI element: {what}. Reply with ONLY a JSON "
+                    "object {\"x\":<0..1>,\"y\":<0..1>} giving its center "
+                    "as fractions of image width and height.")
+                res = await _see.describe_images(
+                    [shot], prompt, str(state.get("provider") or ""),
+                    str(state.get("model") or ""))
+                raw = str(res.get("text") or "")
+                start, end = raw.find("{"), raw.rfind("}")
+                coords = _json.loads(raw[start:end + 1]) if start >= 0 else {}
+                fx = max(0.0, min(1.0, float(coords.get("x"))))
+                fy = max(0.0, min(1.0, float(coords.get("y"))))
+            except Exception as exc:
+                _add_observation(state, tool, f"error: {exc}")
+                continue
+            return _queue_desktop(
+                state, "desktop_click",
+                {"x": int(fx * width), "y": int(fy * height),
+                 "button": str(_arg(args, "button", default="left") or "left")},
+                profile)
+
+        if tool == "run_sandbox":
+            state["steps"] = state.get("steps", 0) + 1
+            from . import sandbox as _sandbox
+            code = str(_arg(args, "code", "script", default="") or "")
+            if not code.strip():
+                _add_observation(state, tool, "error: missing code")
+                continue
+            try:
+                timeout = int(_arg(args, "timeout", default=15) or 15)
+            except (TypeError, ValueError):
+                timeout = 15
+            res = _sandbox.run_code(code, timeout=timeout)
+            _add_observation(
+                state, f"run_sandbox ({res.get('engine', '')})",
+                (res.get("stdout") or "") + (res.get("stderr") or "")
+                + (f"\nerror: {res.get('error')}" if res.get("error") else ""))
+            continue
+
+        if tool == "memory_search":
+            state["steps"] = state.get("steps", 0) + 1
+            query = str(_arg(args, "query", "q", "search", default="") or "").strip()
+            if not query:
+                _add_observation(state, tool, "error: missing query")
+                continue
+            try:
+                from ..brain.memory.index import search_documents
+                hits = search_documents(
+                    query, getattr(profile, "workspace_dir", "") or state.get("cwd", ""),
+                    limit=5)
+            except Exception as exc:
+                _add_observation(state, tool, f"error: {exc}")
+                continue
+            if not hits:
+                _add_observation(state, tool, f"no memory/document hits for {query!r}")
+            else:
+                _add_observation(state, "memory_search", "\n".join(
+                    f"{h.get('title', '')} ({h.get('path', '')})"
+                    + (f": {h.get('snippet', '')}" if h.get("snippet") else "")
+                    for h in hits))
+            continue
+
+        if tool in ("desktop_type", "desktop_key", "desktop_paste", "desktop_click"):
             if tool == "desktop_type" and not str(
                     _arg(args, "text", "value", default="") or ""):
                 state["steps"] = state.get("steps", 0) + 1
                 _add_observation(state, tool, "error: missing text")
                 continue
+            if tool == "desktop_click":
+                try:
+                    int(_arg(args, "x", default=0) or 0)
+                    int(_arg(args, "y", default=0) or 0)
+                except (TypeError, ValueError):
+                    state["steps"] = state.get("steps", 0) + 1
+                    _add_observation(state, tool, "error: x/y must be numbers")
+                    continue
             if tool == "desktop_key" and not str(
                     _arg(args, "key", "combo", default="") or ""):
                 state["steps"] = state.get("steps", 0) + 1
@@ -1291,7 +1403,8 @@ async def _advance(state: dict, profile) -> dict:
                          "edit_file, desktop_type, desktop_key, "
                          "desktop_paste, web_search, open_url, "
                          "browser_text, browser_outline, browser_click, "
-                         "browser_type, or finish")
+                         "browser_type, desktop_click, look_at_screen, "
+                         "click_by_sight, run_sandbox, memory_search, or finish")
     return _final_result(state)
 
 

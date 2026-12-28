@@ -595,6 +595,19 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
                     result = await desk.act("key", combo,
                                             granted_token=token)
                     what = f"Pressed {combo}{focus_note}."
+                elif action == "click":
+                    try:
+                        cx = int(args.get("x"))
+                        cy = int(args.get("y"))
+                    except (TypeError, ValueError):
+                        return {"ok": False,
+                                "text": "Click needs numeric x/y coordinates.",
+                                "route": "agent: click failed",
+                                "activity": "Click failed"}
+                    result = await desk.act(
+                        "click", "", granted_token=token, x=cx, y=cy,
+                        button=str(args.get("button") or "left"))
+                    what = f"Clicked at ({cx}, {cy}){focus_note}."
                 else:
                     result = await desk.act("key", "ctrl+v",
                                             granted_token=token)
@@ -1770,6 +1783,37 @@ async def _operative_action(text: str, profile: UserProfile,
                           activity=[f"Operative {name} tick done."],
                           memory_text=f"Operative {name}: {body[:200]}")
     return None
+
+
+_MEMORY_SEARCH = re.compile(
+    r"^(?:search|look\s+in|check)\s+(?:my\s+)?(?:documents|notes|memory|files)\s+for\s+(.+)$"
+    r"|^what\s+do\s+(?:my|the)\s+notes\s+say\s+about\s+(.+)$"
+    r"|^search\s+my\s+memory\s+for\s+(.+)$", re.I)
+
+
+def _memory_search_action(text: str, profile: UserProfile,
+                          mem: MemoryStore) -> AgentReply | None:
+    """Document + memory search (local TF-IDF index over the workspace)."""
+    m = _MEMORY_SEARCH.match(_strip_polite(text).strip().rstrip("?!. "))
+    if not m:
+        return None
+    query = next(g for g in m.groups() if g)
+    from ..brain.memory.index import search_documents
+    hits = search_documents(
+        query, getattr(profile, "workspace_dir", "") or "", mem=mem, limit=6)
+    if not hits:
+        return AgentReply(
+            f"Nothing in my documents or memory matches {query!r} yet. "
+            "Tell me the fact and I'll remember it.",
+            "agent: memory search miss")
+    lines = [f"Closest matches for {query!r}:"]
+    for h in hits:
+        where = h.get("path") or h.get("title") or "memory"
+        snip = h.get("snippet") or ""
+        lines.append(f"• {h.get('title', '')} ({where})"
+                     + (f" — {snip}" if snip else ""))
+    return AgentReply("\n".join(lines), "agent: memory search",
+                      activity=[f"Searched documents/memory for {query!r}."])
 
 
 async def _workloop_action(text: str, profile: UserProfile, mem: MemoryStore,
@@ -3135,13 +3179,22 @@ async def _briefing_action(text: str, profile: UserProfile, mem: MemoryStore,
     head = f"{greet}" + (f", {name}" if name else "") + " — here's your briefing:"
     sections: list[str] = [f"{head} ({now:%A %d %B, %H:%M})"]
 
-    # Unread email (signed-in Mitsu browser, read-only).
+    # Unread email: Google connector when connected, else the signed-in
+    # Mitsu browser (read-only either way).
+    result: dict = {}
     try:
-        from ..browser.control import run as browser_run
-        result = await asyncio.wait_for(
-            browser_run("email_unread", limit=5), timeout=45)
+        from ..connectors import google as _google
+        if _google.status().get("connected"):
+            result = _google.gmail_unread(limit=5)
     except Exception:
         result = {}
+    if not result.get("ok"):
+        try:
+            from ..browser.control import run as browser_run
+            result = await asyncio.wait_for(
+                browser_run("email_unread", limit=5), timeout=45)
+        except Exception:
+            result = {}
     if result.get("blocked") == "profile_busy":
         sections.append("\n📧 Email: your browser is open elsewhere, so I "
                         "skipped Gmail this time.")
@@ -3184,11 +3237,23 @@ async def _briefing_action(text: str, profile: UserProfile, mem: MemoryStore,
     else:
         sections.append("\n🗓 Scheduled: no routines set up.")
 
-    # Calendar (local calendar.ics in the data dir, if the user keeps one).
+    # Calendar: Google connector when connected, else local calendar.ics.
+    try:
+        from ..connectors import google as _google2
+        if _google2.status().get("connected"):
+            cal = _google2.calendar_upcoming(days=7)
+            if cal.get("ok") and cal.get("events"):
+                lines = ["📅 Calendar (next 7 days):"]
+                for ev in cal["events"][:6]:
+                    lines.append(f"• {ev.get('start', '')} — {ev.get('summary', '')}")
+                sections.append("\n".join(lines))
+    except Exception:
+        pass
     try:
         from ..core.paths import data_dir as _data_dir
         ics_path = _data_dir() / "calendar.ics"
-        if ics_path.exists():
+        if ics_path.exists() and not any(
+                s.startswith("\n📅 Calendar") for s in sections):
             events = _ics_upcoming(
                 ics_path.read_text(encoding="utf-8", errors="replace"), now)
             if events:
@@ -3231,6 +3296,38 @@ async def _briefing_action(text: str, profile: UserProfile, mem: MemoryStore,
             else:
                 sections.append(
                     f"\n💻 System: {total / 1e9:.1f} GB RAM total.")
+        # Disk + load (system health snapshot).
+        try:
+            di = _sys.disk_info() or {}
+            rows = di.get("disks") or di.get("rows") or []
+            if rows:
+                r0 = rows[0]
+                free_gb = int(r0.get("free") or 0) / 1e9
+                tot_gb = int(r0.get("total") or 0) / 1e9
+                sections.append(
+                    f"💾 Disk: {free_gb:.1f} GB free of {tot_gb:.1f} GB.")
+        except Exception:
+            pass
+        try:
+            import os as _os
+            load = _os.getloadavg()[0]
+            sections.append(f"CPU load: {load:.2f}.")
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+    # Music now playing.
+    try:
+        from ..desktop.system import now_playing as _now_playing
+        np_res = _now_playing()
+        if np_res.get("ok"):
+            track = (np_res.get("track") or "").strip()
+            status = (np_res.get("status") or "").strip()
+            if track:
+                sections.append(f"\n🎵 Music: {track} — {status}.")
+            elif status:
+                sections.append(f"\n🎵 Music: player is {status}.")
     except Exception:
         pass
 
@@ -4967,6 +5064,10 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
 
     reply = await _operative_action(text, profile, provider_name, model,
                                      emit, activity)
+    if reply:
+        return finalize(reply)
+
+    reply = _memory_search_action(text, profile, mem)
     if reply:
         return finalize(reply)
 

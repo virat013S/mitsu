@@ -65,8 +65,8 @@ def capabilities() -> dict:
         "screenshot": (os.name == "nt" or SYS == "darwin"
                        or bool(shutil.which("grim") or shutil.which("gnome-screenshot")
                                or shutil.which("scrot") or shutil.which("import"))),
-        "click": bool(yd),
-        "click_note": "" if yd else "click needs ydotool (not installed)",
+        "click": bool(yd or shutil.which("xdotool")),
+        "click_note": "" if yd else "click needs ydotool or xdotool (not installed)",
         "windows": niri or hypr,
         "windows_backend": "niri" if niri else "hyprland" if hypr else "",
         "workspaces": DE in ("kde", "gnome") or "niri" in DE or niri,
@@ -92,6 +92,12 @@ def _backend_for(action: str) -> str:
     if action in ("type", "key"):
         if shutil.which("wtype"):
             return "wtype"
+        if shutil.which("ydotool"):
+            return "ydotool"
+        if shutil.which("xdotool"):
+            return "xdotool"
+        return "none"
+    if action == "click":
         if shutil.which("ydotool"):
             return "ydotool"
         if shutil.which("xdotool"):
@@ -717,6 +723,30 @@ def _automation_stub(action: str, target: str, **kw) -> dict:
         else:
             return {"ok": False,
                     "error": "key combinations need wtype or xdotool"}
+    elif action == "click":
+        try:
+            cx = int(kw.get("x"))
+            cy = int(kw.get("y"))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "click needs integer x/y coordinates"}
+        btn = str(kw.get("button") or "left").lower()
+        if backend == "ydotool":
+            move = subprocess.run(
+                ["ydotool", "mousemove", "--absolute", str(cx), str(cy)],
+                capture_output=True, text=True, timeout=10)
+            if move.returncode != 0:
+                err = ((move.stderr or "") + (move.stdout or "")).strip()
+                return {"ok": False, "error": err or "ydotool mousemove failed"}
+            hexbtn = {"left": "0xC0", "right": "0xC1",
+                      "middle": "0xC2"}.get(btn, "0xC0")
+            args = ["ydotool", "click", hexbtn]
+        elif backend == "xdotool":
+            xbtn = {"left": "1", "middle": "2", "right": "3"}.get(btn, "1")
+            args = ["xdotool", "mousemove", str(cx), str(cy), "click", xbtn]
+        else:
+            return {"ok": False,
+                    "error": "clicking needs ydotool or xdotool "
+                             "(wtype cannot click); action not taken"}
     else:
         return {"ok": False, "error": f"unknown desktop action {action!r}"}
     try:

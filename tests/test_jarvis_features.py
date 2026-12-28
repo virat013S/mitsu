@@ -438,3 +438,191 @@ def test_workloop_browser_click_and_type_tools(monkeypatch):
     assert "Clicked and typed." in result.get("text", "")
     assert calls[0][0] == "click" and calls[0][1].get("target") == "Sign in"
     assert calls[1][0] == "panel_type" and calls[1][1].get("enter") is True
+
+
+# --------------------------------------------------------------- sandbox exec
+
+def test_sandbox_uses_docker_and_refuses_without_it(monkeypatch):
+    from mitsu.agents import sandbox
+
+    class Proc:
+        returncode = 0
+        stdout = "42\n"
+        stderr = ""
+
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen["argv"] = argv
+        return Proc()
+
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
+    res = sandbox.run_code("print(41+1)")
+    assert res["ok"] is True and res["stdout"] == "42\n"
+    assert "--network=none" in seen["argv"]
+    assert "python:3-alpine" in seen["argv"]
+
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: None)
+    res2 = sandbox.run_code("print(1)")
+    assert res2["ok"] is False and "refusing" in res2["error"]
+
+
+# ---------------------------------------------------------------- memory index
+
+def test_memory_index_search_ranks_docs(monkeypatch, tmp_path):
+    import mitsu.brain.memory.index as midx
+    monkeypatch.setattr(midx, "data_dir", lambda: tmp_path)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "billing.md").write_text("# Billing\nStripe invoice retry policy\n")
+    (ws / "garden.md").write_text("# Garden\nTomato watering schedule\n")
+    hits = midx.search_documents("stripe invoice retry", str(ws), limit=5)
+    assert hits and hits[0]["path"].endswith("billing.md")
+    assert "Stripe" in hits[0]["snippet"]
+
+
+# ------------------------------------------------------------- google connector
+
+def test_google_connector_gmail_unread(monkeypatch, tmp_path):
+    import mitsu.connectors.google as g
+    monkeypatch.setattr(g, "data_dir", lambda: tmp_path)
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "secret")
+    g._save_token({"access_token": "tok", "refresh_token": "ref",
+                   "expiry": 9999999999})
+
+    def fake_http(method, url, headers=None, form=None, timeout=20):
+        if "messages?" in url or url.endswith("/messages"):
+            return {"messages": [{"id": "m1"}]}
+        if "/messages/m1" in url:
+            return {"snippet": "hello there",
+                    "payload": {"headers": [
+                        {"name": "From", "value": "Ada <ada@x.com>"},
+                        {"name": "Subject", "value": "Launch plan"}]}}
+        return {}
+
+    monkeypatch.setattr(g, "_http_json", fake_http)
+    res = g.gmail_unread(limit=5)
+    assert res["ok"] is True
+    assert res["emails"][0]["subject"] == "Launch plan"
+    assert res["emails"][0]["sender"].startswith("Ada")
+
+
+# ------------------------------------------------------------------ telegram
+
+def test_telegram_only_obeys_configured_chat(monkeypatch):
+    import mitsu.channels.telegram as tg
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    sent = []
+    monkeypatch.setattr(
+        tg, "_api", lambda method, payload=None: sent.append((method, payload)) or {})
+
+    async def handle(text):
+        return f"echo:{text}"
+
+    updates = [
+        {"update_id": 1, "message": {"chat": {"id": 42}, "text": "status"}},
+        {"update_id": 2, "message": {"chat": {"id": 99}, "text": "evil"}},
+        {"update_id": 3, "message": {"chat": {"id": 42}, "text": ""}},
+    ]
+    out = asyncio.run(tg.process_updates(updates, handle))
+    assert len(out) == 1 and out[0]["text"] == "echo:status"
+
+
+# --------------------------------------------------------------- voice verify
+
+def test_verify_speaker_discriminates(monkeypatch, tmp_path):
+    import numpy as np
+    import mitsu.core.paths as paths
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    from mitsu.voice import enroll as E
+
+    def chirp(f0, f1, seed):
+        sr = 16000
+        t = np.arange(int(sr * 0.5)) / sr
+        ph = 2 * np.pi * (f0 * t + (f1 - f0) * t ** 2 / (2 * 0.5))
+        r = np.random.default_rng(seed)
+        return (np.concatenate([np.zeros(2000),
+                                0.4 * np.sin(ph) + 0.03 * r.standard_normal(len(t))])
+                .astype(np.float32))
+
+    for s in range(3):
+        E.add_sample(chirp(300, 900, seed=s))
+    same = E.verify_speaker(chirp(300, 900, seed=9))
+    diff = E.verify_speaker(chirp(900, 300, seed=9))
+    assert same["enrolled"] is True
+    assert same["score"] > diff["score"]
+
+
+# ---------------------------------------------- deskwork vision/sandbox/memory
+
+def test_workloop_look_and_sandbox_and_memory(monkeypatch, tmp_path):
+    from mitsu.agents import sandbox as sandbox_mod
+    from mitsu.brain.memory import index as midx
+    from mitsu.desktop import see as see_mod
+    monkeypatch.setattr(midx, "data_dir", lambda: tmp_path)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "notes.md").write_text("# Release\nVersion two ships Friday\n")
+
+    async def fake_describe(question, provider, model):
+        return {"text": "Kate is open with a welcome text."}
+
+    monkeypatch.setattr(see_mod, "describe", fake_describe)
+    monkeypatch.setattr(
+        sandbox_mod, "run_code",
+        lambda code, timeout=15: {"ok": True, "engine": "docker:test",
+                                  "stdout": "42\n", "stderr": "", "error": ""})
+
+    decisions = [
+        {"tool": "look_at_screen", "args": {"question": "what is open?"}},
+        {"tool": "run_sandbox", "args": {"code": "print(41+1)"}},
+        {"tool": "memory_search", "args": {"query": "release friday"}},
+        {"tool": "finish", "args": {"summary": "All checked."}},
+    ]
+
+    async def ask_model(state, profile):
+        return decisions.pop(0) if decisions else {"tool": "finish", "args": {}}
+
+    monkeypatch.setattr(deskwork, "_ask_model", ask_model)
+    profile = UserProfile()
+    profile.workspace_dir = str(ws)
+    state = deskwork.start_state("check screen sandbox and notes", "work",
+                                 "ollama", "m", str(ws))
+    result = asyncio.run(deskwork._advance(state, profile))
+    assert "All checked." in result.get("text", "")
+    obs = " ".join(str(o.get("text", "")) for o in state.get("observations", []))
+    assert "Kate is open" in obs
+    assert "42" in obs
+    assert "notes.md" in obs and "Release" in obs
+
+
+def test_click_by_sight_queues_grounded_click(monkeypatch):
+    import base64
+    import io
+    from PIL import Image
+    from mitsu.desktop import see as see_mod
+
+    buf = io.BytesIO()
+    Image.new("RGB", (1000, 500), "white").save(buf, format="PNG")
+    shot = base64.b64encode(buf.getvalue()).decode()
+    monkeypatch.setattr(see_mod, "capture_b64", lambda **kw: shot)
+
+    async def fake_describe_images(images, question, provider, model, **kw):
+        return {"text": '{"x": 0.25, "y": 0.4}'}
+
+    monkeypatch.setattr(see_mod, "describe_images", fake_describe_images)
+    decisions = [{"tool": "click_by_sight", "args": {"what": "the blue button"}}]
+
+    async def ask_model(state, profile):
+        return decisions.pop(0) if decisions else {"tool": "finish", "args": {}}
+
+    monkeypatch.setattr(deskwork, "_ask_model", ask_model)
+    state = deskwork.start_state("click the blue button", "pilot",
+                                 "ollama", "m", "/tmp")
+    result = asyncio.run(deskwork._advance(state, UserProfile()))
+    assert result.get("route") == "agent: pilot approval"
+    pending = agent._PENDING[result["approval"]["id"]]
+    assert pending["args"]["action"] == "click"
+    assert pending["args"]["x"] == 250 and pending["args"]["y"] == 200

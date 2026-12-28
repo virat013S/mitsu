@@ -328,6 +328,11 @@ def prompt_block(text: str, max_chars: int = 5000) -> str:
     for name, body in picks:
         if body:
             chunks.append(f"[skill: {name}]\n{body[:2200]}")
+            try:
+                from ..agents.traces import bump_skill_usage
+                bump_skill_usage(name)
+            except Exception:
+                pass
     if not chunks:
         return ""
     header = ("The following skill instructions apply to this request. "
