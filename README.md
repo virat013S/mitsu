@@ -13,7 +13,7 @@ things, find files, open real apps, look at your screen when you ask, run tasks,
 and work in a project folder. It is a normal app you install and run, named
 Mitsu and nothing else.
 
-## What's new in 1.0.81
+## What's new in 1.0.84
 
 **Self-contained desktop installs (no manual steps).**
 Every desktop format now bundles ffmpeg/ffprobe, pins a compatible
@@ -69,30 +69,6 @@ their native context, everything else a labeled fallback table.
 "ctx 1.1k / 256k" is not an error — Mitsu sends its short history
 window (system + memory + last turns), not the model's full 256K,
 so low percentages are normal.
-
-## What's new in 1.0.76
-
-**Android app — wake word that works in the background, setup, and voice.**
-"Hey Mitsu" now runs as a real background assistant: one free-form Vosk
-recognizer (larger English model, voice-recognition mic source, software
-gain for quiet speech) fuzzy-matches the wake phrase — including common
-mishearings of the name — and, in Dynamic Island or Gemini-sheet style,
-captures and executes the command *in the service* (call, message, open
-apps, torch, lock the screen, alarms, web search/browse) and speaks the
-result, without the app being open. The island needs the "display over
-other apps" permission; without it, commands still run and speak.
-First launch asks for your name, personality preset, wake style, and
-permissions. Startup speaks a time-of-day greeting ("Good afternoon,
-Mitsuki! What are we working on?"). Settings gained a **Mitsu voice**
-section: system voice picker (including the male **Dante** preset),
-pitch, speech rate, and a test-voice button. Also: lock-the-screen by
-voice (accessibility or device-admin, user-approved), fuzzy contact
-matching for misheard names ("dead" → Dad), latest-version questions
-answered from live web sources instead of stale model memory, chat
-session delete/rename and long-press message options (copy, edit &
-resend, speak, share, delete), a Gemini cloud preset, GPU-acceleration
-toggle for on-device models, and 429/503 retry on throttled gateways.
-
 **Desktop — runs at login, wake opens the app, email drafting.**
 `mitsu autostart` now starts the background server at login
 (`mitsu serve`, or `mitsu autostart --remove` to undo). The wake-word
