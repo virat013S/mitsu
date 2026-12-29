@@ -1652,6 +1652,8 @@ def _looks_like_task(text: str) -> bool:
     if not cleaned:
         return False
     low = cleaned.lower()
+    if _QUESTION_LEAD.match(low):
+        return False
     if _SITE_GOAL.search(cleaned):
         return True
     if _QUESTION_LEAD.match(low) and not re.search(
