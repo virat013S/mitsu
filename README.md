@@ -13,6 +13,63 @@ things, find files, open real apps, look at your screen when you ask, run tasks,
 and work in a project folder. It is a normal app you install and run, named
 Mitsu and nothing else.
 
+## What's new in 1.0.81
+
+**Self-contained desktop installs (no manual steps).**
+Every desktop format now bundles ffmpeg/ffprobe, pins a compatible
+`av` for faster-whisper, and the Windows installer installs the
+Microsoft Edge WebView2 runtime when it's missing. The `.deb` and
+the source installer declare their system dependencies (ffmpeg,
+PortAudio, AppIndicator) up front; a missing pip/ensurepip is
+bootstrapped automatically, and a missing tray namespace fails
+softly instead of looking like a crash.
+
+**Mitsu's own browser, inside Mitsu.**
+The Browser dock (Alt+B) is a full main-area window showing the same
+live Chromium page Mitsu drives — with Mitsu's *own* profile and
+logins, headless by default so no separate browser window ever pops
+up. You can click, scroll and type in it or take over to the real
+window; when a site needs a login, Mitsu opens it there, asks you to
+sign in inside its browser, then continues the task itself. The
+autonomous loop can search, open, outline, click and type in pages,
+see the screen (`look_at_screen`), and click by sight
+(`click_by_sight`, approval-gated).
+
+**It understands goals, not just commands.**
+State a goal in your own words ("create an aternos server for me")
+and Mitsu decides the steps, tools and skills itself: site/service
+goals go to the web work loop, coding goals to the build pipeline,
+diagnostics to the deskwork loop. A loop guard stops repeated or
+ping-ponging steps, tool outputs are secret-redacted, risky steps
+wait for your approval, and every finished loop leaves a local
+trace. Every prompt carries a standing self-awareness block: who
+Mitsu is, who you are (profile + remembered facts), which
+provider/model is answering, and a recap of this conversation.
+
+**More channels and tools.**
+Discord (allowlisted user/channel, bots ignored) and Telegram
+(including voice-note transcription) channels; a Google connector
+(`mitsu connect google`, Gmail + Calendar OAuth, tokens stored
+0600); an OpenAI-compatible API (`/v1/models`,
+`/v1/chat/completions`, streaming supported); Docker-sandbox code
+execution (`mitsu sandbox`, refuses to run untrusted code on the
+host); SQL read-only queries; PDF text extraction; TF-IDF +
+fuzzy/hashing-vector document-memory search; trace-driven skill
+optimizer (`mitsu optimize`); routing evals and benches
+(`mitsu eval`, `mitsu bench`); starter presets (`mitsu init
+--preset`); a telemetry card; one-shot chat reminders; calendar
+.ics import (`mitsu calendar import`, file or URL); and speaker
+verification against the enrolled voiceprint (reported by server
+transcription, optional voice-only gating).
+
+**Honest context meter.**
+The ctx meter now shows each model's real window: OpenRouter
+models use the provider-reported `context_length`, Ollama models
+their native context, everything else a labeled fallback table.
+"ctx 1.1k / 256k" is not an error — Mitsu sends its short history
+window (system + memory + last turns), not the model's full 256K,
+so low percentages are normal.
+
 ## What's new in 1.0.76
 
 **Android app — wake word that works in the background, setup, and voice.**
@@ -935,11 +992,14 @@ Tagged releases include portable builds made by GitHub Actions:
   installs.
 - Windows x64: `mitsu-windows-x64-setup.exe` is the installer (per-user,
   shortcuts, uninstaller). The plain `.zip` also works without installing.
-  If SmartScreen warns, choose **More info -> Run anyway**. Windows 10/11
-  include WebView2; older images need the Evergreen runtime.
+  If SmartScreen warns, choose **More info -> Run anyway**. The installer
+  installs the Microsoft Edge WebView2 runtime automatically when it is
+  missing, and ffmpeg/ffprobe ship inside the app bundle.
 - Android: `app-release.apk` (debug-signed sideload build) — enable
   "install unknown apps" for your browser/file manager, then open the APK.
-  Play Store later.
+  Play Store later. **APK builds are currently paused** (the CI job is
+  gated behind the `BUILD_ANDROID` repo variable); desktop formats are
+  unaffected.
 - macOS arm64: unzip `Mitsu.app`, then open it. The first launch needs
   right-click -> Open (or System Settings -> Privacy & Security -> Open
   Anyway) because the build is unsigned and not notarized. Grant
@@ -947,10 +1007,13 @@ Tagged releases include portable builds made by GitHub Actions:
   without them voice, the video call, screenshots, or window control stay off.
   The zip is Apple Silicon only — Intel Macs use the source install.
 
-The packaged builds carry Python and the runtime dependencies, so they do not
-need a separate Python install. They use the same `~/.local/share/mitsu` data
+The packaged builds carry Python, the runtime dependencies, and bundled
+ffmpeg/ffprobe, so they do not need a separate Python install or manual
+system tools for audio/video. They use the same `~/.local/share/mitsu` data
 directory and the same first-run setup as a source install. Voice models are
-still downloaded on first use, not baked into the archive.
+still downloaded on first use, not baked into the archive. Sizes are larger
+than before because ffmpeg/ffprobe (and, on Windows, the WebView2
+bootstrapper) ship inside the bundle.
 
 To build one locally:
 
@@ -1033,13 +1096,26 @@ mitsu doctor          # paths, voice, mic, providers
 mitsu say "hello"     # speak through the server voice
 mitsu listen          # one mic turn in the terminal
 mitsu chat            # one terminal chat turn
-mitsu autostart       # install a login entry
+mitsu autostart       # install a login entry (--remove undoes it)
 mitsu su status       # superuser state
+mitsu skills list     # list skills; also: install <folder|git-url>, stats
+mitsu operative add <name> <goal...> [--every SECONDS]
+mitsu operative list|enable|disable|remove|run <name>
+mitsu sandbox "print(41+1)"   # run code in the Docker sandbox
+mitsu connect google  # Google OAuth sign-in (Gmail + Calendar)
+mitsu connect status|disconnect
+mitsu calendar import <file.ics|url>
+mitsu eval            # offline routing evals
+mitsu bench           # evals with latency/token/cost estimates
+mitsu optimize [--dry-run]  # trace-driven tuning from recorded runs
+mitsu init --preset <name>  # chat-simple|code-assistant|morning-digest|deep-research
+mitsu voiceprint verify     # check the enrolled speaker on a 3s mic sample
+mitsu usb-link        # forward a connected phone to this server (adb)
 ```
 
 Inside the app, `/` opens the command list. `Enter` sends, `Shift+Enter` adds a
-new line, `Alt+T` opens the Terminal dock, and `Esc` stops speech or closes a
-panel.
+new line, `Alt+T` opens the Terminal dock, `Alt+B` opens the Browser
+dock, and `Esc` stops speech or closes a panel.
 
 ## Files and privacy
 
@@ -1067,6 +1143,58 @@ Ollama path is in `mitsu/providers/builtin.py` and
 `mitsu/providers/registry.py`.
 
 Known errors and their fixes are in [docs/ERRORS.md](docs/ERRORS.md).
+
+## Disclaimers and honest limits
+
+Read this before relying on Mitsu for anything important:
+
+- **Verification is partial.** The automated suite covers routing,
+  tools, browser control, voice plumbing, and packaging logic with
+  stubs — it does not prove the GUI, microphone, camera, or a real
+  provider answer on your machine. CI smoke-launches the packaged
+  server/doctor/health check on Linux x64/ARM64 and Windows x64
+  headlessly. **Windows and macOS GUI runtime are not yet tested on
+  real hardware** by the maintainers; the Windows installer and
+  native window are implemented but should be sanity-checked on a
+  real Windows machine (window, mic, WebView2, tray). macOS builds
+  are currently paused (no macOS artifacts in recent releases).
+- **Connectors need your credentials.** Google (`mitsu connect
+  google`), Discord (`DISCORD_BOT_TOKEN`), and Telegram
+  (`TELEGRAM_BOT_TOKEN`) are implemented and unit-tested with fakes,
+  but they only work live after you supply your own client/bot
+  credentials and sign in. Without them Mitsu falls back to the
+  signed-in browser / local calendar.ics and says so.
+- **Context meter is an estimate.** Token counts use a ~4
+  chars/token estimate, and window sizes come from the provider
+  (OpenRouter/Ollama) or a labeled fallback table. A low
+  percentage (e.g. "1.1k / 256k") is normal: Mitsu sends only its
+  short history window each turn, not the model's full context.
+- **Agents act, but cautiously.** Shell commands, file writes,
+  GUI input, and email drafts are approval-gated; email is never
+  sent for you. Code execution of untrusted snippets runs only
+  inside the Docker sandbox (network-less, capped) and refuses to
+  run on the host if Docker is unavailable. Operatives are
+  read-only by design. Loop guards stop repeated/ping-ponging
+  steps but cannot make a weak model right — review diagnostics
+  output before trusting a fix.
+- **Memory is local and fallible.** Remembered facts come from
+  automatic extraction and can be wrong (delete mistakes in
+  Settings -> Memory). Document search is TF-IDF + fuzzy/hash
+  scoring, not embeddings. Traces and profiles stay in
+  `~/.local/share/mitsu`; nothing is uploaded by Mitsu itself.
+- **Voice limits.** Wake-word and speaker checks use your enrolled
+  voiceprint and on-device models; accuracy varies with mic,
+  noise, and distance. Server-mic speaker verification is reported
+  per transcription; browser-mic text carries no audio to verify.
+- **Third-party services** (Ollama models, cloud providers,
+  Discord/Telegram/Google APIs, ffmpeg builds) have their own
+  terms, rate limits, and outages. Mitsu never silently swaps a
+  pinned provider for a local model or vice versa; failures are
+  reported with the provider/model that actually answered.
+- **Android is a separate, paused track.** The APK exists in
+  recent releases before the pause; phone mic/cloud issues are
+  known and Android work is deferred. Desktop features above do
+  not imply the phone app behaves the same way today.
 
 ## License
 
