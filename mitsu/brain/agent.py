@@ -1652,13 +1652,11 @@ def _looks_like_task(text: str) -> bool:
     if not cleaned:
         return False
     low = cleaned.lower()
-    if _QUESTION_LEAD.match(low):
-        return False
-    if _SITE_GOAL.search(cleaned):
-        return True
     if _QUESTION_LEAD.match(low) and not re.search(
             r"\b(set\s+up|download|install|create|build|book|buy|fill|submit)\b", low):
         return False
+    if _SITE_GOAL.search(cleaned):
+        return True
     if _TASK_VERB.search(cleaned):
         return True
     return bool(re.search(r"\b(?:and\s+then|after\s+that|first\s*,?\s+.+\s+then)\b", low))
