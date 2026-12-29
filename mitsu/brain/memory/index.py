@@ -67,7 +67,23 @@ def _iter_docs(workspace: str):
                 title = line[2:].strip()[:120]
                 break
         yield {"path": str(path), "title": title,
-               "tokens": _term_freqs(text)}
+               "tokens": _term_freqs(text),
+               "lines": _line_buckets(text)}
+
+
+def _line_buckets(text: str) -> dict[str, list[str]]:
+    """Token -> snippets of lines containing it (capped), so vector-ish
+    recall can show WHY a line matched, not just a document."""
+    buckets: dict[str, list[str]] = {}
+    for line in (text or "").splitlines():
+        clean = " ".join(line.split()).strip()
+        if not clean:
+            continue
+        for tok in set(_tokens(clean)):
+            bucket = buckets.setdefault(tok, [])
+            if len(bucket) < 3 and clean[:160] not in bucket:
+                bucket.append(clean[:160])
+    return buckets
 
 
 def _term_freqs(text: str) -> dict[str, int]:
@@ -179,10 +195,17 @@ def search_documents(query: str, workspace: str = "", mem=None,
                 scored.append((score, doc))
         scored.sort(key=lambda pair: -pair[0])
         for score, doc in scored[:limit]:
+            buckets = doc.get("lines") or {}
+            best_line = ""
+            for term in terms:
+                hits = buckets.get(term) or []
+                if hits:
+                    best_line = hits[0]
+                    break
             results.append({
                 "path": doc.get("path", ""), "title": doc.get("title", ""),
                 "score": round(score, 3),
-                "snippet": _snippet(doc.get("path", ""), terms),
+                "snippet": best_line or _snippet(doc.get("path", ""), terms),
                 "source": "document",
             })
     if mem is not None and terms:

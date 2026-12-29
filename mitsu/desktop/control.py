@@ -738,6 +738,56 @@ def window_outline(max_depth: int = 2, limit: int = 60) -> dict:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
+def _uia_controls(limit: int = 60):
+    """Foreground UIA controls as (node, label) pairs (Windows only)."""
+    import uiautomation as uia
+    root = uia.GetForegroundControl()
+    out = []
+
+    def walk(ctrl):
+        if len(out) >= limit:
+            return
+        try:
+            name = (ctrl.Name or "").strip()
+        except Exception:
+            return
+        if name:
+            out.append((ctrl, name))
+        try:
+            for child in ctrl.GetChildren() or []:
+                walk(child)
+        except Exception:
+            return
+
+    walk(root)
+    return out
+
+
+def uia_click(index: int) -> dict:
+    if SYS != "windows":
+        return {"ok": False, "error": "UIA click is Windows-only"}
+    try:
+        ctrls = _uia_controls()
+        ctrl, _label = ctrls[int(index) - 1]
+        ctrl.Click()
+        return {"ok": True}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def uia_type(index: int, text: str) -> dict:
+    if SYS != "windows":
+        return {"ok": False, "error": "UIA type is Windows-only"}
+    try:
+        ctrls = _uia_controls()
+        ctrl, _label = ctrls[int(index) - 1]
+        ctrl.SetFocus()
+        ctrl.SendKeys(text, interval=0.01)
+        return {"ok": True}
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
 def _automation_stub(action: str, target: str, **kw) -> dict:
     backend = _backend_for(action)
     if backend in (None, "none"):

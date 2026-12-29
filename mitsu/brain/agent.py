@@ -573,6 +573,27 @@ async def execute_pending(pid: str, token: str, profile: UserProfile,
                                 + ", ".join(str(t) for t in titles),
                         "route": "agent: window closed",
                         "activity": "Closed the window."}
+            if action == "uia_click":
+                try:
+                    res_uia = desk.uia_click(int(args.get("index") or 0))
+                except Exception as exc:
+                    res_uia = {"ok": False, "error": str(exc)}
+                what = ("Clicked the Windows control."
+                        if res_uia.get("ok") else f"UIA click failed: {res_uia.get('error')}")
+                return {"ok": bool(res_uia.get("ok")), "text": what,
+                        "route": "agent: uia click",
+                        "activity": "UIA click."}
+            if action == "uia_type":
+                try:
+                    res_uia = desk.uia_type(int(args.get("index") or 0),
+                                            str(args.get("text") or ""))
+                except Exception as exc:
+                    res_uia = {"ok": False, "error": str(exc)}
+                what = ("Typed into the Windows control."
+                        if res_uia.get("ok") else f"UIA type failed: {res_uia.get('error')}")
+                return {"ok": bool(res_uia.get("ok")), "text": what,
+                        "route": "agent: uia type",
+                        "activity": "UIA type."}
             if action in ("type", "key", "paste"):
                 app_name = str(args.get("app") or "")
                 focus_note = ""
@@ -3330,27 +3351,12 @@ async def _briefing_action(text: str, profile: UserProfile, mem: MemoryStore,
     except Exception:
         pass
 
-    # Battery (laptop): first upower battery device, when present.
+    # Battery + optional health export (wearable JSON drop-in).
     try:
-        import subprocess as _sp
-        listing = _sp.run(["upower", "-e"], capture_output=True,
-                          text=True, timeout=3).stdout
-        batt = [ln.strip() for ln in listing.splitlines()
-                if "/battery_" in ln]
-        if batt:
-            info = _sp.run(["upower", "-i", batt[0]], capture_output=True,
-                           text=True, timeout=3).stdout
-            pct = ""
-            bstate = ""
-            for ln in info.splitlines():
-                ls = ln.strip()
-                if ls.startswith("percentage:"):
-                    pct = ls.split(":", 1)[1].strip()
-                elif ls.startswith("state:"):
-                    bstate = ls.split(":", 1)[1].strip()
-            if pct:
-                sections.append(f"🔋 Battery: {pct}"
-                                + (f" ({bstate})" if bstate else "") + ".")
+        from ..connectors.health import summary_line as _health_line
+        _hline = _health_line()
+        if _hline:
+            sections.append(f"\n{_hline}.")
     except Exception:
         pass
 

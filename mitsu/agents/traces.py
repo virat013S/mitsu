@@ -80,6 +80,9 @@ def recommendations() -> list[str]:
     if usage:
         top = max(usage.items(), key=lambda kv: int(kv[1]))
         out.append(f"Most-used skill: {top[0]} ({top[1]} loads).")
+    if dw.get("runs", 0) >= 5:
+        out.append("Token budget: enable /compact sooner (keep=2) if runs "
+                   "keep hitting low failure-signal quality.")
     else:
         out.append("No skill loads recorded yet.")
     try:

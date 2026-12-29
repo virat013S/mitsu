@@ -409,6 +409,8 @@ DESK_SYSTEM = (
     '{"tool":"http_get","args":{"url":"https://example.com"}}\n'
     '{"tool":"pdf_text","args":{"path":"doc.pdf"}}\n'
     '{"tool":"window_outline","args":{}}\n'
+    '{"tool":"window_click","args":{"index":3}}\n'
+    '{"tool":"window_type","args":{"index":2,"text":"hello"}}\n'
     '{"tool":"ask_user","args":{"question":"...","options":["..."],"why":"..."}}\n'
     '{"tool":"finish","args":{"summary":"..."}}\n'
     "Rules: use run_command for diagnostics and fixes. Every run_command, "
@@ -699,6 +701,13 @@ def _exec_read_tool(state: dict, tool: str, args: dict,
 
 def _build_messages(state: dict) -> list[ChatMessage]:
     system = DESK_SYSTEM
+    try:
+        from .optimizer import subject_hint as _subject_hint
+        _hint = _subject_hint(str(state.get("subject") or ""))
+        if _hint:
+            system += f" {_hint}"
+    except Exception:
+        pass
     if state.get("subject") in ("work", "pilot", "operative"):
         system += (
             " This is a general task given as a goal, not only "
@@ -1393,6 +1402,28 @@ async def _advance(state: dict, profile) -> dict:
                                  "\n".join(res.get("controls") or []) or "(empty)")
             continue
 
+        if tool in ("window_click", "window_type"):
+            state["steps"] = state.get("steps", 0) + 1
+            try:
+                idx = int(_arg(args, "index", "n", default=0) or 0)
+            except (TypeError, ValueError):
+                _add_observation(state, tool, "error: index must be a number")
+                continue
+            qargs = {"action": "uia_click" if tool == "window_click" else "uia_type",
+                     "index": idx, "loop": copy.deepcopy(state)}
+            if tool == "window_type":
+                qargs["text"] = str(_arg(args, "text", "value", default="") or "")
+            from ..brain import agent as _agent_layer
+            approval = _agent_layer.queue_action(
+                "desktop", qargs,
+                f"{'click' if tool == 'window_click' else 'type into'} "
+                f"Windows control #{idx}", policy.SENSITIVE)
+            return {"ok": True,
+                    "text": "Windows GUI step needs your approval.",
+                    "route": "agent: pilot approval",
+                    "activity": "Waiting for your approval…",
+                    "approval": approval}
+
         if tool == "memory_search":
             state["steps"] = state.get("steps", 0) + 1
             query = str(_arg(args, "query", "q", "search", default="") or "").strip()
@@ -1580,7 +1611,8 @@ async def _advance(state: dict, profile) -> dict:
                          "browser_type, desktop_click, look_at_screen, "
                          "click_by_sight, run_sandbox, memory_search, "
                          "db_query, calendar_upcoming, http_get, pdf_text, "
-                         "window_outline, or finish")
+                         "window_outline, window_click, window_type, "
+                         "or finish")
     return _final_result(state)
 
 

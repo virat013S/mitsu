@@ -335,6 +335,8 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.cmd == "optimize":
         from mitsu.agents.traces import apply_optimizations
+        from mitsu.agents.optimizer import fit as _fit_tuning
+        _fit_tuning()
         rec = apply_optimizations(dry_run=bool(getattr(args, "dry_run", False)))
         for a in rec.get("actions") or []:
             print(a)

@@ -1151,3 +1151,55 @@ def test_phonelink_check_semantics(tmp_path, monkeypatch):
     assert phonelink.check("100.64.0.2", "wrong") is False
     assert phonelink.unpair() is True
     assert phonelink.check("100.64.0.2", key) is False
+
+
+def test_optimizer_fit_and_hint(monkeypatch, tmp_path):
+    import json as _json
+    import mitsu.agents.optimizer as opt
+    import mitsu.agents.traces as traces
+    import mitsu.core.paths as paths
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(opt, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(traces, "data_dir", lambda: tmp_path)
+    folder = tmp_path / "traces"
+    folder.mkdir(parents=True)
+    (folder / "deskwork.jsonl").write_text("\n".join(
+        _json.dumps({"subject": "wifi", "summary": "ok", "tools": []})
+        for _ in range(5)) + "\n")
+    tuned = opt.fit()
+    assert tuned["runs"] == 5
+    assert "wifi" in opt.subject_hint("wifi")
+
+
+def test_health_snapshot_battery_and_export(monkeypatch, tmp_path):
+    import mitsu.connectors.health as health
+    monkeypatch.setattr(health, "data_dir", lambda: tmp_path)
+    monkeypatch.setattr(health, "battery", lambda: {
+        "ok": True, "percentage": "88%", "state": "discharging"})
+    snap = health.snapshot()
+    assert snap["battery"]["percentage"] == "88%"
+    assert "Battery 88%" in health.summary_line()
+    (tmp_path / "health.json").write_text(
+        '{"steps": 8432, "sleep_hours": 7.5}')
+    snap2 = health.snapshot()
+    assert snap2["steps"] == 8432 and snap2["source"] != "none"
+
+
+def test_window_click_tool_queues_uia_approval():
+    decisions = [{"tool": "window_click", "args": {"index": 3}}]
+
+    async def ask_model(state, profile):
+        return decisions.pop(0) if decisions else {"tool": "finish", "args": {}}
+
+    import mitsu.agents.deskwork as dw
+    orig = dw._ask_model
+    dw._ask_model = ask_model
+    try:
+        state = dw.start_state("click the save button", "pilot", "ollama", "m", "/tmp")
+        result = asyncio.run(dw._advance(state, UserProfile()))
+    finally:
+        dw._ask_model = orig
+    assert result.get("route") == "agent: pilot approval"
+    pending = agent._PENDING[result["approval"]["id"]]
+    assert pending["args"]["action"] == "uia_click"
+    assert pending["args"]["index"] == 3
