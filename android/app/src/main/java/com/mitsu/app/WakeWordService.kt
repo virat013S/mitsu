@@ -363,10 +363,18 @@ class WakeWordService : Service() {
         if (tokens.isEmpty()) return false
         val joined = tokens.joinToString("")
         if (joined.contains("heymitsu") || joined.contains("heyamitsu")) return true
-        // Observed mishearings of the name on this phone:
-        if (tokens.firstOrNull() in setOf("hermit", "hermits")) return true
-        if (tokens.size >= 2 && tokens[0] == "him" && tokens[1] == "so") return true
-        if (joined.startsWith("hermit") || joined.startsWith("himso")) return true
+        // Observed mishearings ONLY count in a wake-shaped utterance:
+        // bare name, "hey <variant>", or a variant followed by a
+        // command-ish word. ("hermit" alone in TV chatter must not fire.)
+        if (tokens.firstOrNull() in setOf("hermit", "hermits")) {
+            if (tokens.size == 1) return true
+            if (commandish(tokens.getOrNull(1))) return true
+        }
+        if (tokens.size >= 2 && tokens[0] == "him" && tokens[1] == "so") {
+            if (tokens.size == 2) return true
+            if (commandish(tokens.getOrNull(2))) return true
+        }
+        if (joined.startsWith("heymitsu") || joined.startsWith("heyamitsu")) return true
         if (tokens.firstOrNull() == "hey") {
             // "hey miss you" — the classic mishearing of the name.
             if (tokens.size >= 3 && tokens[1] == "miss" && tokens[2] == "you") return true
@@ -375,9 +383,25 @@ class WakeWordService : Service() {
             if (tokens.size >= 2 && editDistance(tokens[1], "mitsu") <= 2) return true
         }
         if (tokens.firstOrNull() == "a" && tokens.size >= 2 && looksLikeMitsu(tokens[1])) return true
-        // Bare name at the start ("mitsu, what time is it").
-        if (looksLikeMitsu(tokens[0])) return true
+        // Bare name at the start ("mitsu, what time is it") — only when
+        // the user opted into bare-name wake, or more words follow that
+        // look like a command (guards against names in background audio).
+        if (looksLikeMitsu(tokens[0])) {
+            if (prefs().getBoolean("wake_bare_name", false)) return true
+            if (tokens.size >= 2 && commandish(tokens[1])) return true
+        }
         return false
+    }
+
+    private fun commandish(token: String?): Boolean {
+        if (token.isNullOrBlank()) return false
+        return token in setOf(
+            "what", "open", "call", "text", "message", "tell", "play",
+            "set", "lock", "turn", "search", "find", "show", "read",
+            "remind", "translate", "calculate", "check", "how", "can",
+            "could", "please", "help", "make", "create", "write",
+            "are", "is", "do", "does", "give", "list"
+        )
     }
 
     private fun looksLikeMitsu(token: String): Boolean {

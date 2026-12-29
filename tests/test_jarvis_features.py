@@ -1118,3 +1118,36 @@ def test_awareness_block_without_facts_or_name():
     assert "You are Mitsu" in block
     assert "has not given a name" in block
     assert "Remembered facts" not in block
+
+
+def test_phone_link_pair_gate(tmp_path, monkeypatch):
+    import mitsu.core.paths as paths
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    from fastapi.testclient import TestClient
+    from mitsu.server import api
+    from mitsu.server.phonelink import tailscale_hint
+    client = TestClient(api.app)
+    r = client.post("/api/phone/pair")
+    assert r.status_code == 200
+    key = r.json()["key"]
+    assert key and "tailscale" in r.json()["hint"].lower()
+    remote = TestClient(api.app, base_url="http://phone.example.com")
+    assert remote.get("/api/telemetry").status_code == 403
+    assert remote.get("/api/telemetry",
+                      headers={"x-mitsu-phone": key}).status_code == 200
+    assert client.post("/api/phone/unpair").status_code == 200
+    assert remote.get("/api/telemetry",
+                      headers={"x-mitsu-phone": key}).status_code == 403
+
+
+def test_phonelink_check_semantics(tmp_path, monkeypatch):
+    import mitsu.core.paths as paths
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path)
+    from mitsu.server import phonelink
+    assert phonelink.check("192.168.1.5", "nope") is False
+    key = phonelink.pair()
+    assert phonelink.check("127.0.0.1", "") is True
+    assert phonelink.check("100.64.0.2", key) is True
+    assert phonelink.check("100.64.0.2", "wrong") is False
+    assert phonelink.unpair() is True
+    assert phonelink.check("100.64.0.2", key) is False

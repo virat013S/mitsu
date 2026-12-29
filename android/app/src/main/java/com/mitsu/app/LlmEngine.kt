@@ -73,11 +73,13 @@ class LlmEngine {
     }
 
     /** Blocking single-turn reply (used by the agent loop). Off UI thread. */
-    fun chatOnce(text: String): String {
+    fun chatOnce(text: String, systemExtra: String = ""): String {
         val conv = conversation ?: throw IllegalStateException("No model loaded")
+        val prompt = if (systemExtra.isBlank()) text
+        else systemExtra + "\n\n" + text
         busy = true
         try {
-            val msg = conv.sendMessage(text)
+            val msg = conv.sendMessage(prompt)
             return extractText(msg)
         } finally {
             busy = false

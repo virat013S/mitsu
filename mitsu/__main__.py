@@ -55,6 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
     _op.add_argument("goal", nargs="*", default=[])
     _op.add_argument("--every", type=int, default=3600,
                      help="tick interval in seconds (add only)")
+    _ph = sub.add_parser("phone", help="phone link pairing (Tailscale-ready)")
+    _ph.add_argument("action", choices=["pair", "unpair", "status"])
     _sb = sub.add_parser("sandbox", help="run python code in a docker sandbox (no network)")
     _sb.add_argument("code", nargs="+")
     _cn = sub.add_parser("connect", help="connect external accounts (google)")
@@ -283,6 +285,17 @@ def main(argv: list[str] | None = None) -> None:
               f"tokens~{res['total_tokens_est']} · "
               f"cost~${res['total_cost_usd_est']:.6f}")
         print(f"note: {res['note']}")
+        return
+
+    if args.cmd == "phone":
+        from mitsu.server.phonelink import pair as _ppair, unpair as _punpair, paired as _ppaired, tailscale_hint as _phint
+        if args.action == "pair":
+            print("pairing key:", _ppair())
+            print(_phint())
+        elif args.action == "unpair":
+            print("unpaired" if _punpair() else "was not paired")
+        else:
+            print("paired" if _ppaired() else "not paired")
         return
 
     if args.cmd == "sandbox":

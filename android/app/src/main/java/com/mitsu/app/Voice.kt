@@ -61,12 +61,27 @@ class Voice(private val ctx: Context) {
             // (the "-iom-" family); fall back to any voice advertising
             // itself as male, then to the current default.
             if (wanted.isNullOrBlank() || wanted == "Dante") {
-                val male = all.firstOrNull { it.name.contains("-iom-", ignoreCase = true) }
-                    ?: all.firstOrNull { v ->
-                        v.features?.any { f -> f.contains("male", ignoreCase = true) } == true
-                    }
-                    ?: all.firstOrNull { it.name.contains("male", ignoreCase = true) }
-                male?.let { tts?.voice = it }
+                // Ultron-style rule: Google voices embed the speaker as
+                // "-x-<3 letters>-"; a known male set beats string
+                // guesses (its pick: same country, offline, quality).
+                val maleCodes = setOf(
+                    "end", "ene", "gbb", "gbd", "rjs", "iol", "iom",
+                    "tpd", "hid", "hie", "ptd")
+                val coded = all.firstOrNull { v ->
+                    Regex("-x-([a-z]{3})").find(v.name.lowercase())
+                        ?.groupValues?.get(1) in maleCodes
+                }
+                if (coded != null) {
+                    tts?.voice = coded
+                }
+                if (coded == null) {
+                    val male = all.firstOrNull { it.name.contains("-iom-", ignoreCase = true) }
+                        ?: all.firstOrNull { v ->
+                            v.features?.any { f -> f.contains("male", ignoreCase = true) } == true
+                        }
+                        ?: all.firstOrNull { it.name.contains("male", ignoreCase = true) }
+                    male?.let { tts?.voice = it }
+                }
             } else {
                 all.firstOrNull { it.name == wanted }?.let { tts?.voice = it }
             }

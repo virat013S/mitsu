@@ -446,6 +446,174 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+
+    @Volatile private var pilotRunning = false
+
+    private fun pilotGoalFrom(text: String): String? {
+        val t = text.trim()
+        val m = Regex(
+            """^(?:pilot(?:\s+mode)?|drive\s+(?:my\s+)?phone|control\s+(?:my\s+)?phone)\s*[:\-]?\s+(.+)$""",
+            RegexOption.IGNORE_CASE).find(t)
+        return m?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    /** Pilot loop: numbered screen -> model plan -> guarded steps ->
+     *  re-read screen. Runs on a worker thread; risky clicks confirm. */
+    private fun runPilot(goal: String) {
+        val svc = MitsuAccessibilityService.instance
+        if (svc == null) {
+            finishAssistant(
+                "Pilot needs Mitsu's accessibility service. Enable it in " +
+                    "Settings \u2192 Accessibility (button below), then ask again.")
+            return
+        }
+        if (!cloudMode() && engine.loadedPath == null) {
+            finishAssistant(
+                "Pilot needs a brain: turn on cloud AI in Settings or load " +
+                    "an on-device model in Models first.")
+            return
+        }
+        if (pilotRunning) {
+            finishAssistant("Pilot is already running — say \u201Cstop\u201D to halt it.")
+            return
+        }
+        pilotRunning = true
+        val bubble = startThinking()
+        val cloud = cloudMode()
+        Thread {
+            var doneText = ""
+            var history = "Request: $goal"
+            try {
+                for (round in 1..PilotRunner.MAX_ROUNDS) {
+                    if (!pilotRunning || svc.pilotStopRequested) {
+                        doneText = "Pilot stopped — you have control again."
+                        break
+                    }
+                    runOnUiThread { bubble.text = "\u25CF \u25CF \u25CF  \u00B7 pilot step $round" }
+                    val screen = svc.pilotScreenText()
+                    val prompt = history + "\n\nScreen:\n" + screen.take(3500)
+                    val reply = if (cloud) {
+                        CloudEngine.chatOnce(
+                            cloudBase(), cloudKey(), cloudModel(),
+                            listOf(
+                                CloudEngine.Msg("system", PilotRunner.SYSTEM_PROMPT),
+                                CloudEngine.Msg("user", prompt)))
+                    } else {
+                        engine.chatOnce(
+                            (if (round == 1) prompt else prompt),
+                            systemExtra = PilotRunner.SYSTEM_PROMPT)
+                    }
+                    val plan = PilotRunner.parsePlan(reply)
+                    if (plan.isEmpty()) {
+                        doneText = "Pilot couldn't plan a next step from that screen."
+                        break
+                    }
+                    var acted = false
+                    for ((kind, payload) in plan) {
+                        if (!pilotRunning || svc.pilotStopRequested) {
+                            doneText = "Pilot stopped — you have control again."
+                            break
+                        }
+                        when (kind) {
+                            "done" -> { doneText = payload.ifBlank { "Done." }; break }
+                            "say" -> {
+                                candidates(payload)
+                                history += "\nMitsu said: $payload"
+                            }
+                            "open" -> {
+                                val r = PhoneActions.handle(
+                                    this@MainActivity, "open $payload")
+                                history += "\nopen $payload -> ${r ?: "opened"}"
+                                acted = true
+                                break // new screen next round
+                            }
+                            "click" -> {
+                                val n = payload.toIntOrNull()
+                                if (n == null) continue
+                                if (PilotRunner.needsConfirm(kind, payload, screen)) {
+                                    if (!confirmPilotStep("Tap: ${screenLine(screen, n)}")) {
+                                        history += "\nclick $n -> user said no"
+                                        continue
+                                    }
+                                }
+                                val ok = svc.pilotClick(n)
+                                history += "\nclick $n -> $ok"
+                                acted = true
+                                break // screen changed; re-read
+                            }
+                            "type" -> {
+                                val parts = payload.split("\u0001")
+                                val n = parts.firstOrNull()?.toIntOrNull()
+                                val txt = parts.getOrNull(1) ?: ""
+                                val ok = n != null && svc.pilotType(n, txt)
+                                history += "\ntype $n -> $ok"
+                                acted = true
+                                break
+                            }
+                            "scroll" -> {
+                                svc.pilotScroll(payload == "down")
+                                history += "\nscroll $payload"
+                                acted = true
+                                break
+                            }
+                            "press" -> {
+                                if (payload == "home") svc.pilotPressHome()
+                                else svc.pilotPressBack()
+                                history += "\npress $payload"
+                                acted = true
+                                break
+                            }
+                        }
+                        if (doneText.isNotBlank()) break
+                    }
+                    if (doneText.isNotBlank()) break
+                    if (!acted) {
+                        doneText = "Pilot made no progress on that screen."
+                        break
+                    }
+                }
+                if (doneText.isBlank()) doneText = "Pilot stopped after ${PilotRunner.MAX_ROUNDS} steps."
+            } catch (t: Throwable) {
+                doneText = "Pilot hit a problem: ${t.message ?: "unknown error"}"
+            } finally {
+                pilotRunning = false
+                svc.pilotStopRequested = false
+            }
+            runOnUiThread { finishAssistant(doneText, bubble) }
+        }.start()
+    }
+
+    private fun candidates(text: String) {
+        // Speaking is handled by finishAssistant/voice at the end; mid-loop
+        // "say" lines are summarized in the final reply via history.
+    }
+
+    private fun screenLine(screen: String, n: Int): String =
+        screen.lines().getOrNull(n) ?: "?"
+
+    /** Blocking Yes/No on the UI thread (called from the pilot thread). */
+    private fun confirmPilotStep(step: String): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val answer = java.util.concurrent.atomic.AtomicBoolean(false)
+        runOnUiThread {
+            AlertDialog.Builder(this)
+                .setTitle("Pilot wants to: $step")
+                .setMessage("Allow this step? Nothing risky runs without your Yes.")
+                .setPositiveButton("Yes") { _, _ ->
+                    answer.set(true); latch.countDown()
+                }
+                .setNegativeButton("No") { _, _ ->
+                    answer.set(false); latch.countDown()
+                }
+                .setOnCancelListener {
+                    answer.set(false); latch.countDown()
+                }
+                .show()
+        }
+        latch.await(120, java.util.concurrent.TimeUnit.SECONDS)
+        return answer.get()
+    }
+
     private fun sendUserText(text: String) {
         val sess = current ?: return
         if (sess.title == "New chat") {
@@ -458,7 +626,15 @@ class MainActivity : AppCompatActivity() {
         persistCurrent()
         logActivity("You: " + text.take(48))
 
+        // Pilot: drive other apps step-by-step (needs accessibility).
+        val pilotGoal = pilotGoalFrom(text)
+        if (pilotGoal != null) {
+            runPilot(pilotGoal)
+            return
+        }
+
         if (text.equals("stop", ignoreCase = true)) {
+            pilotRunning = false
             prefs().edit().putBoolean("handsfree", false).apply()
             voice.stopSpeaking()
             finishAssistant("Conversation stopped.")
@@ -1982,6 +2158,51 @@ class MainActivity : AppCompatActivity() {
                 )
             } catch (_: Exception) {
             }
+        }
+        findViewById<Switch>(R.id.switchBareWake)?.apply {
+            isChecked = prefs().getBoolean("wake_bare_name", false)
+            setOnCheckedChangeListener { _, checked ->
+                prefs().edit().putBoolean("wake_bare_name", checked).apply()
+                Toast.makeText(
+                    this@MainActivity,
+                    if (checked) "Bare “Mitsu” now wakes Mitsu too"
+                    else "Bare-name wake off (needs “Hey Mitsu”)",
+                    Toast.LENGTH_SHORT).show()
+            }
+        }
+        findViewById<Button>(R.id.btnCheckUpdate)?.setOnClickListener {
+            Toast.makeText(this, "Checking for updates…", Toast.LENGTH_SHORT).show()
+            Thread {
+                try {
+                    val info = Updater.fetchLatest()
+                    runOnUiThread {
+                        when {
+                            info == null -> Toast.makeText(
+                                this, "No release found (offline?)", Toast.LENGTH_LONG).show()
+                            Updater.isNewer(info.tag, Updater.currentVersion()) ->
+                                AlertDialog.Builder(this)
+                                    .setTitle("Mitsu ${info.tag} is available")
+                                    .setMessage("Download and install it now? Android will ask to confirm.")
+                                    .setPositiveButton("Update") { _, _ ->
+                                        if (Updater.downloadAndInstall(this, info)) {
+                                            Toast.makeText(this, "Downloading update…", Toast.LENGTH_LONG).show()
+                                        } else {
+                                            Toast.makeText(this, "Download could not start", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                    .setNegativeButton("Later", null)
+                                    .show()
+                            else -> Toast.makeText(
+                                this, "You're on the latest version (${Updater.currentVersion()})",
+                                Toast.LENGTH_LONG).show()
+                        }
+                    }
+                } catch (t: Throwable) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Update check failed: ${t.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
         }
         findViewById<Button>(R.id.btnPermBattery).setOnClickListener {
             try {

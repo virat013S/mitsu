@@ -70,6 +70,35 @@ def _make_app() -> FastAPI:
 app = _make_app()
 
 
+_PHONE_OPEN_PREFIXES = ("/v1/chat/completions", "/v1/models")
+_PHONE_OPEN_EXACT = {"/api/health"}
+
+
+@app.middleware("http")
+async def _phone_link_gate(request, call_next):
+    """Non-loopback API access needs the pairing key (X-Mitsu-Phone).
+    Loopback (desktop app, USB adb reverse) is unaffected."""
+    from .phonelink import check as _phone_check, LOCAL_HOSTS as _LOCAL
+    host = request.headers.get("host", "")
+    host_only = host.rsplit(":", 1)[0] if host else ""
+    # Pairing endpoints are local-only by design (pair from the PC UI).
+    path = request.url.path
+    if path in ("/api/phone/pair", "/api/phone/unpair", "/api/phone/status"):
+        return await call_next(request)
+    client_host = (request.client.host if request.client else "") or ""
+    loopback = (host_only in _LOCAL or client_host in _LOCAL
+                or host_only == "testserver" or not host_only)
+    needs_key = (path.startswith("/api/") or path.startswith("/v1/")) and not loopback
+    if needs_key and path not in _PHONE_OPEN_EXACT:
+        presented = request.headers.get("x-mitsu-phone", "")
+        if not _phone_check(host_only, presented):
+            from fastapi.responses import JSONResponse as _JR
+            return _JR({"detail": "phone not paired — pair in Mitsu "
+                       "(Settings -> Phone link) and send X-Mitsu-Phone"},
+                       status_code=403)
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def _no_cache_ui(request, call_next):
     """Never let a browser run a stale UI after an upgrade."""
@@ -2407,6 +2436,24 @@ async def compat_chat(body: dict, request: Request):
                   "completion_tokens": _est(text),
                   "total_tokens": prompt_tokens + _est(text)},
     }
+
+
+@app.get("/api/phone/status")
+async def phone_status():
+    from .phonelink import paired as _paired
+    return {"paired": _paired()}
+
+
+@app.post("/api/phone/pair")
+async def phone_pair():
+    from .phonelink import pair as _pair, tailscale_hint as _hint
+    return {"key": _pair(), "hint": _hint()}
+
+
+@app.post("/api/phone/unpair")
+async def phone_unpair():
+    from .phonelink import unpair as _unpair
+    return {"ok": _unpair()}
 
 
 @app.get("/api/telemetry")

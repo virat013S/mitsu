@@ -224,6 +224,21 @@
                 android:layout_height="wrap_content"
                 android:text="Battery optimisation (keep listening)" />
 
+            <Button
+                android:id="@+id/btnCheckUpdate"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Check for updates" />
+
+            <Switch
+                android:id="@+id/switchBareWake"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="Wake on bare “Mitsu” (no “Hey”) — more sensitive"
+                android:textColor="@color/mitsu_fg" />
+
             <TextView
                 android:id="@+id/aboutText"
                 android:layout_width="match_parent"

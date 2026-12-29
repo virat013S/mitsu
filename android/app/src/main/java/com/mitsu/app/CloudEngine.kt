@@ -30,8 +30,11 @@ object CloudEngine {
             "and never present old facts as current. Latest stable Android is " +
             "17 (June 2026); 15 (2024) and 16 (2025) are older. Be concise and direct."
 
-    /** Blocking non-streaming reply (agent loop). Throws on failure.
-     * Retries 429/503 (keyless gateways throttle hard) with backoff. */
+    /** Blocking reply (agent loop) collected from the STREAMING path.
+     * Keyless gateways (Pollinations) throttle/refuse the non-streaming
+     * endpoint with 503s while accepting the identical streaming
+     * request — collecting SSE deltas avoids that entirely.
+     * Retries throttles with backoff. Throws on failure. */
     fun chatOnce(
         baseUrl: String,
         apiKey: String,
@@ -47,16 +50,17 @@ object CloudEngine {
         val body = JSONObject()
             .put("model", model.ifBlank { "openai-fast" })
             .put("messages", arr)
-            .put("stream", false)
+            .put("stream", true)
             .toString()
-        var lastError: String = ""
-        for (attempt in 1..3) {
+        var lastError = ""
+        for (attempt in 1..4) {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 30_000
                 readTimeout = 300_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "text/event-stream")
                 setRequestProperty(
                     "User-Agent",
                     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
@@ -70,18 +74,36 @@ object CloudEngine {
             try {
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
+                Log.i(TAG, "chatOnce attempt=$attempt code=$code")
                 if (code in 200..299) {
-                    val text = conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
-                    val obj = JSONObject(text)
-                    val choices = obj.optJSONArray("choices")
-                    val content = choices?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
-                    if (content.isBlank()) throw IllegalStateException("Cloud provider returned an empty reply.")
-                    return content
+                    val sb = StringBuilder()
+                    BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            val l = line ?: continue
+                            if (!l.startsWith("data:")) continue
+                            val payload = l.removePrefix("data:").trim()
+                            if (payload == "[DONE]") break
+                            try {
+                                val obj = JSONObject(payload)
+                                val choices = obj.optJSONArray("choices") ?: continue
+                                if (choices.length() == 0) continue
+                                val delta = choices.getJSONObject(0).optJSONObject("delta")
+                                val content = delta?.optString("content").orEmpty()
+                                if (content.isNotEmpty()) sb.append(content)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                    val text = sb.toString().trim()
+                    if (text.isNotBlank()) return text
+                    lastError = "Cloud provider returned an empty reply."
+                } else {
+                    val errText = conn.errorStream?.bufferedReader()?.readText().orEmpty()
+                    lastError = "Cloud provider error (HTTP $code): ${errText.take(300)}"
+                    if (code != 429 && code != 503 && code != 502 && code != 504) break
                 }
-                val errText = conn.errorStream?.bufferedReader()?.readText().orEmpty()
-                lastError = "Cloud provider error (HTTP $code): ${errText.take(300)}"
-                if (code != 429 && code != 503 && code != 502) break
-                if (attempt < 3) Thread.sleep(10_000L * attempt)
+                if (attempt < 4) Thread.sleep(3000L * attempt)
             } finally {
                 conn.disconnect()
             }
