@@ -1085,3 +1085,36 @@ def test_site_goals_detected_as_tasks():
     assert agent._looks_like_task("create an aternos server for me")
     assert agent._looks_like_task("create an account on aternos")
     assert not agent._looks_like_task("what is aternos?")
+
+
+# --------------------------------------------------------------- self-awareness
+
+def test_awareness_block_recaps_identity_user_and_conversation():
+    from mitsu.brain.chat import _awareness_block
+    from mitsu.brain.memory.store import MemoryStore
+    mem = MemoryStore()
+    mem.long_term = [{"fact": "User likes concise answers."},
+                     {"fact": "User is learning game dev."}]
+    mem.short = [
+        {"role": "user", "content": "hello, I want a minecraft server"},
+        {"role": "assistant", "content": "I can open aternos for you."},
+        {"role": "user", "content": "make it survival with friends"},
+    ]
+    prof = UserProfile(display_name="Mitsuki")
+    block = _awareness_block(prof, mem, "openrouter", "nvidia/nemotron-3-nano")
+    assert "You are Mitsu" in block
+    assert "Mitsuki" in block
+    assert "User likes concise answers." in block
+    assert "openrouter/nvidia/nemotron-3-nano" in block
+    assert "minecraft server" in block
+    assert "survival with friends" in block
+    assert "resolve them from this recap" in block
+
+
+def test_awareness_block_without_facts_or_name():
+    from mitsu.brain.chat import _awareness_block
+    from mitsu.brain.memory.store import MemoryStore
+    block = _awareness_block(UserProfile(), MemoryStore())
+    assert "You are Mitsu" in block
+    assert "has not given a name" in block
+    assert "Remembered facts" not in block
