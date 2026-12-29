@@ -1637,6 +1637,11 @@ _TASK_VERB = re.compile(
     r"send|draft|book|compare|summari[sz]e|translate|extract|generate|"
     r"delete|move|copy|rename|schedule|remind|buy|fill|submit|sign\s+in|"
     r"log\s+in|go\s+to|visit|prepare|arrange|sort\s+out|handle)\b", re.I)
+_SITE_GOAL = re.compile(
+    r"\b(?:aternos|website|web\s+app|server\s+panel|hosting\s+panel|"
+    r"account\s+on|sign\s+up\s+(?:for|on)|create\s+(?:an?\s+)?(?:account|server|site|blog|store|page)\b[^.]{0,40})", re.I)
+
+
 _QUESTION_LEAD = re.compile(
     r"^(?:what|how|why|when|where|who|which|explain|describe|tell\s+me\s+about)\b", re.I)
 
@@ -1647,6 +1652,8 @@ def _looks_like_task(text: str) -> bool:
     if not cleaned:
         return False
     low = cleaned.lower()
+    if _SITE_GOAL.search(cleaned):
+        return True
     if _QUESTION_LEAD.match(low) and not re.search(
             r"\b(set\s+up|download|install|create|build|book|buy|fill|submit)\b", low):
         return False

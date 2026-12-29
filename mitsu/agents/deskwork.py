@@ -327,7 +327,11 @@ def plan_request(text: str, mem=None) -> dict | None:
 
 
 def plan_for(subject: str) -> list[str]:
-    return list(PLANS.get(subject) or PLANS["system"])
+    if subject in PLANS:
+        return list(PLANS[subject])
+    if subject in ("work", "pilot", "operative"):
+        return []
+    return list(PLANS["system"])
 
 
 def start_state(goal: str, subject: str, provider: str, model: str,
@@ -695,11 +699,15 @@ def _exec_read_tool(state: dict, tool: str, args: dict,
 
 def _build_messages(state: dict) -> list[ChatMessage]:
     system = DESK_SYSTEM
-    if state.get("subject") in ("work", "pilot"):
+    if state.get("subject") in ("work", "pilot", "operative"):
         system += (
             " This is a general task given as a goal, not only "
             "troubleshooting: decide the steps, tools, skills and order "
-            "yourself from the request and each observation. Do not ask "
+            "yourself from the request and each observation. If the goal "
+            "needs a website or web app (for example creating an account "
+            "or a game server), start with open_url/browser tools there "
+            "and use ask_user for the login handoff — do not run system "
+            "diagnostics. Do not ask "
             "the user which tool or command to run; only use ask_user "
             "when a required choice genuinely blocks safe progress.")
     messages = [

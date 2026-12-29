@@ -1069,3 +1069,19 @@ def test_window_outline_windows_only_guard():
     from mitsu.desktop.control import window_outline
     res = window_outline()
     assert res["ok"] is False and "Windows-only" in res["error"]
+
+
+def test_work_subject_has_empty_plan_not_system_diagnostics():
+    from mitsu.agents import deskwork
+    assert deskwork.plan_for("work") == []
+    assert deskwork.plan_for("pilot") == []
+    assert deskwork.plan_for("operative") == []
+    # Named diagnostic subjects keep their deterministic plans.
+    assert deskwork.plan_for("wifi")
+    assert deskwork.plan_for("bluetooth")
+
+
+def test_site_goals_detected_as_tasks():
+    assert agent._looks_like_task("create an aternos server for me")
+    assert agent._looks_like_task("create an account on aternos")
+    assert not agent._looks_like_task("what is aternos?")

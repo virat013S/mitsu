@@ -2326,6 +2326,18 @@ async def pilot_stop():
     return {"ok": True}
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon_alias():
+    from fastapi.responses import FileResponse as _FR
+    ico = UI_DIR / "favicon.ico"
+    if ico.exists():
+        return _FR(ico)
+    svg = UI_DIR / "favicon.svg"
+    if svg.exists():
+        return _FR(svg)
+    raise HTTPException(status_code=404)
+
+
 @app.get("/v1/models")
 async def compat_models(request: Request):
     if not _compat_authorized(request):

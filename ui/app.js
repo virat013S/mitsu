@@ -1055,7 +1055,7 @@ function connect() {
     if (m.type === 'terminals.changed') refreshTerminals();
     if (m.type === 'browser.changed') {
       if (!browserOpen) showBrowserDock(false);
-      refreshBrowserPanel();
+      else refreshBrowserPanel();
     }
     if (m.type === 'notify') {
       $('alerts').textContent = `${m.title}: ${m.body}\n` + $('alerts').textContent;
