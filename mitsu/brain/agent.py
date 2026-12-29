@@ -4393,6 +4393,8 @@ def _work_action(text: str, profile: UserProfile) -> AgentReply | None:
         "", cleaned, flags=re.I)
     cleaned = re.sub(r"^(?:i|we)\s+(?:am|are)\s+going\s+to\s+", "",
                      cleaned, flags=re.I)
+    if _SITE_GOAL.search(cleaned):
+        return None
     match = _WORK.match(cleaned)
     explicit = False
     if not match:
@@ -5026,6 +5028,12 @@ async def handle(user_text: str, profile: UserProfile, mem: MemoryStore,
                                      emit, activity)
     if reply:
         return finalize(reply)
+
+    if _SITE_GOAL.search(_strip_polite(text)):
+        reply = await _workloop_action(text, profile, mem, provider_name, model,
+                                       emit, activity)
+        if reply:
+            return finalize(reply)
 
     reply = await _code_action(text, profile, provider_name, model,
                                emit, activity)
