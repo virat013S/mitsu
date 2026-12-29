@@ -1087,6 +1087,32 @@ choice cannot stall the turn. Mitsu never silently swaps a cloud choice for the
 local Ollama model. The local path is covered under
 [Local models](#local-models).
 
+## Connecting Google (Gmail + Calendar)
+
+```bash
+mitsu connect google
+```
+
+This opens a browser sign-in (Google's installed-app OAuth flow on
+loopback). Before the first run, create your own OAuth client —
+Google requires it, Mitsu ships none:
+
+1. Go to Google Cloud Console -> APIs & Services -> Credentials.
+2. Create an **OAuth client ID** of type **Desktop app**.
+3. Enable the **Gmail API** and **Google Calendar API** for the project.
+4. Download the client JSON and save it as
+   `~/.config/mitsu/google_client.json`:
+   `{"installed":{"client_id":"...","client_secret":"..."}}`
+   (or set `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`).
+5. Run `mitsu connect google`, sign in in the browser window that
+   opens, and approve. Tokens are stored at
+   `~/.local/share/mitsu/google_token.json` (0600) and refreshed
+   automatically. `mitsu connect status` / `disconnect` manage it.
+
+Until connected (or on any failure), briefings fall back to the
+signed-in Mitsu browser for Gmail and a local `calendar.ics`
+(`mitsu calendar import <file.ics|url>`) for calendar events.
+
 ## Commands
 
 ```bash

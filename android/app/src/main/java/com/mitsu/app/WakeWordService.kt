@@ -20,6 +20,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
@@ -58,6 +60,8 @@ class WakeWordService : Service() {
     private var lastPartial = ""
     private var wakeLock: PowerManager.WakeLock? = null
     private val handler = Handler(Looper.getMainLooper())
+    private var phoneListener: PhoneStateListener? = null
+    @Volatile private var inCall = false
 
     private val captureTimeout = Runnable {
         Log.i(TAG, "capture timeout, partial='${lastPartial}'")
@@ -95,6 +99,7 @@ class WakeWordService : Service() {
                 return START_NOT_STICKY
             }
         }
+        registerCallListener()
         if (audioThread == null && !capturing) startListening()
         return START_STICKY
     }
@@ -104,6 +109,7 @@ class WakeWordService : Service() {
     private fun wakeStyle(): String = prefs().getString("wake_style", "island") ?: "island"
 
     private fun startListening() {
+        if (inCall) return // mic belongs to the call right now
         val m = model ?: return
         try {
             stopSpeech()
@@ -208,6 +214,38 @@ class WakeWordService : Service() {
         }
     }
 
+    private fun registerCallListener() {
+        if (phoneListener != null) return
+        if (checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return // wake word still works without call awareness
+        }
+        try {
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+            val listener = object : PhoneStateListener() {
+                @Deprecated("deprecated")
+                override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+                    val was = inCall
+                    inCall = state != TelephonyManager.CALL_STATE_IDLE
+                    if (inCall && !was) {
+                        Log.i(TAG, "call started: releasing mic listener")
+                        stopSpeech()
+                        handler.removeCallbacks(restartListening)
+                        showIsland("On a call - listening resumes after you hang up")
+                    } else if (!inCall && was) {
+                        Log.i(TAG, "call ended: resuming wake listening")
+                        scheduleRestart(1200)
+                    }
+                }
+            }
+            @Suppress("DEPRECATION")
+            tm.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+            phoneListener = listener
+        } catch (_: Exception) {
+        }
+    }
+
     private fun scheduleRestart(delayMs: Long) {
         handler.removeCallbacks(restartListening)
         handler.postDelayed(restartListening, delayMs)
@@ -219,7 +257,7 @@ class WakeWordService : Service() {
     }
 
     private fun onWakeWord(text: String) {
-        if (destroyed || capturing) return
+        if (destroyed || capturing || inCall) return
         Log.i(TAG, "wake word detected in: '$text' (style=${wakeStyle()})")
         if (wakeStyle() == "app") {
             stopSpeech()
@@ -449,6 +487,12 @@ class WakeWordService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        try {
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            phoneListener?.let { tm?.listen(it, PhoneStateListener.LISTEN_NONE) }
+        } catch (_: Exception) {
+        }
+        phoneListener = null
         running = false
         handler.removeCallbacksAndMessages(null)
         try { wakeLock?.release() } catch (_: Exception) {}
