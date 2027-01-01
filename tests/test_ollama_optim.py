@@ -12,13 +12,15 @@ from mitsu.providers.registry import _pick_installed_model
 def test_auto_uses_an_installed_model_without_a_baked_default(monkeypatch):
     models = ["mistral:7b", "gemma3:4b", "lfm3-omni:2b"]
     monkeypatch.setattr("mitsu.providers.registry._ollama_models", lambda: models)
-    assert _pick_installed_model(models) == "mistral:7b"
+    # Lean default: smallest usable model first (speed/RAM on low-spec boxes).
+    assert _pick_installed_model(models) == "lfm3-omni:2b"
 
 
 def test_auto_avoids_qwen_when_another_model_is_installed(monkeypatch):
     models = ["huihui_ai/qwen3.5-abliterated:4b", "lfm3-omni:latest", "lfm3-omni:2b"]
     monkeypatch.setattr("mitsu.providers.registry._ollama_models", lambda: models)
-    assert _pick_installed_model(models) == "lfm3-omni:latest"
+    # Still avoids Qwen when another model exists; smallest tag wins.
+    assert _pick_installed_model(models) == "lfm3-omni:2b"
 
 
 def test_ollama_payload_limits_and_thinking():
@@ -26,7 +28,7 @@ def test_ollama_payload_limits_and_thinking():
     fast = p._payload([ChatMessage(role="user", content="hi")], "lfm3-omni:latest", False, {})
     assert fast["options"]["num_ctx"] == 4096
     assert fast["options"]["num_predict"] == 256
-    assert fast["keep_alive"] == "30m"
+    assert fast["keep_alive"] == "5m"  # lean default: models unload sooner (RAM)
     assert "think" not in fast
 
     deep = p._payload([ChatMessage(role="user", content="hi")],
