@@ -146,7 +146,11 @@ def transcribe_file(path: str, language: str = "en") -> dict:
     if len(c["audio"]) < 1600:
         return {"text": "", "language": language, "snr_before": c["snr_before"],
                 "snr_after": c["snr_after"], "speech_sec": 0.0}
-    segs, info = _model().transcribe(c["audio"], language=language, beam_size=1)
+    _hot = os.environ.get("MITSU_STT_HOTWORDS", "Mitsu, Hey Mitsu")
+    _beam = int(os.environ.get("MITSU_STT_BEAM", "5") or 5)
+    segs, info = _model().transcribe(
+        c["audio"], language=language, beam_size=_beam,
+        vad_filter=True, hotwords=_hot or None)
     text = "".join(s.text for s in segs).strip()
     emo = detect_emotion(path)
     speaker = None

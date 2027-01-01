@@ -228,7 +228,7 @@ class OllamaProvider:
             "messages": payload,
             "options": options,
             "keep_alive": str(kw.get("keep_alive")
-                              or os.environ.get("MITSU_OLLAMA_KEEP_ALIVE") or "30m"),
+                              or os.environ.get("MITSU_OLLAMA_KEEP_ALIVE") or "5m"),
         }
         think = kw.get("think")
         if think is None and any(x in model.lower() for x in ("qwen3", "qwen35", "thinking")):

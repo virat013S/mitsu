@@ -162,6 +162,7 @@ def usage(profile: UserProfile, mem: MemoryStore, provider: str = "",
     facts = len([f for f in mem.long_term if f.get("fact")])
     return {
         "used": used,
+        "used_note": "tokens Mitsu sends each turn (system+memory+history window), not the model's full window",
         "limit": limit,
         "percent": percent,
         "window": source,

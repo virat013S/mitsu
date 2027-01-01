@@ -111,10 +111,23 @@ def ensure_ollama() -> bool:
     return False
 
 
-def _pick_installed_model(models: list[str]) -> str:
-    """First installed chat model, in Ollama's own order.
+def _model_size_hint(name: str) -> float:
+    """Rough parameter size from the tag (7b -> 7, 3b -> 3); unknown = 99."""
+    import re as _re
+    low = (name or "").lower()
+    m = _re.search(r"(\d+(?:\.\d+)?)\s*b\b", low)
+    if m:
+        try:
+            return float(m.group(1))
+        except ValueError:
+            pass
+    return 99.0
 
-    No model family or size is baked in. The picker lets the user select any
+
+def _pick_installed_model(models: list[str]) -> str:
+    """Smallest usable chat model first (fast + light on low-RAM machines).
+
+    No model family is baked in. The picker lets the user select any
     installed model, and that explicit choice is used before this fallback.
     """
     usable = [m for m in models if m and not any(x in m.lower() for x in _EMBED_HINTS)]
@@ -128,6 +141,7 @@ def _pick_installed_model(models: list[str]) -> str:
     non_qwen = [m for m in usable if "qwen" not in m.lower()]
     if non_qwen:
         usable = non_qwen
+    usable.sort(key=lambda m: (_model_size_hint(m), m.lower()))
     return usable[0] if usable else ""
 
 
@@ -325,6 +339,31 @@ def resolve_auto(provider: str | None, model: str | None, text: str = "",
                 ms = catalog(p)
                 m = ms[0].id if ms else ""
     return p, m
+
+
+def unload_other_models(keep: str) -> None:
+    """Best-effort: ask Ollama to unload every loaded model except `keep`
+    (stops the two-llama-server RAM bleed). Silent on any failure."""
+    try:
+        import json as _j
+        import urllib.request as _u
+        base = _ollama_base()
+        req = _u.Request(base + "/api/ps")
+        with _u.urlopen(req, timeout=3) as r:
+            loaded = _j.loads(r.read().decode("utf-8")).get("models", [])
+        for m in loaded:
+            name = m.get("name") or ""
+            if name and name != keep:
+                body = _j.dumps({"model": name, "keep_alive": 0}).encode()
+                req2 = _u.Request(base + "/api/generate", data=body,
+                                  headers={"Content-Type": "application/json"},
+                                  method="POST")
+                try:
+                    _u.urlopen(req2, timeout=5).read()
+                except Exception:
+                    pass
+    except Exception:
+        pass
 
 
 def smart_default(force: bool = False) -> dict:

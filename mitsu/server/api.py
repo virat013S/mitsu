@@ -2213,8 +2213,9 @@ async def _browser_panel_call(action: str, **kwargs):
     dock can pop open / refresh when Mitsu drives the browser itself."""
     from ..browser.control import run as browser_run
     result = await browser_run(action, **kwargs)
-    if result.get("ok") and action not in ("panel_status", "panel_view",
-                                           "panel_focus"):
+    if result.get("ok") and action in ("panel_open", "panel_navigate",
+                                       "goto", "open", "search",
+                                       "type_search", "gmail_compose"):
         try:
             await broadcast({"type": "browser.changed", "action": action,
                              "url": result.get("url", "")})
@@ -3202,13 +3203,17 @@ async def _start_background():
 
     _a.create_task(_bg.loop(_sched, lambda t, b: _notif.notify(t, b), chat_fn, context=context))
 
-    async def _warm_stt():
-        try:
-            from ..voice import server_stt as _sst
-            await _a.get_running_loop().run_in_executor(None, _sst._model)
-        except Exception:
-            pass
-    _a.create_task(_warm_stt())
+    # STT model loads lazily on first transcription (saves ~150MB idle);
+    # MITSU_STT_WARM=1 restores the eager warm-up.
+    import os as _os_warm
+    if _os_warm.environ.get("MITSU_STT_WARM", "").lower() in ("1", "true", "yes", "on"):
+        async def _warm_stt():
+            try:
+                from ..voice import server_stt as _sst
+                await _a.get_running_loop().run_in_executor(None, _sst._model)
+            except Exception:
+                pass
+        _a.create_task(_warm_stt())
 
     async def _warm_ollama():
         # Load the fast local model once so the first spoken turn is not stuck
@@ -3225,7 +3230,12 @@ async def _start_background():
                 return
             p = get_provider("ollama")
             await p.chat([ChatMessage(role="user", content="hi")], d["model"],
-                         max_tokens=1, num_ctx=4096, keep_alive="30m")
+                         max_tokens=1, num_ctx=4096, keep_alive="5m")
+            try:
+                from ..providers.registry import unload_other_models
+                unload_other_models(d["model"])
+            except Exception:
+                pass
         except Exception:
             pass
     _a.create_task(_warm_ollama())

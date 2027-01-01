@@ -277,10 +277,19 @@ def pack_deb() -> Path:
     apps = stage / "usr" / "share" / "applications"
     apps.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ROOT / "packaging" / "mitsu.desktop", apps / "mitsu.desktop")
+    # Ship every pre-rasterized size in icons/ (256-only broke launchers
+    # that look for 48/128 first, leaving a blank/generic entry). Plus
+    # the SVG fallback and a postinst icon-cache refresh.
+    icon_src = ROOT / "mitsu" / "assets" / "icons"
+    for png in sorted(icon_src.glob("mitsu-*.png")):
+        size = png.stem.rsplit("-", 1)[-1]
+        d = stage / "usr" / "share" / "icons" / "hicolor" / f"{size}x{size}" / "apps"
+        d.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(png, d / "mitsu.png")
     icons = stage / "usr" / "share" / "icons" / "hicolor" / "256x256" / "apps"
-    icons.mkdir(parents=True, exist_ok=True)
-    if not _icon_png(icons / "mitsu.png"):
-        shutil.copyfile(ROOT / "mitsu" / "assets" / "mitsu.svg", icons / "mitsu.svg")
+    if not (icons / "mitsu.png").exists() and not _icon_png(icons / "mitsu.png"):
+        shutil.copyfile(ROOT / "mitsu" / "assets" / "mitsu.svg",
+                        stage / "usr" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "mitsu.svg")
     doc = stage / "usr" / "share" / "doc" / "mitsu"
     doc.mkdir(parents=True, exist_ok=True)
     lic = ROOT / "LICENSE"
@@ -296,8 +305,8 @@ def pack_deb() -> Path:
         "Section: utils\n"
         "Priority: optional\n"
         "Depends: ffmpeg, libportaudio2, libglib2.0-0, "
-        "libwebkit2gtk-4.1-0, gir1.2-ayatana-appindicator3-0.1 | "
-        "gir1.2-appindicator3-0.1\n"
+        "libgtk-3-0, libwebkit2gtk-4.1-0, gir1.2-webkit2-4.1, "
+        "gir1.2-ayatana-appindicator3-0.1 | gir1.2-appindicator3-0.1\n"
         "Description: Mitsu, your local AI companion\n"
         " A local-first desktop AI assistant with voice, sessions, git\n"
         " workflows, code intelligence and approval-gated tools.\n"
@@ -307,6 +316,15 @@ def pack_deb() -> Path:
         shutil.rmtree(ctl_dir)
     ctl_dir.mkdir(parents=True)
     (ctl_dir / "control").write_text(control)
+    postinst = ctl_dir / "postinst"
+    postinst.write_text(
+        "#!/bin/sh\nset -e\n"
+        "if command -v gtk-update-icon-cache >/dev/null 2>&1; then\n"
+        "  gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true\nfi\n"
+        "if command -v update-desktop-database >/dev/null 2>&1; then\n"
+        "  update-desktop-database -q /usr/share/applications || true\nfi\n"
+        "exit 0\n")
+    postinst.chmod(0o755)
     data_tgz = _tar_gz_bytes(stage)
     control_tgz = _tar_gz_bytes(ctl_dir)
     with open(out, "wb") as fh:

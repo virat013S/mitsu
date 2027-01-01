@@ -75,3 +75,12 @@ def test_packaging_bundles_ffmpeg_and_webview2():
     iss = (ROOT / "packaging" / "mitsu.iss").read_text()
     assert "IsWebView2Missing" in iss
     assert "WebView2Setup.exe" in iss
+
+
+def test_deb_ships_all_icon_sizes_and_postinst():
+    text = (ROOT / "packaging" / "build.py").read_text()
+    assert "gtk-update-icon-cache" in text
+    assert "update-desktop-database" in text
+    assert 'f"{size}x{size}"' in text
+    assert "gir1.2-webkit2-4.1" in text
+    assert "libgtk-3-0" in text

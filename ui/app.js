@@ -219,6 +219,42 @@ function msgText(d) {
   const b = d.querySelector('.msgbody');
   return b ? b.textContent : '';
 }
+
+function paintRichText(el, text) {
+  // Safe subset: fenced code -> boxed <pre>, `code` -> <code>, URLs ->
+  // blue clickable links, **bold**. Everything else stays plain text
+  // nodes (no innerHTML with model output).
+  el.textContent = '';
+  const parts = String(text || '').split(/```/);
+  parts.forEach((part, pi) => {
+    if (pi % 2 === 1) {
+      const pre = document.createElement('pre'); pre.className = 'codebox';
+      pre.textContent = part.replace(/^[^\n]*\n/, '');
+      el.appendChild(pre);
+      return;
+    }
+    const tokens = part.split(/(https?:\/\/[^\s)]+|www\.[^\s)]+|`[^`]+`|\*\*[^*]+\*\*)/g);
+    tokens.forEach(tok => {
+      if (!tok) return;
+      if (/^https?:\/\//.test(tok) || /^www\./.test(tok)) {
+        const a = document.createElement('a');
+        a.href = tok.startsWith('http') ? tok : 'https://' + tok;
+        a.textContent = tok; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        a.className = 'msglink';
+        el.appendChild(a);
+      } else if (tok.startsWith('`') && tok.endsWith('`')) {
+        const c = document.createElement('code'); c.className = 'codeinline';
+        c.textContent = tok.slice(1, -1); el.appendChild(c);
+      } else if (tok.startsWith('**') && tok.endsWith('**')) {
+        const strong = document.createElement('strong');
+        strong.textContent = tok.slice(2, -2); el.appendChild(strong);
+      } else {
+        el.appendChild(document.createTextNode(tok));
+      }
+    });
+  });
+}
+
 function addMsg(who, text, sub = '') {
   const d = document.createElement('div');
   const mine = who === 'You';
@@ -226,7 +262,8 @@ function addMsg(who, text, sub = '') {
   d.dataset.role = mine ? 'user' : 'mitsu';
   d.dataset.ts = String(Date.now());
   const w = document.createElement('div'); w.className = 'who';
-  const b = document.createElement('div'); b.className = 'msgbody'; b.textContent = text;
+  const b = document.createElement('div'); b.className = 'msgbody';
+  paintRichText(b, text);
   d.append(w, b);
   paintWho(d, who, sub);
   d.appendChild(buildMsgActions(d));
@@ -1000,7 +1037,7 @@ function connect() {
       const repeat = m._replay && m.text === lastMitsu;
       if (!repeat) {
         if (streamEl) {
-          streamBody.textContent = m.text || streamBody.textContent;
+          paintRichText(streamBody, m.text || streamBody.textContent);
           paintWho(streamEl, 'MITSU',
             (m.provider && m.model ? `${m.provider}/${m.model}` : ''));
           streamEl = null; streamBody = null;
@@ -4264,7 +4301,7 @@ async function updateContext() {
     if (box) {
       box.classList.toggle('warn', pct >= 70 && pct < 90);
       box.classList.toggle('hot', pct >= 90);
-      box.title = `Context window (estimated)\n${d.used} of ${d.limit} tokens (${d.percent}%)\n` +
+      box.title = `Context window (estimated)\n${d.used} of ${d.limit} tokens (${d.percent}%)\n${d.used_note || ''}\n` +
         `model: ${d.provider}/${d.model} · window: ${d.window}\n` +
         `system ${d.system} · memory ${d.memory} · history ${d.history}\n` +
         `${d.messages} message${d.messages === 1 ? '' : 's'} · ${d.facts} remembered fact${d.facts === 1 ? '' : 's'}`;
