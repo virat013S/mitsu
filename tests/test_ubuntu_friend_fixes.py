@@ -84,3 +84,17 @@ def test_deb_ships_all_icon_sizes_and_postinst():
     assert 'f"{size}x{size}"' in text
     assert "gir1.2-webkit2-4.1" in text
     assert "libgtk-3-0" in text
+
+
+def test_webview2_guid_consistent_between_installer_and_runtime():
+    native = (ROOT / "mitsu" / "native.py").read_text()
+    iss = (ROOT / "packaging" / "mitsu.iss").read_text()
+    assert "F3017226-FE2A-4295-8BDF-00C3A9A7E4C5" in native
+    assert "F3017226-FE2A-4295-8BDF-00C3A9A7E4C5" in iss
+    assert "48E5-8EEF" not in iss
+
+
+def test_frozen_output_redirect_present():
+    text = (ROOT / "mitsu" / "__main__.py").read_text()
+    assert "_redirect_frozen_output" in text
+    assert "mitsu.log" in text or "log_path" in text

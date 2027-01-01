@@ -150,8 +150,48 @@ def _install_icon(home=None) -> str:
     return "mitsu"
 
 
+def _redirect_frozen_output() -> None:
+    """Frozen GUI builds (console=False) swallow stdout/stderr, so a
+    startup crash looks like 'nothing happens'. Mirror both streams
+    to data_dir()/mitsu.log (and keep the console when one exists)."""
+    try:
+        import sys as _sys
+        if not getattr(_sys, "frozen", False):
+            return
+        from pathlib import Path as _Path
+        from .core.paths import log_path as _log_path
+        log = _log_path()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(log, "a", buffering=1)
+        old_out, old_err = _sys.stdout, _sys.stderr
+
+        class _Tee:
+            def __init__(self, *streams):
+                self._streams = [s for s in streams if s is not None]
+            def write(self, data):
+                for st in self._streams:
+                    try:
+                        st.write(data)
+                    except Exception:
+                        pass
+            def flush(self):
+                for st in self._streams:
+                    try:
+                        st.flush()
+                    except Exception:
+                        pass
+            def isatty(self):
+                return False
+
+        _sys.stdout = _Tee(old_out, fh)
+        _sys.stderr = _Tee(old_err, fh)
+    except Exception:
+        pass
+
+
 def main(argv: list[str] | None = None) -> None:
     import os
+    _redirect_frozen_output()
     _frozen_multiprocessing()
     args = build_parser().parse_args(argv)
     os.environ.setdefault("MITSU_PORT", str(args.port))

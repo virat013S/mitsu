@@ -219,6 +219,16 @@ def pack_appimage(name: str) -> Path | None:
     apprun.chmod(0o755)
     shutil.copyfile(ROOT / "packaging" / "mitsu.desktop",
                     appdir / "mitsu.desktop")
+    # .DirIcon at AppDir root is what file managers/AppImage launchers
+    # show for the AppImage itself; without it the icon is generic.
+    _diricon = appdir / ".DirIcon"
+    _src_icon = appdir / "mitsu.png"
+    if _src_icon.exists():
+        shutil.copyfile(_src_icon, _diricon)
+    else:
+        _svg = appdir / "mitsu.svg"
+        if _svg.exists():
+            shutil.copyfile(_svg, _diricon)
     icon = appdir / "mitsu.png"
     if not _icon_png(icon):
         shutil.copyfile(ROOT / "mitsu" / "assets" / "mitsu.svg",

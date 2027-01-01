@@ -57,5 +57,8 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch Mitsu"; Flags: nowait po
 function IsWebView2Missing: Boolean;
 var pv: String;
 begin
-  Result := not RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-48E5-8EEF-9A15FA4A04C0}', 'pv', pv) or (pv = '');
+  Result := not RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', pv) or (pv = '');
+  { Also check the ClientState location detection uses at runtime (per-machine installs can register under ClientState). }
+  if not Result then
+    Result := not RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\ClientState\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', pv) or (pv = '');
 end;

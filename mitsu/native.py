@@ -95,9 +95,22 @@ def _win_webview2() -> bool:
     return False
 
 
+def _set_app_user_model_id() -> None:
+    """Windows: give the process a stable AppUserModelID so the taskbar
+    groups Mitsu under its own icon instead of the Python app icon."""
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "MitsuAI.Mitsu.1")
+    except Exception:
+        pass
+
+
 def open_window() -> None:
     import sys as _sys
     global _win
+    if _sys.platform == "win32":
+        _set_app_user_model_id()
     if _sys.platform == "win32" and not _win_webview2():
         raise RuntimeError(
             "Edge WebView2 runtime not found — Mitsu needs it for the app window. "
