@@ -13,7 +13,24 @@ things, find files, open real apps, look at your screen when you ask, run tasks,
 and work in a project folder. It is a normal app you install and run, named
 Mitsu and nothing else.
 
-## What's new in 1.0.84
+## What's new in 1.0.86
+
+**Packaging bug-hunt fixes (.deb / Windows / AppImage).**
+The `.deb` now ships every hicolor icon size (16–512) plus a
+postinst icon/desktop-database refresh, and declares its GTK/WebKit
+runtime dependencies, so a fresh install shows Mitsu's real icon
+instead of a blank entry. The Windows installer's WebView2 check
+now uses the same EdgeUpdate GUID the app itself checks — machines
+without the runtime actually get it installed — and frozen GUI
+builds mirror console output to `mitsu.log` in the data dir, so a
+startup failure is diagnosable instead of silent. The AppImage
+ships a root `.DirIcon`. On low-RAM machines, auto mode prefers the
+smallest installed Ollama model, other loaded models are unloaded
+after warm-up, and Ollama keep-alive is 5 minutes: far less RAM
+bled by duplicate model servers. Chat replies render links as
+clickable blue text and code fences as boxed code blocks. Speech
+recognition uses beam search with VAD and Mitsu hotwords instead
+of blind beam-1 decoding.
 
 **Self-contained desktop installs (no manual steps).**
 Every desktop format now bundles ffmpeg/ffprobe, pins a compatible
